@@ -47,7 +47,8 @@ import {
   SourceImportBatch,
   computeContentFingerprint,
   formatPrimaryIdentifierLabel,
-  getArticleKey
+  getArticleKey,
+  sanitizeExternalUrl
 } from '../services/studyRecordTypes';
 import {
   Rob2ArticleEvaluation,
@@ -1316,11 +1317,11 @@ export default function PrismaFlowchart({
                           {t.step3.trialRegistryBadge}
                         </span>
                       )}
-                      {art.url ? (
+                      {sanitizeExternalUrl(art.url) ? (
                         <a
-                          href={art.url}
+                          href={sanitizeExternalUrl(art.url)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-mono font-semibold text-indigo-600 hover:underline"
                         >
                           <span>{idLabel}</span>
@@ -2114,11 +2115,11 @@ export default function PrismaFlowchart({
                           <td className="p-3 max-w-xs">
                             <div className="font-bold text-slate-900 line-clamp-2">{art.title}</div>
                             <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              {art.url ? (
+                              {sanitizeExternalUrl(art.url) ? (
                                 <a
-                                  href={art.url}
+                                  href={sanitizeExternalUrl(art.url)}
                                   target="_blank"
-                                  rel="noreferrer"
+                                  rel="noopener noreferrer"
                                   className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-600 hover:underline"
                                 >
                                   <span>{idLabel}</span>
@@ -2247,11 +2248,11 @@ export default function PrismaFlowchart({
                           <div className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{row.title}</div>
                           <div className="flex flex-wrap items-center gap-2 mt-1">
                             <span className="text-[11px] text-slate-500">{row.journal}</span>
-                            {row.url ? (
+                            {sanitizeExternalUrl(row.url) ? (
                               <a
-                                href={row.url}
+                                href={sanitizeExternalUrl(row.url)}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-600 hover:underline"
                               >
                                 <span>{row.identifierLabel}</span>
@@ -2385,11 +2386,11 @@ export default function PrismaFlowchart({
                         <td className="p-2.5 align-top max-w-[200px]">
                           <div className="font-semibold text-slate-900">{row.firstAuthorYear}</div>
                           <div className="text-[11px] text-slate-500 truncate">{row.journal}</div>
-                          {row.url ? (
+                          {sanitizeExternalUrl(row.url) ? (
                             <a
-                              href={row.url}
+                              href={sanitizeExternalUrl(row.url)}
                               target="_blank"
-                              rel="noreferrer"
+                              rel="noopener noreferrer"
                               className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-600 hover:underline mt-0.5"
                             >
                               <span>{row.identifierLabel}</span>

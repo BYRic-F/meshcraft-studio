@@ -237,8 +237,27 @@ export function buildCanonicalRecordId(
 }
 
 /**
+ * Valide et normalise une URL externe : n'autorise strictement que `http:` et `https:`.
+ * Bloque tout schéma dangereux (`javascript:`, `data:`, `vbscript:`, etc.) en renvoyant `""`.
+ */
+export function sanitizeExternalUrl(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Résout l'URL canonique préférée d'une notice :
- * PubMed (si PMID) > DOI resolver > URL source de repli.
+ * PubMed (si PMID) > DOI resolver > URL source de repli validée (http/https uniquement).
  */
 export function resolvePreferredUrl(identifiers: StudyIdentifiers, fallbackUrl?: string): string {
   if (identifiers.pmid) {
@@ -247,8 +266,7 @@ export function resolvePreferredUrl(identifiers: StudyIdentifiers, fallbackUrl?:
   if (identifiers.doi) {
     return `https://doi.org/${identifiers.doi}`;
   }
-  const cleanFallback = (fallbackUrl || '').trim();
-  return cleanFallback;
+  return sanitizeExternalUrl(fallbackUrl);
 }
 
 /**

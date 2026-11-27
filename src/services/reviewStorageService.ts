@@ -26,7 +26,8 @@ import {
   normalizeEmbaseId,
   normalizePmid,
   normalizeTitleForDedup,
-  resolvePreferredUrl
+  resolvePreferredUrl,
+  sanitizeExternalUrl
 } from './studyRecordTypes';
 
 const DB_NAME = 'meshcraft_reviews_db';
@@ -235,7 +236,7 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
 
   const pmid = normalizedPmid ?? (typeof raw.pmid === 'string' ? raw.pmid.trim() : '');
   const url =
-    (typeof raw.url === 'string' && raw.url.trim()) ||
+    sanitizeExternalUrl(typeof raw.url === 'string' ? raw.url : '') ||
     resolvePreferredUrl(identifiers, pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : '');
 
   return {

@@ -12,7 +12,8 @@ import {
   getArticleKey,
   normalizeDoi,
   normalizePmid,
-  normalizeTitleForDedup
+  normalizeTitleForDedup,
+  sanitizeExternalUrl
 } from './studyRecordTypes';
 
 export interface RayyanImportedDecision {
@@ -51,12 +52,22 @@ export interface BuildReadingMatrixOptions {
   readonly includeMaybe?: boolean;
 }
 
-function escapeCsvCell(value: string): string {
-  const clean = (value || '').replace(/\r?\n/g, ' ').trim();
-  if (clean.includes('"') || clean.includes(',') || clean.includes(';')) {
-    return `"${clean.replace(/"/g, '""')}"`;
+export function escapeCsvCell(value: string): string {
+  const raw = value || '';
+  const singleLine = raw.replace(/\r?\n/g, ' ');
+  const trimmed = singleLine.trim();
+  const safe =
+    /^[\s\t\r]*[=+\-@]/.test(singleLine) || /^[\t\r]/.test(raw)
+      ? `'${trimmed}`
+      : trimmed;
+  if (safe.includes('"') || safe.includes(',') || safe.includes(';')) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return `"${clean}"`;
+  return `"${safe}"`;
+}
+
+function sanitizeRisField(value?: string): string {
+  return (value || '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 function extractYearFromPubDate(pubDate: string): string {
@@ -93,13 +104,16 @@ export function exportToRayyanRis(articles: readonly ScreenedArticle[], includeA
       articleKey;
 
     lines.push('TY  - JOUR');
-    if (accession) lines.push(`AN  - ${accession}`);
-    if (articleKey) lines.push(`ID  - ${articleKey}`);
-    if (art.title) lines.push(`TI  - ${art.title}`);
+    const safeAccession = sanitizeRisField(accession);
+    const safeArticleKey = sanitizeRisField(articleKey);
+    const safeTitle = sanitizeRisField(art.title);
+    if (safeAccession) lines.push(`AN  - ${safeAccession}`);
+    if (safeArticleKey) lines.push(`ID  - ${safeArticleKey}`);
+    if (safeTitle) lines.push(`TI  - ${safeTitle}`);
 
     const authorsList = (art.authors || '')
       .split(',')
-      .map(a => a.replace(/\bet al\.?/i, '').trim())
+      .map(a => sanitizeRisField(a.replace(/\bet al\.?/i, '')))
       .filter(Boolean);
     if (authorsList.length > 0) {
       for (const au of authorsList) {
@@ -109,19 +123,23 @@ export function exportToRayyanRis(articles: readonly ScreenedArticle[], includeA
       lines.push('AU  - Anonymous');
     }
 
-    if (art.source) lines.push(`JO  - ${art.source}`);
-    const year = extractYearFromPubDate(art.pubDate);
+    const safeSource = sanitizeRisField(art.source);
+    if (safeSource) lines.push(`JO  - ${safeSource}`);
+    const year = sanitizeRisField(extractYearFromPubDate(art.pubDate));
     if (year) lines.push(`PY  - ${year}`);
-    const doi = normalizeDoi(art.identifiers?.doi ?? art.doi);
+    const doi = sanitizeRisField(normalizeDoi(art.identifiers?.doi ?? art.doi));
     if (doi) lines.push(`DO  - ${doi}`);
-    if (art.abstract) lines.push(`AB  - ${art.abstract.replace(/\r?\n/g, ' ')}`);
-    if (art.url) lines.push(`UR  - ${art.url}`);
+    const safeAbstract = sanitizeRisField(art.abstract);
+    if (safeAbstract) lines.push(`AB  - ${safeAbstract}`);
+    const safeUrl = sanitizeRisField(sanitizeExternalUrl(art.url));
+    if (safeUrl) lines.push(`UR  - ${safeUrl}`);
 
     for (const mh of art.meshHeadings || []) {
-      lines.push(`KW  - ${mh}`);
+      const safeMh = sanitizeRisField(mh);
+      if (safeMh) lines.push(`KW  - ${safeMh}`);
     }
 
-    const aiNote = formatRayyanAiNote(art, includeAiNotes);
+    const aiNote = sanitizeRisField(formatRayyanAiNote(art, includeAiNotes));
     if (aiNote) {
       lines.push(`N1  - ${aiNote}`);
     }
