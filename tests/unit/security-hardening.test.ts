@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   sanitizeExternalUrl,
   resolvePreferredUrl
@@ -11,7 +13,38 @@ import {
   buildReadingMatrixRows,
   exportReadingMatrixCsv
 } from '../../src/services/rayyanAndMatrixService';
+import {
+  saveAiConfig,
+  getAiConfig,
+  clearAllCredentials,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
+} from '../../src/services/localAiService';
 import type { ScreenedArticle } from '../../src/services/agentScreener';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length(): number {
+      return store.size;
+    },
+    clear(): void {
+      store.clear();
+    },
+    getItem(key: string): string | null {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    key(index: number): string | null {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string): void {
+      store.delete(key);
+    },
+    setItem(key: string, value: string): void {
+      store.set(key, String(value));
+    }
+  };
+}
 
 describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CRLF RIS', () => {
   describe('1. Validation des URLs externes (sanitizeExternalUrl, resolvePreferredUrl, hydrateLegacyScreenedArticle)', () => {
@@ -132,6 +165,93 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
       expect(lines.filter(l => l.startsWith('N1  - '))).toHaveLength(1);
       expect(lines.filter(l => l.startsWith('UR  - '))).toHaveLength(0);
       expect(lines.some(l => l.includes('javascript:'))).toBe(false);
+    });
+  });
+
+  describe('4. CSP public/_headers & Stockage sessionStorage exclusif OpenAI', () => {
+    beforeEach(() => {
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
+      vi.stubGlobal('localStorage', createMemoryStorage());
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('public/_headers autorise uniquement OpenAI et NCBI Entrez dans connect-src (sans Gemini ni Anthropic)', () => {
+      const headersPath = path.resolve(process.cwd(), 'public', '_headers');
+      const content = fs.readFileSync(headersPath, 'utf8');
+      const connectSrcMatch = content.match(/connect-src\s+([^;\r\n]+)/i);
+      expect(connectSrcMatch).not.toBeNull();
+      const connectSrc = connectSrcMatch ? connectSrcMatch[1] : '';
+
+      expect(connectSrc).toContain('https://api.openai.com');
+      expect(connectSrc).toContain('https://eutils.ncbi.nlm.nih.gov');
+      expect(content).not.toContain('generativelanguage.googleapis.com');
+      expect(content).not.toContain('api.anthropic.com');
+    });
+
+    it('saveAiConfig, getAiConfig et clearAllCredentials utilisent exclusivement sessionStorage (zéro localStorage) et migrent le schéma OpenAI', () => {
+      const saved = saveAiConfig({
+        provider: 'openai',
+        apiKey: '  "sk-proj-test-session-123456"  ',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+
+      expect(saved).toEqual({
+        provider: 'openai',
+        apiKey: 'sk-proj-test-session-123456',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+      expect(sessionStorage.getItem('meshcraft_ai_config')).not.toBeNull();
+      expect(localStorage.getItem('meshcraft_ai_config')).toBeNull();
+
+      // Migration silencieuse d'un ancien payload mixte stocké en sessionStorage
+      sessionStorage.setItem(
+        'meshcraft_ai_config',
+        JSON.stringify({
+          provider: 'gemini',
+          geminiApiKey: 'AIzaSyLegacyIgnoredKey',
+          openaiApiKey: 'sk-legacy-migrated-987654',
+          openaiBatchModel: 'gpt-4o-mini',
+          openaiModel: 'gpt-4o'
+        })
+      );
+      const migrated = getAiConfig();
+      expect(migrated).toEqual({
+        provider: 'openai',
+        apiKey: 'sk-legacy-migrated-987654',
+        fastModel: 'gpt-4o-mini',
+        reasoningModel: 'gpt-4o'
+      });
+
+      // Rejet des modèles hors liste blanche -> repli sur les défauts
+      sessionStorage.setItem(
+        'meshcraft_ai_config',
+        JSON.stringify({
+          provider: 'openai',
+          apiKey: 'sk-valid-key-0001',
+          fastModel: 'gemini-flash-lite-latest',
+          reasoningModel: 'claude-3-5-sonnet-latest'
+        })
+      );
+      const sanitized = getAiConfig();
+      expect(sanitized.fastModel).toBe(DEFAULT_FAST_MODEL);
+      expect(sanitized.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
+
+      // Purge complète des credentials
+      localStorage.setItem('meshcraft_ai_config', '{"stale":true}');
+      const cleared = clearAllCredentials();
+      expect(cleared).toEqual({
+        provider: 'openai',
+        apiKey: '',
+        fastModel: DEFAULT_FAST_MODEL,
+        reasoningModel: DEFAULT_REASONING_MODEL
+      });
+      expect(sessionStorage.getItem('meshcraft_ai_config')).toBeNull();
+      expect(localStorage.getItem('meshcraft_ai_config')).toBeNull();
     });
   });
 });

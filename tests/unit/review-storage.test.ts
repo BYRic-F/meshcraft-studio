@@ -185,6 +185,7 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
       ...base,
       searchSettings: {
         ...base.searchSettings,
+        apiKey: 'sk-SECRET_SHOULD_NEVER_EXPORT',
         geminiApiKey: 'AIzaSySECRET_SHOULD_NEVER_EXPORT',
         ncbiApiKey: 'NCBI_SECRET_KEY',
         hetopPassword: 'SUPER_SECRET_PASSWORD'
@@ -192,9 +193,11 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     } as unknown as SavedReviewSnapshot;
 
     const json = serializeReviewToJson(polluted);
+    expect(json).not.toContain('sk-SECRET_SHOULD_NEVER_EXPORT');
     expect(json).not.toContain('AIzaSySECRET_SHOULD_NEVER_EXPORT');
     expect(json).not.toContain('NCBI_SECRET_KEY');
     expect(json).not.toContain('SUPER_SECRET_PASSWORD');
+    expect(json).not.toContain('"apiKey"');
     expect(json).not.toContain('geminiApiKey');
 
     const parsed = parseAndValidateReviewJson(json);

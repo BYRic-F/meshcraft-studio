@@ -1,8 +1,8 @@
 /**
- * Agent de Dépouillement Clinique — IA Cloud Multi-Fournisseurs (Gemini, OpenAI, Anthropic)
+ * Agent de Dépouillement Clinique — OpenAI Cloud (Tier 'batch' : gpt-4.1-mini -> gpt-4o-mini)
  *
- * L'analyse sémantique est effectuée par le modèle Cloud haut-débit (Tier 'batch' : Flash / GPT-4o-mini / Haiku)
- * qui lit le titre, le résumé compressé et les descripteurs MeSH réels de chaque notice PubMed.
+ * L'analyse sémantique est effectuée par le modèle OpenAI haut-débit (Tier 'batch')
+ * qui lit le titre, le résumé compressé et les descripteurs MeSH réels de chaque notice bibliographique.
  */
 
 import {
@@ -176,12 +176,10 @@ export async function runAgentScreeningDeep(
 
   const total = articles.length;
   const config = getAiConfig();
-  const isFreeTier = config.rateLimitMode === 'free_tier';
   const BATCH_SIZE = 25;
-  const CONCURRENCY = isFreeTier ? 1 : 2;
+  const CONCURRENCY = 2;
   const providerLabel = getActiveProviderLabel(config, 'batch');
-  const evaluatedBy: 'gemini' | 'openai' | 'anthropic' =
-    config.provider === 'openai' ? 'openai' : config.provider === 'anthropic' ? 'anthropic' : 'gemini';
+  const evaluatedBy = 'openai' as const;
 
   const isCancelled = (): boolean => Boolean(abortSignal?.aborted || (shouldCancel && shouldCancel()));
 
@@ -444,16 +442,6 @@ export async function runAgentScreeningDeep(
 
     const wave = batches.slice(b, b + CONCURRENCY);
     await Promise.allSettled(wave.map(batchEntry => processBatch(batchEntry)));
-
-    // Régulation douce uniquement si l'utilisateur est resté en quota gratuit (15 req/min)
-    if (isFreeTier && (b + CONCURRENCY < batches.length) && !isCancelled()) {
-      const done = Math.min(total, completedCount);
-      for (let pauseSec = 4; pauseSec > 0; pauseSec--) {
-        if (isCancelled()) break;
-        onProgress?.(done, total, `Lot validé (${done}/${total}). Pause quota gratuit (${pauseSec}s)...`);
-        await new Promise(r => setTimeout(r, 1000));
-      }
-    }
   }
 
   const screenedArticles = screenedSlots.filter((item): item is ScreenedArticle => Boolean(item));

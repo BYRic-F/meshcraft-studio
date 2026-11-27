@@ -735,7 +735,7 @@ export interface CritiqueReport {
   pressBreakdown?: readonly PressCriterionScore[];
   pressStatus?: PressStatusLevel;
   pressAlertCount?: number;
-  source?: 'gemini' | 'openai' | 'anthropic' | 'rules';
+  source?: 'openai' | 'rules';
   evaluatorModel?: string;
   auditError?: string;
 }

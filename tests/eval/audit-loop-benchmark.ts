@@ -100,29 +100,29 @@ interface BenchmarkCaseReport {
 }
 
 interface EnvSecrets {
-  readonly geminiApiKey: string;
+  readonly openaiApiKey: string;
   readonly ncbiApiKey: string;
   readonly hetopUser: string;
   readonly hetopPass: string;
 }
 
-interface GeminiUsageMetadata {
-  readonly promptTokenCount?: number;
-  readonly candidatesTokenCount?: number;
-  readonly thoughtsTokenCount?: number;
-  readonly totalTokenCount?: number;
+interface OpenAiUsage {
+  readonly prompt_tokens?: number;
+  readonly completion_tokens?: number;
+  readonly total_tokens?: number;
 }
 
-interface GeminiApiResponseEnvelope {
-  readonly usageMetadata?: GeminiUsageMetadata;
+interface OpenAiApiResponseEnvelope {
+  readonly model?: string;
+  readonly usage?: OpenAiUsage;
 }
 
 interface ActiveTelemetry {
   llmCalls: number;
   promptTokens: number;
-  candidateTokens: number;
-  thoughtsTokens: number;
+  completionTokens: number;
   totalTokens: number;
+  costUsd: number;
 }
 
 const RUST_CLI_BIN = path.join(
@@ -136,9 +136,23 @@ const RUST_CLI_BIN = path.join(
 const STAGE_DELAY_MS = Number(process.env.BENCHMARK_STAGE_DELAY_MS || 1500);
 const SCENARIO_DELAY_MS = Number(process.env.BENCHMARK_SCENARIO_DELAY_MS || 2200);
 
-const GEMINI_FLASH_LITE_INPUT_USD_PER_1M = 0.1;
-const GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M = 0.4;
+const OPENAI_MODEL_PRICING_USD_PER_1M: Readonly<
+  Record<string, { readonly input: number; readonly output: number }>
+> = {
+  'gpt-4.1-mini': { input: 0.40, output: 1.60 },
+  'gpt-4.1': { input: 2.00, output: 8.00 },
+  'gpt-4o-mini': { input: 0.15, output: 0.60 },
+  'gpt-4o': { input: 2.50, output: 10.00 }
+};
 const USD_TO_EUR_RATE = 0.92;
+
+function computeOpenAiCostUsd(model: string, promptTokens: number, completionTokens: number): number {
+  const pricing = OPENAI_MODEL_PRICING_USD_PER_1M[model] ?? OPENAI_MODEL_PRICING_USD_PER_1M['gpt-4.1-mini'];
+  return (
+    (promptTokens / 1_000_000) * pricing.input +
+    (completionTokens / 1_000_000) * pricing.output
+  );
+}
 
 const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
   // 1. Classe pharmacologique D27 + DCI explicites (3 cas)
@@ -323,7 +337,7 @@ function loadEnvSecrets(): EnvSecrets {
     (process.env[name] || dotEnvLocal[name] || dotEnv[name] || '').trim();
 
   return {
-    geminiApiKey: readVar('GEMINI_API_KEY'),
+    openaiApiKey: readVar('OPENAI_API_KEY'),
     ncbiApiKey: readVar('NCBI_API_KEY'),
     hetopUser: readVar('HETOP_USER'),
     hetopPass: readVar('HETOP_PASS')
@@ -774,14 +788,15 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
   const reports: BenchmarkCaseReport[] = [];
 
   let originalFetch: typeof globalThis.fetch | null = null;
-  let originalStorage: Storage | undefined;
+  let originalSessionStorage: Storage | undefined;
+  let originalLocalStorage: Storage | undefined;
   let currentTelemetry: ActiveTelemetry | null = null;
 
   beforeAll(() => {
-    if (!secrets.geminiApiKey) {
+    if (!secrets.openaiApiKey) {
       throw new Error(
-        '[test:benchmark] GEMINI_API_KEY absente de l’environnement et de .env.local/.env. ' +
-          'Exécutez : $env:GEMINI_API_KEY="votre_cle"; npm.cmd run test:benchmark'
+        '[test:benchmark] OPENAI_API_KEY absente de l’environnement et de .env.local/.env. ' +
+          'Exécutez : $env:OPENAI_API_KEY="votre_cle"; npm.cmd run test:benchmark'
       );
     }
 
@@ -793,7 +808,13 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       );
     }
 
-    originalStorage = globalThis.localStorage;
+    originalSessionStorage = globalThis.sessionStorage;
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      writable: true,
+      value: createMemoryStorage()
+    });
+    originalLocalStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
       writable: true,
@@ -801,12 +822,10 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
     });
 
     saveAiConfig({
-      provider: 'gemini',
-      routingMode: 'economy',
-      rateLimitMode: 'payg',
-      geminiApiKey: secrets.geminiApiKey,
-      geminiModel: 'gemini-flash-lite-latest',
-      geminiBatchModel: 'gemini-flash-lite-latest'
+      provider: 'openai',
+      apiKey: secrets.openaiApiKey,
+      fastModel: 'gpt-4.1-mini',
+      reasoningModel: 'gpt-4.1-mini'
     });
 
     if (secrets.ncbiApiKey) setNcbiApiKey(secrets.ncbiApiKey);
@@ -820,19 +839,32 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       if (!originalFetch) throw new Error('originalFetch non initialisé');
       const response = await originalFetch(input, init);
 
-      if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent')) {
+      if (url.includes('api.openai.com/v1/chat/completions')) {
         const parsed = (await response
           .clone()
           .json()
-          .catch(() => null)) as GeminiApiResponseEnvelope | null;
+          .catch(() => null)) as OpenAiApiResponseEnvelope | null;
+
+        let requestedModel = 'gpt-4.1-mini';
+        if (typeof init?.body === 'string') {
+          try {
+            const reqBody = JSON.parse(init.body) as { model?: string };
+            if (reqBody.model) requestedModel = reqBody.model;
+          } catch {}
+        }
+        const invokedModel = parsed?.model || requestedModel;
+
         if (currentTelemetry) {
           currentTelemetry.llmCalls += 1;
-          const usage = parsed?.usageMetadata;
+          const usage = parsed?.usage;
           if (usage) {
-            currentTelemetry.promptTokens += usage.promptTokenCount ?? 0;
-            currentTelemetry.candidateTokens += usage.candidatesTokenCount ?? 0;
-            currentTelemetry.thoughtsTokens += usage.thoughtsTokenCount ?? 0;
-            currentTelemetry.totalTokens += usage.totalTokenCount ?? 0;
+            const pTok = usage.prompt_tokens ?? 0;
+            const cTok = usage.completion_tokens ?? 0;
+            const tTok = usage.total_tokens ?? pTok + cTok;
+            currentTelemetry.promptTokens += pTok;
+            currentTelemetry.completionTokens += cTok;
+            currentTelemetry.totalTokens += tTok;
+            currentTelemetry.costUsd += computeOpenAiCostUsd(invokedModel, pTok, cTok);
           }
         }
       }
@@ -843,11 +875,18 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
 
   afterAll(() => {
     if (originalFetch) globalThis.fetch = originalFetch;
-    if (originalStorage !== undefined) {
+    if (originalSessionStorage !== undefined) {
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        writable: true,
+        value: originalSessionStorage
+      });
+    }
+    if (originalLocalStorage !== undefined) {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,
         writable: true,
-        value: originalStorage
+        value: originalLocalStorage
       });
     }
 
@@ -904,9 +943,9 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       const telemetry: ActiveTelemetry = {
         llmCalls: 0,
         promptTokens: 0,
-        candidateTokens: 0,
-        thoughtsTokens: 0,
-        totalTokens: 0
+        completionTokens: 0,
+        totalTokens: 0,
+        costUsd: 0
       };
       currentTelemetry = telemetry;
       const t0 = performance.now();
@@ -1018,11 +1057,14 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
         executionError = err instanceof Error ? err.message : String(err);
       } finally {
         const latencyMs = Math.round(performance.now() - t0);
-        const outputTokens = telemetry.candidateTokens + telemetry.thoughtsTokens;
-        const effectiveOut = outputTokens > 0 ? outputTokens : Math.max(0, telemetry.totalTokens - telemetry.promptTokens);
+        const effectiveOut =
+          telemetry.completionTokens > 0
+            ? telemetry.completionTokens
+            : Math.max(0, telemetry.totalTokens - telemetry.promptTokens);
         const estimatedCostEur =
-          ((telemetry.promptTokens / 1_000_000) * GEMINI_FLASH_LITE_INPUT_USD_PER_1M +
-            (effectiveOut / 1_000_000) * GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M) *
+          (telemetry.costUsd > 0
+            ? telemetry.costUsd
+            : computeOpenAiCostUsd('gpt-4.1-mini', telemetry.promptTokens, effectiveOut)) *
           USD_TO_EUR_RATE;
 
         reports.push({

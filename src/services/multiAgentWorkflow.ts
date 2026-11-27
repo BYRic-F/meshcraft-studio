@@ -100,14 +100,11 @@ export async function parseClinicalAbstractNLP(rawText: string): Promise<Clinica
   }
 
   const config = getAiConfig();
-  const hasActiveKey =
-    (config.provider === 'gemini' && Boolean(cleanApiKey(config.geminiApiKey))) ||
-    (config.provider === 'openai' && Boolean(cleanApiKey(config.openaiApiKey))) ||
-    (config.provider === 'anthropic' && Boolean(cleanApiKey(config.anthropicApiKey)));
+  const hasActiveKey = Boolean(cleanApiKey(config.apiKey));
 
   if (!hasActiveKey) {
     throw new Error(
-      "Une clé API IA (Google Gemini, OpenAI ou Anthropic) est requise pour la structuration automatique. Ouvrez les Paramètres pour configurer votre clé."
+      "Une clé API OpenAI est requise pour la structuration automatique. Ouvrez les Paramètres pour configurer votre clé."
     );
   }
 
@@ -580,13 +577,9 @@ export async function runMultiAgentPipeline(
   }
 
   const sourceLabel =
-    critiqueReport?.source === 'gemini'
-      ? `Google Gemini (${critiqueReport.evaluatorModel || 'Pro'})`
-      : critiqueReport?.source === 'openai'
-        ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4o'})`
-        : critiqueReport?.source === 'anthropic'
-          ? `Anthropic Claude (${critiqueReport.evaluatorModel || 'Sonnet'})`
-          : 'Contrôles PRESS';
+    critiqueReport?.source === 'openai'
+      ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4.1'})`
+      : 'Contrôles PRESS';
 
   const statusText =
     critiqueReport.pressStatus === 'revision_required'

@@ -54,7 +54,8 @@ export default function PicoForm({
   settings,
   setSettings,
   onGenerate,
-  isGenerating
+  isGenerating,
+  onOpenAiSettings
 }: PicoFormProps) {
   const { locale, t } = useTranslation();
   const [inputMode, setInputMode] = useState<'structured' | 'freetext'>('structured');
@@ -363,13 +364,7 @@ export default function PicoForm({
                     </div>
                     <div className="text-[11px] text-emerald-700 pl-6">
                       {t.step1.aiExtractedWith}{' '}
-                      <span className="font-semibold">
-                        {nlpResult.source === 'gemini'
-                          ? 'Google Gemini'
-                          : nlpResult.source === 'openai'
-                            ? 'OpenAI'
-                            : 'Anthropic Claude'}
-                      </span>
+                      <span className="font-semibold">OpenAI</span>
                       {nlpResult.modelUsed ? ` · ${nlpResult.modelUsed}` : ''}
                       {nlpResult.approach ? ` · ${nlpResult.approach.toUpperCase()}` : ''}
                     </div>

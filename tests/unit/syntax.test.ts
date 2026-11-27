@@ -116,7 +116,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         setItem(k: string, v: string) { store.set(k, v); }
       });
 
-      saveAiConfig({ provider: 'openai', routingMode: 'smart', openaiApiKey: 'sk-test-norm-key' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-norm-key' });
       vi.stubGlobal(
         'fetch',
         vi.fn(async () =>
@@ -283,86 +283,81 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       try {
         await expect(parseClinicalAbstractNLP('')).rejects.toThrow(/saisir une question clinique/i);
 
-        saveAiConfig({ provider: 'openai', geminiApiKey: '', openaiApiKey: '', anthropicApiKey: '' });
-        await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/clé API IA/i);
-
-        saveAiConfig({ provider: 'gemini', geminiApiKey: '', openaiApiKey: '', anthropicApiKey: '' });
-        await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/clé API IA/i);
+        saveAiConfig({ provider: 'openai', apiKey: '' });
+        await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/clé API/i);
       } finally {
         vi.unstubAllGlobals();
       }
     });
 
-    it('doit extraire une structure JSON PICO complète via le modèle rapide sur une question clinique libre', async () => {
+    it('doit extraire une structure JSON PICO complète via le modèle rapide OpenAI (json_schema strict) sur une question clinique libre', async () => {
       vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        geminiApiKey: 'AIzaSyTestKey1234567890'
+        provider: 'openai',
+        apiKey: 'sk-test-extract-key-1234567890'
       });
 
       const calledUrls: string[] = [];
-      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      let capturedPayload: Record<string, unknown> | null = null;
+      const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         calledUrls.push(url);
-        if (url.includes('/v1beta/models?')) {
-          return new Response(JSON.stringify({ models: [] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' }
-          });
+        if (typeof init?.body === 'string') {
+          capturedPayload = JSON.parse(init.body) as Record<string, unknown>;
         }
         return new Response(
           JSON.stringify({
-            candidates: [
+            choices: [
               {
-                content: {
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        approach: 'pico',
-                        p: "Adultes atteints d'apnée obstructive du sommeil",
-                        i: "Orthèses d'avancée mandibulaire",
-                        c: 'Pression positive continue',
-                        o: "Pression artérielle, Indice d'apnées-hypopnées",
-                        not: '',
-                        qualifications: {
-                          p: {
-                            axisRole: 'clinical_condition',
-                            impliedSubheadings: [],
-                            coreClinicalConcept: 'Apnée obstructive du sommeil',
-                            englishCoreTerms: ['Sleep Apnea, Obstructive']
-                          },
-                          i: {
-                            axisRole: 'clinical_condition',
-                            impliedSubheadings: [],
-                            coreClinicalConcept: "Orthèse d'avancée mandibulaire",
-                            englishCoreTerms: ['Mandibular Advancement', 'Orthotic Devices']
-                          },
-                          c: {
-                            axisRole: 'clinical_condition',
-                            impliedSubheadings: [],
-                            coreClinicalConcept: 'Pression positive continue',
-                            englishCoreTerms: ['Continuous Positive Airway Pressure']
-                          },
-                          o: {
-                            axisRole: 'clinical_condition',
-                            impliedSubheadings: [],
-                            coreClinicalConcept: 'Pression artérielle',
-                            englishCoreTerms: ['Blood Pressure', 'Apnea-Hypopnea Index']
-                          },
-                          not: {
-                            axisRole: 'clinical_condition',
-                            impliedSubheadings: [],
-                            coreClinicalConcept: '',
-                            englishCoreTerms: []
-                          },
-                          recommendedActivePico: { p: true, i: true, c: true, o: true, not: false }
-                        },
-                        confidence: 96,
-                        reasoning: 'Question interventionnelle comparant deux thérapeutiques actives (PICO).'
-                      })
-                    }
-                  ]
+                message: {
+                  content: JSON.stringify({
+                    approach: 'pico',
+                    p: "Adultes atteints d'apnée obstructive du sommeil",
+                    i: "Orthèses d'avancée mandibulaire",
+                    c: 'Pression positive continue',
+                    o: "Pression artérielle, Indice d'apnées-hypopnées",
+                    not: '',
+                    qualifications: {
+                      p: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Apnée obstructive du sommeil',
+                        englishCoreTerms: ['Sleep Apnea, Obstructive'],
+                        atomicConcepts: []
+                      },
+                      i: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: "Orthèse d'avancée mandibulaire",
+                        englishCoreTerms: ['Mandibular Advancement', 'Orthotic Devices'],
+                        atomicConcepts: []
+                      },
+                      c: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Pression positive continue',
+                        englishCoreTerms: ['Continuous Positive Airway Pressure'],
+                        atomicConcepts: []
+                      },
+                      o: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Pression artérielle',
+                        englishCoreTerms: ['Blood Pressure', 'Apnea-Hypopnea Index'],
+                        atomicConcepts: []
+                      },
+                      not: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        englishCoreTerms: [],
+                        atomicConcepts: []
+                      },
+                      recommendedActivePico: { p: true, i: true, c: true, o: true, not: false }
+                    },
+                    confidence: 96,
+                    reasoning: 'Question interventionnelle comparant deux thérapeutiques actives (PICO).'
+                  })
                 }
               }
             ]
@@ -375,14 +370,17 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       try {
         const extracted = await parseClinicalAbstractNLP(sleepApneaQuestion);
         expect(extracted.approach).toBe('pico');
-        expect(extracted.source).toBe('gemini');
-        expect(extracted.modelUsed).toBe('gemini-flash-latest');
+        expect(extracted.source).toBe('openai');
+        expect(extracted.modelUsed).toBe('gpt-4.1-mini');
         expect(extracted.p.toLowerCase()).toContain('apnée obstructive du sommeil');
         expect(extracted.i.toLowerCase()).toContain('orthèses');
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
         expect(extracted.o.toLowerCase()).toContain('pression artérielle');
         expect(extracted.qualifications?.recommendedActivePico?.c).toBe(true);
-        expect(calledUrls.some((u) => u.includes('gemini-flash-latest:generateContent'))).toBe(true);
+        expect(calledUrls.some((u) => u === 'https://api.openai.com/v1/chat/completions')).toBe(true);
+        const rf = (capturedPayload as { response_format?: { type?: string; json_schema?: { strict?: boolean } } } | null)?.response_format;
+        expect(rf?.type).toBe('json_schema');
+        expect(rf?.json_schema?.strict).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -392,10 +390,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-invalid-key-1234567890',
-        geminiApiKey: '',
-        anthropicApiKey: ''
+        apiKey: 'sk-test-invalid-key-1234567890'
       });
 
       vi.stubGlobal(
@@ -409,20 +404,18 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       );
 
       try {
-        await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/Clé API Cloud manquante ou invalide/i);
+        await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/Clé API/i);
       } finally {
         vi.unstubAllGlobals();
       }
     });
 
-    it('doit envoyer response_format json_object sur OpenAI et rejeter un JSON invalide sans repli silencieux', async () => {
+    it('doit envoyer response_format json_schema strict sur OpenAI et rejeter un JSON invalide sans repli silencieux', async () => {
       vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-valid-key-1234567890',
-        geminiApiKey: '',
-        anthropicApiKey: ''
+        apiKey: 'sk-test-valid-key-1234567890',
+        fastModel: 'gpt-4o-mini'
       });
 
       let capturedBody = '';
@@ -441,9 +434,13 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
       try {
         await expect(parseClinicalAbstractNLP(sleepApneaQuestion)).rejects.toThrow(/JSON PICO\/PECO valide/i);
-        const payload = JSON.parse(capturedBody) as { model?: string; response_format?: { type?: string } };
+        const payload = JSON.parse(capturedBody) as {
+          model?: string;
+          response_format?: { type?: string; json_schema?: { strict?: boolean } };
+        };
         expect(payload.model).toBe('gpt-4o-mini');
-        expect(payload.response_format?.type).toBe('json_object');
+        expect(payload.response_format?.type).toBe('json_schema');
+        expect(payload.response_format?.json_schema?.strict).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -819,8 +816,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-rob2-key'
+        apiKey: 'sk-test-rob2-key'
       });
 
       vi.stubGlobal(
@@ -1397,34 +1393,29 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
   });
 
-  describe('12. Architecture Cloud Multi-Fournisseurs (Gemini, OpenAI, Anthropic) & Optimisations FinOps', () => {
-    it('doit router automatiquement les tâches entre le modèle Pro (reasoning) et le modèle Flash/Mini/Haiku (batch) en mode Smart', () => {
+  describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
+    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-4.1) et le modèle Fast/Batch (gpt-4.1-mini)', () => {
       const baseConf = getAiConfig();
+      expect(baseConf.provider).toBe('openai');
+      expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe('gpt-4.1');
+      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-4.1-mini');
+      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-4.1-mini');
 
-      // 1. Google Gemini Smart Routing (alias -latest pérennes & FinOps minimal-thinking sur batch)
-      const geminiConf = { ...baseConf, provider: 'gemini' as const, routingMode: 'smart' as const };
-      expect(resolveActiveModelForTask(geminiConf, 'reasoning')).toBe('gemini-pro-latest');
-      expect(resolveActiveModelForTask(geminiConf, 'fast')).toBe('gemini-flash-latest');
-      expect(resolveActiveModelForTask(geminiConf, 'batch')).toBe('gemini-flash-lite-latest');
-
-      // 2. OpenAI Smart Routing (GPT-4o + GPT-4o-mini)
-      const openaiConf = { ...baseConf, provider: 'openai' as const, routingMode: 'smart' as const };
-      expect(resolveActiveModelForTask(openaiConf, 'reasoning')).toBe('gpt-4o');
-      expect(resolveActiveModelForTask(openaiConf, 'batch')).toBe('gpt-4o-mini');
-
-      // 3. Anthropic Claude Smart Routing (Sonnet + Haiku)
-      const claudeConf = { ...baseConf, provider: 'anthropic' as const, routingMode: 'smart' as const };
-      expect(resolveActiveModelForTask(claudeConf, 'reasoning')).toBe('claude-3-5-sonnet-latest');
-      expect(resolveActiveModelForTask(claudeConf, 'batch')).toBe('claude-3-5-haiku-latest');
-
-      // 4. Modes forcés : pro_only et economy
-      expect(resolveActiveModelForTask({ ...openaiConf, routingMode: 'pro_only' }, 'batch')).toBe('gpt-4o');
-      expect(resolveActiveModelForTask({ ...claudeConf, routingMode: 'economy' }, 'reasoning')).toBe('claude-3-5-haiku-latest');
+      const customConf = {
+        ...baseConf,
+        fastModel: 'gpt-4o-mini',
+        reasoningModel: 'gpt-4o'
+      };
+      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-4o');
+      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-4o-mini');
+      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-4o-mini');
     });
 
-    it('doit migrer automatiquement toute ancienne configuration locale (ollama / lmstudio) vers le Cloud Gemini', () => {
-      const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'gemini' });
-      expect(migrated.provider).toBe('gemini');
+    it('doit migrer automatiquement toute ancienne configuration (ollama / gemini / anthropic) vers OpenAI', () => {
+      const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'openai' });
+      expect(migrated.provider).toBe('openai');
+      expect(migrated.fastModel).toBe('gpt-4.1-mini');
+      expect(migrated.reasoningModel).toBe('gpt-4.1');
     });
 
     it('doit compresser les résumés PubMed en supprimant les déclarations de conflits d\'intérêts et droits d\'auteur (FinOps)', () => {
@@ -1468,8 +1459,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-empty-screening'
+        apiKey: 'sk-test-empty-screening'
       });
 
       vi.stubGlobal(
@@ -2163,7 +2153,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   describe('17. Paramètres & API — Test de connexion IA réel (testAiConnectionLive)', () => {
     it('doit retourner online: true avec le modèle et la latence en cas de succès HTTP 200', async () => {
       const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ name: 'models/gemini-pro-latest' }), {
+        new Response(JSON.stringify({ id: 'gpt-4.1', object: 'model' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -2172,15 +2162,14 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       globalThis.fetch = fetchMock;
       try {
         const res = await testAiConnectionLive({
-          provider: 'gemini',
-          geminiApiKey: 'AIzaSyTestKey1234567890',
-          geminiModel: 'gemini-pro-latest',
-          routingMode: 'smart'
+          provider: 'openai',
+          apiKey: 'sk-test-valid-key-1234567890',
+          reasoningModel: 'gpt-4.1'
         });
         expect(res.online).toBe(true);
         expect(res.httpStatus).toBe(200);
         expect(typeof res.latencyMs).toBe('number');
-        expect(res.message).toContain('gemini-pro-latest');
+        expect(res.message).toContain('gpt-4.1');
         expect(res.message).toContain('ms');
       } finally {
         globalThis.fetch = originalFetch;
@@ -2189,7 +2178,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
     it('doit retourner online: false avec erreur explicite en cas de HTTP 401/403 ou clé absente', async () => {
       const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ error: { message: 'API key not valid.' } }), {
+        new Response(JSON.stringify({ error: { message: 'Incorrect API key provided.' } }), {
           status: 403,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -2198,28 +2187,18 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       globalThis.fetch = fetchMock;
       try {
         const res403 = await testAiConnectionLive({
-          provider: 'gemini',
-          geminiApiKey: 'AIzaSyInvalidKey1234567',
-          geminiModel: 'gemini-pro-latest',
-          routingMode: 'smart'
+          provider: 'openai',
+          apiKey: 'sk-proj-invalid123456',
+          reasoningModel: 'gpt-4.1'
         });
         expect(res403.online).toBe(false);
         expect(res403.httpStatus).toBe(403);
         expect(res403.message).toContain('403');
 
-        const resOpenai401 = await testAiConnectionLive({
-          provider: 'openai',
-          openaiApiKey: 'sk-proj-invalid123456',
-          openaiModel: 'gpt-4o',
-          routingMode: 'smart'
-        });
-        expect(resOpenai401.online).toBe(false);
-
         const resMissing = await testAiConnectionLive({
-          provider: 'anthropic',
-          anthropicApiKey: '',
-          anthropicModel: 'claude-3-5-sonnet-latest',
-          routingMode: 'smart'
+          provider: 'openai',
+          apiKey: '',
+          reasoningModel: 'gpt-4.1'
         });
         expect(resMissing.online).toBe(false);
         expect(resMissing.message).toContain('manquante');
@@ -2231,33 +2210,31 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     it('doit débloquer la configuration initiale dès qu\'une clé IA valide est fournie sans exiger NCBI ni HeTOP', () => {
       expect(canUnlockPrerequisitesModal({ activeKey: '', testedStatus: null })).toBe(false);
       expect(canUnlockPrerequisitesModal({ activeKey: 'short', testedStatus: null })).toBe(false);
-      expect(canUnlockPrerequisitesModal({ activeKey: 'AIzaSyValidKey123456', testedStatus: null })).toBe(true);
+      expect(canUnlockPrerequisitesModal({ activeKey: 'sk-proj-ValidKey123456', testedStatus: null })).toBe(true);
       expect(
         canUnlockPrerequisitesModal({
-          activeKey: 'AIzaSyInvalidKey123456',
+          activeKey: 'sk-proj-InvalidKey123456',
           testedStatus: {
             online: false,
-            provider: 'Google Gemini',
+            provider: 'OpenAI',
             models: [],
-            activeModel: 'gemini-pro-latest',
-            routingMode: 'smart',
+            activeModel: 'gpt-4.1',
             httpStatus: 403,
-            message: 'Clé API Google Gemini invalide (HTTP 403).'
+            message: 'Clé API OpenAI invalide (HTTP 403).'
           }
         })
       ).toBe(false);
       expect(
         canUnlockPrerequisitesModal({
-          activeKey: 'AIzaSyValidKey123456',
+          activeKey: 'sk-proj-ValidKey123456',
           testedStatus: {
             online: true,
-            provider: 'Google Gemini',
+            provider: 'OpenAI',
             models: [],
-            activeModel: 'gemini-pro-latest',
-            routingMode: 'smart',
+            activeModel: 'gpt-4.1',
             httpStatus: 200,
             latencyMs: 120,
-            message: 'Connecté · gemini-pro-latest (120 ms)'
+            message: 'Connecté · gpt-4.1 (120 ms)'
           }
         })
       ).toBe(true);

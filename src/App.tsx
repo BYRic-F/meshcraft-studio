@@ -687,10 +687,10 @@ function MeSHcraftStudioShell() {
       <footer className="border-t border-slate-200 bg-white py-5 text-center text-xs text-slate-500">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
           <p className="font-medium text-slate-600">
-            {t.appTitle} — {t.footerLeft}
+            {t.appTitle} — {t.footer.leftText}
           </p>
           <p className="text-slate-400 text-[11px]">
-            {t.footerRight}
+            {t.footer.rightText}
           </p>
         </div>
       </footer>

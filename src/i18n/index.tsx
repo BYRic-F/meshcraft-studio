@@ -42,6 +42,8 @@ export interface TranslationDictionary {
     readonly extractBtn: string;
     readonly extractingBtn: string;
     readonly applyExtractionBtn: string;
+    readonly openAiSettingsBtn: string;
+    readonly aiExtractedWith: string;
     readonly sampleFasting: string;
     readonly sampleSglt2: string;
     readonly sampleParkinson: string;
@@ -308,17 +310,13 @@ export interface TranslationDictionary {
     readonly testingStatus: string;
     readonly testConnectionBtn: string;
     readonly testingConnectionBtn: string;
-    readonly sectionProvider: string;
     readonly sectionApiAndModels: string;
-    readonly apiKeyLabelGemini: string;
     readonly apiKeyLabelOpenai: string;
-    readonly apiKeyLabelAnthropic: string;
+    readonly apiKeyPlaceholderOpenai: string;
     readonly getApiKeyLink: string;
-    readonly analysisModelLabel: string;
-    readonly batchModelLabel: string;
-    readonly sectionPacing: string;
-    readonly pacingPaygLabel: string;
-    readonly pacingFreeTierLabel: string;
+    readonly prepaidNote: string;
+    readonly fastModelLabel: string;
+    readonly reasoningModelLabel: string;
     readonly sectionMedicalBases: string;
     readonly ncbiKeyLabel: string;
     readonly ncbiKeyPlaceholder: string;
@@ -373,12 +371,10 @@ export interface TranslationDictionary {
     readonly badgeRequired: string;
     readonly badgeOptional: string;
     readonly aiBlockTitle: string;
-    readonly aiKeyPlaceholderGemini: string;
+    readonly aiKeyLabelOpenai: string;
     readonly aiKeyPlaceholderOpenai: string;
-    readonly aiKeyPlaceholderAnthropic: string;
-    readonly aiPortalGemini: string;
     readonly aiPortalOpenai: string;
-    readonly aiPortalAnthropic: string;
+    readonly prepaidNote: string;
     readonly testAiBtn: string;
     readonly testingAiBtn: string;
     readonly aiStatusReadyHint: string;
@@ -544,8 +540,8 @@ export const frDictionary: TranslationDictionary = {
     benchmarkCoverageSummary: 'Couverture : {found} / {total} PMID repères présents dans l\'échantillon ({pct}%)',
     benchmarkFoundLabel: '✓ Retrouvés :',
     benchmarkMissingLabel: '⚠ Non présents dans l\'échantillon chargé :',
-    backToStep1: '← Modifier le cadrage PICO',
-    goToStep3: 'Passer à la sélection des études →'
+    backToStep1: 'Modifier le cadrage PICO',
+    goToStep3: 'Passer à la sélection des études'
   },
   step3: {
     badge: 'Étape 3 sur 4 · Sélection des études',
@@ -612,8 +608,8 @@ export const frDictionary: TranslationDictionary = {
     showAbstract: 'Lire le résumé',
     hideAbstract: 'Masquer le résumé',
     cochranePrecautionNote: 'L\'IA agit comme co-lecteur préparatoire : la décision finale d\'inclusion repose sur la double lecture humaine du texte intégral.',
-    backToStep2: '← Retour aux équations',
-    goToStep4: 'Accéder au Bilan PRISMA, Biais & Matrice →',
+    backToStep2: 'Retour aux équations',
+    goToStep4: 'Accéder au Bilan PRISMA, Biais & Matrice',
     multiBaseImportTitle: 'Import multi-bases (.ris Cochrane / Embase)',
     multiBaseImportBtn: 'Importer .ris',
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL ou Embase (déduplication automatique par fusion)',
@@ -728,27 +724,23 @@ export const frDictionary: TranslationDictionary = {
     reportMatrixEmptyNote: 'Aucune étude retenue dans le périmètre actuel (aucun tableau joint).',
     copyReportBtn: 'Copier le chapitre',
     downloadReportBtn: 'Télécharger (.md)',
-    backToStep3: '← Retour à la sélection des articles'
+    backToStep3: 'Retour à la sélection des articles'
   },
   settingsModal: {
     title: 'Paramètres et API',
-    subtitle: 'Configuration du fournisseur IA, des modèles et du débit PubMed.',
+    subtitle: 'Configuration de la clé OpenAI, des modèles et du débit PubMed.',
     checkingStatus: 'Vérification de la connexion en cours…',
     testingStatus: 'Test de connexion en cours…',
     testConnectionBtn: 'Tester',
     testingConnectionBtn: 'Test en cours…',
-    sectionProvider: '1. Fournisseur IA',
-    sectionApiAndModels: '2. Clé API et modèles',
-    apiKeyLabelGemini: 'Clé API Google Gemini',
+    sectionApiAndModels: '1. Clé API OpenAI et modèles',
     apiKeyLabelOpenai: 'Clé API OpenAI',
-    apiKeyLabelAnthropic: 'Clé API Anthropic',
+    apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Obtenir une clé',
-    analysisModelLabel: 'Modèle d\'analyse (cadrage PICO et audit d\'équation)',
-    batchModelLabel: 'Modèle par lots (tri titre/résumé et pré-repérage des biais)',
-    sectionPacing: '3. Cadencement des lots au dépouillement',
-    pacingPaygLabel: 'Compte facturé (25 notices/lot, sans pause)',
-    pacingFreeTierLabel: 'Quota gratuit (25 notices/lot, pause 4 s)',
-    sectionMedicalBases: '4. Accès aux bases médicales (optionnels)',
+    prepaidNote: 'Modèle en prépaiement OpenAI : crédit prépayé sans risque de hors-forfait automatique (ex. 5 $ couvrent ~80 à 100 revues complètes ; une session ≈ 0,05 $).',
+    fastModelLabel: 'Modèle rapide & par lots (extraction, normalisation, screening, RoB 2)',
+    reasoningModelLabel: 'Modèle de raisonnement (audit PRESS et affinage)',
+    sectionMedicalBases: '2. Accès aux bases médicales (optionnels)',
     ncbiKeyLabel: 'Clé API NCBI PubMed',
     ncbiKeyPlaceholder: 'Collez votre clé NCBI (facultatif)…',
     ncbiKeyHelp: 'Facultatif — augmente le débit des requêtes PubMed de 3 à 10 req/s.',
@@ -798,20 +790,18 @@ export const frDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
-    subtitle: 'Vos clés API sont enregistrées uniquement dans votre navigateur (stockage local) et ne transitent par aucun serveur tiers.',
+    subtitle: 'Vos clés API sont conservées uniquement pour cette session navigateur (sessionStorage) et ne transitent par aucun serveur tiers.',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
-    aiBlockTitle: '1. Fournisseur IA',
-    aiKeyPlaceholderGemini: 'Collez votre clé API Google Gemini (AIzaSy…)',
-    aiKeyPlaceholderOpenai: 'Collez votre clé API OpenAI (sk-proj-…)',
-    aiKeyPlaceholderAnthropic: 'Collez votre clé API Anthropic (sk-ant-…)',
-    aiPortalGemini: 'Obtenir une clé Google AI Studio',
+    aiBlockTitle: '1. Clé API OpenAI',
+    aiKeyLabelOpenai: 'Clé API OpenAI',
+    aiKeyPlaceholderOpenai: 'sk-...',
     aiPortalOpenai: 'Obtenir une clé OpenAI',
-    aiPortalAnthropic: 'Obtenir une clé Anthropic',
+    prepaidNote: 'Modèle en prépaiement OpenAI : crédit prépayé sans risque de hors-forfait automatique (ex. 5 $ couvrent ~80 à 100 revues complètes ; une session ≈ 0,05 $).',
     testAiBtn: 'Tester la connexion',
     testingAiBtn: 'Test en cours…',
-    aiStatusReadyHint: 'Clé IA renseignée — cliquez sur « Tester la connexion » pour vérifier ou accédez directement au studio.',
-    aiStatusMissingHint: 'Renseignez une clé API valide (Google Gemini, OpenAI ou Anthropic) pour continuer.',
+    aiStatusReadyHint: 'Clé OpenAI renseignée — cliquez sur « Tester la connexion » pour vérifier ou accédez directement au studio.',
+    aiStatusMissingHint: 'Renseignez une clé API OpenAI valide (sk-...) pour continuer.',
     ncbiBlockTitle: '2. Clé API NCBI PubMed',
     ncbiPlaceholder: 'Clé API NCBI Entrez (facultatif)…',
     ncbiPortalLink: 'Créer une clé NCBI gratuite',
@@ -973,8 +963,8 @@ export const enDictionary: TranslationDictionary = {
     benchmarkCoverageSummary: 'Coverage: {found} / {total} benchmark PMIDs found in sample ({pct}%)',
     benchmarkFoundLabel: '✓ Found:',
     benchmarkMissingLabel: '⚠ Not present in loaded sample:',
-    backToStep1: '← Edit PICO Framing',
-    goToStep3: 'Proceed to Study Screening →'
+    backToStep1: 'Edit PICO Framing',
+    goToStep3: 'Proceed to Study Screening'
   },
   step3: {
     badge: 'Step 3 of 4 · Study selection',
@@ -1041,8 +1031,8 @@ export const enDictionary: TranslationDictionary = {
     showAbstract: 'Read abstract',
     hideAbstract: 'Hide abstract',
     cochranePrecautionNote: 'AI acts as a preparatory co-screener: final inclusion relies on independent human full-text review.',
-    backToStep2: '← Back to Equations',
-    goToStep4: 'Open PRISMA Flowchart, Bias & Matrix →',
+    backToStep2: 'Back to Equations',
+    goToStep4: 'Open PRISMA Flowchart, Bias & Matrix',
     multiBaseImportTitle: 'Multi-database import (.ris Cochrane / Embase)',
     multiBaseImportBtn: 'Import .ris',
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL or Embase (automatic merge deduplication)',
@@ -1157,27 +1147,23 @@ export const enDictionary: TranslationDictionary = {
     reportMatrixEmptyNote: 'No studies retained in the current scope (no table attached).',
     copyReportBtn: 'Copy section',
     downloadReportBtn: 'Download (.md)',
-    backToStep3: '← Back to study selection'
+    backToStep3: 'Back to study selection'
   },
   settingsModal: {
     title: 'Settings and API',
-    subtitle: 'Configure AI provider, models and PubMed request rate.',
+    subtitle: 'Configure OpenAI API key, models and PubMed request rate.',
     checkingStatus: 'Checking connection…',
     testingStatus: 'Testing connection…',
     testConnectionBtn: 'Test',
     testingConnectionBtn: 'Testing…',
-    sectionProvider: '1. AI provider',
-    sectionApiAndModels: '2. API key and models',
-    apiKeyLabelGemini: 'Google Gemini API key',
+    sectionApiAndModels: '1. OpenAI API key and models',
     apiKeyLabelOpenai: 'OpenAI API key',
-    apiKeyLabelAnthropic: 'Anthropic API key',
+    apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Get API key',
-    analysisModelLabel: 'Analysis model (PICO framing and query audit)',
-    batchModelLabel: 'Batch model (title/abstract screening and bias pre-screening)',
-    sectionPacing: '3. Screening batch pacing',
-    pacingPaygLabel: 'Billed account (25 records/batch, no pause)',
-    pacingFreeTierLabel: 'Free tier (25 records/batch, 4 s pause)',
-    sectionMedicalBases: '4. Medical database access (optional)',
+    prepaidNote: 'OpenAI prepaid billing: prepaid credit with no automatic overage charges (e.g. $5 covers ~80–100 full reviews; one session ≈ $0.05).',
+    fastModelLabel: 'Fast & batch model (extraction, normalization, screening, RoB 2)',
+    reasoningModelLabel: 'Reasoning model (PRESS audit and refinement)',
+    sectionMedicalBases: '2. Medical database access (optional)',
     ncbiKeyLabel: 'NCBI PubMed API key',
     ncbiKeyPlaceholder: 'Paste your NCBI key (optional)…',
     ncbiKeyHelp: 'Optional — increases PubMed request throughput from 3 to 10 req/s.',
@@ -1227,20 +1213,18 @@ export const enDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
-    subtitle: 'Your API keys are stored solely in your browser (local storage) and are never routed through any third-party server.',
+    subtitle: 'Your API keys are kept for this browser session only (sessionStorage) and are never routed through any third-party server.',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
-    aiBlockTitle: '1. AI provider',
-    aiKeyPlaceholderGemini: 'Paste your Google Gemini API key (AIzaSy…)',
-    aiKeyPlaceholderOpenai: 'Paste your OpenAI API key (sk-proj-…)',
-    aiKeyPlaceholderAnthropic: 'Paste your Anthropic API key (sk-ant-…)',
-    aiPortalGemini: 'Get Google AI Studio key',
+    aiBlockTitle: '1. OpenAI API key',
+    aiKeyLabelOpenai: 'OpenAI API key',
+    aiKeyPlaceholderOpenai: 'sk-...',
     aiPortalOpenai: 'Get OpenAI key',
-    aiPortalAnthropic: 'Get Anthropic key',
+    prepaidNote: 'OpenAI prepaid billing: prepaid credit with no automatic overage charges (e.g. $5 covers ~80–100 full reviews; one session ≈ $0.05).',
     testAiBtn: 'Test connection',
     testingAiBtn: 'Testing…',
-    aiStatusReadyHint: 'AI key entered — click "Test connection" to verify or enter the studio directly.',
-    aiStatusMissingHint: 'Enter a valid API key (Google Gemini, OpenAI or Anthropic) to continue.',
+    aiStatusReadyHint: 'OpenAI key entered — click "Test connection" to verify or enter the studio directly.',
+    aiStatusMissingHint: 'Enter a valid OpenAI API key (sk-...) to continue.',
     ncbiBlockTitle: '2. NCBI PubMed API key',
     ncbiPlaceholder: 'NCBI Entrez API key (optional)…',
     ncbiPortalLink: 'Create free NCBI key',

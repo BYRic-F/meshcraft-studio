@@ -70,9 +70,7 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     clearAiScreeningCache();
     saveAiConfig({
       provider: 'openai',
-      routingMode: 'smart',
-      rateLimitMode: 'payg',
-      openaiApiKey: 'sk-test-lot2'
+      apiKey: 'sk-test-lot2'
     });
   });
 
