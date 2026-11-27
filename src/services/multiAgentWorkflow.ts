@@ -1,9 +1,10 @@
 import {
-  searchMeshRust as searchNcbiMesh,
   queryPubMedRust as queryPubMedLive,
   evaluatePressIndexDeterministic,
   finalizePressStatus,
   compileAxisBlockRust,
+  compileStructuredAxisRust,
+  CompiledAxisOutputRust,
   CritiqueReport,
   AuditObservationEntry,
   AuditObservationItem,
@@ -15,6 +16,8 @@ import {
   MeshDescriptorNodeRust,
   PicoAxisRoleRust
 } from './rustEngineService';
+import { resolveStructuredAxisMesh } from './meshDatabase';
+import { StructuredAxis, CompiledAxisInventory } from '../types/structuredQuery';
 import {
   aiExtractClinicalPico,
   aiNormalizePicoConcepts,
@@ -91,6 +94,8 @@ export interface MappedBlock {
   impliedSubheadings?: string[];
   isPharmacologicalSubstance?: boolean;
   unresolvedMeshTerms?: readonly string[];
+  readonly structuredAxis?: StructuredAxis;
+  readonly descriptorMetadata?: Readonly<Record<string, MeshDescriptorItem>> | ReadonlyMap<string, MeshDescriptorItem>;
 }
 
 export async function parseClinicalAbstractNLP(rawText: string): Promise<ClinicalPicoExtractionResult> {
@@ -300,6 +305,8 @@ export async function runMultiAgentPipeline(
       embaseQuery: '',
       cochraneQuery: '',
       mappedBlocks: [],
+      structuredAxes: [],
+      compiledInventory: [],
       liveResult: { count: 0, queryTranslation: '', articles: [], error: 'Aucun concept clinique PICO actif sélectionné.' },
       usedFallback: false,
       critiqueReport: {
@@ -366,7 +373,12 @@ export async function runMultiAgentPipeline(
     const atomicConcepts =
       settings.qualifications?.[axisKey]?.atomicConcepts ?? normalizedConceptsMap[axisKey];
 
-    const meshDetails = await searchNcbiMesh(queryTarget, item.type, englishHints, atomicConcepts);
+    const { structuredAxis, meshDetails, descriptorMetadata } = await resolveStructuredAxisMesh(
+      queryTarget,
+      item.type,
+      englishHints,
+      atomicConcepts
+    );
 
     if (!meshDetails && item.type === 'C' && !droppedComparatorReason) {
       droppedComparatorReason = 'unresolved_mesh';
@@ -376,17 +388,19 @@ export async function runMultiAgentPipeline(
       const descriptorsList =
         meshDetails.descriptors && meshDetails.descriptors.length > 0
           ? meshDetails.descriptors
-          : [
-              {
-                descriptor: meshDetails.descriptor,
-                meshId: meshDetails.meshId,
-                noExp: false,
-                isMajor: false,
-                allowedSubheadings: meshDetails.allowedSubheadings,
-                treeNumbers: meshDetails.treeNumbers,
-                isPharmacologicalSubstance: meshDetails.isPharmacologicalSubstance
-              }
-            ];
+          : meshDetails.meshId === 'Concept-SCR'
+            ? []
+            : [
+                {
+                  descriptor: meshDetails.descriptor,
+                  meshId: meshDetails.meshId,
+                  noExp: false,
+                  isMajor: false,
+                  allowedSubheadings: meshDetails.allowedSubheadings,
+                  treeNumbers: meshDetails.treeNumbers,
+                  isPharmacologicalSubstance: meshDetails.isPharmacologicalSubstance
+                }
+              ];
 
       const hasPharmaClassDescriptor = descriptorsList.some(
         (d) =>
@@ -427,6 +441,8 @@ export async function runMultiAgentPipeline(
         axisRole: resolvedRole,
         impliedSubheadings: qualification.impliedSubheadings,
         isPharmacologicalSubstance: isPharmaAxis,
+        structuredAxis,
+        descriptorMetadata: Object.fromEntries(descriptorMetadata.entries()),
         ...(meshDetails.unresolvedMeshTerms && meshDetails.unresolvedMeshTerms.length > 0
           ? { unresolvedMeshTerms: meshDetails.unresolvedMeshTerms }
           : {})
@@ -445,7 +461,7 @@ export async function runMultiAgentPipeline(
   onStepProgress?.(3, 'running', 'Compilation algébrique Rust/WASM (Filtre [tw], Dominance dérivationnelle, Subsomption)...');
   await new Promise((r) => setTimeout(r, 80));
 
-  const { pubmedQuery, embaseQuery, cochraneQuery } = buildQuerySyntax(mappedBlocks, settings);
+  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(mappedBlocks, settings);
 
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases construites.');
 
@@ -590,16 +606,65 @@ export async function runMultiAgentPipeline(
 
   onStepProgress?.(5, 'completed', `Analyse terminée (${sourceLabel}). Statut PRESS : ${statusText}.`);
 
+  const structuredAxes = mappedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
   return {
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
     mappedBlocks,
+    structuredAxes,
+    compiledInventory,
     droppedComparatorReason,
     liveResult,
     usedFallback: false,
     critiqueReport
   };
+}
+
+function buildDescriptorNodeMetadataMap(
+  block: MappedBlock
+): ReadonlyMap<string, MeshDescriptorNodeRust> {
+  const map = new Map<string, MeshDescriptorNodeRust>();
+  const toNode = (item: MeshDescriptorItem): MeshDescriptorNodeRust => ({
+    descriptor: item.descriptor,
+    meshId: item.meshId,
+    allowedSubheadings: item.allowedSubheadings,
+    selectedSubheadings: item.qualifiers,
+    treeNumbers: item.treeNumbers,
+    isPharmacologicalSubstance: item.isPharmacologicalSubstance,
+    noExp: item.noExp,
+    isMajor: item.isMajor
+  });
+
+  if (block.descriptorMetadata) {
+    const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+      block.descriptorMetadata instanceof Map
+        ? block.descriptorMetadata.entries()
+        : Object.entries(block.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+    for (const [key, item] of rawEntries) {
+      if (item && typeof item === 'object') {
+        map.set(key, toNode(item));
+      }
+    }
+  }
+
+  for (const item of block.descriptors || []) {
+    if (!item.meshId || item.meshId.startsWith('Concept-') || item.meshId === 'Custom') {
+      continue;
+    }
+    const existing = map.get(item.descriptor);
+    map.set(item.descriptor, {
+      ...(existing ?? toNode(item)),
+      noExp: Boolean(item.noExp),
+      isMajor: Boolean(item.isMajor),
+      selectedSubheadings: item.qualifiers ?? existing?.selectedSubheadings
+    });
+  }
+
+  return map;
 }
 
 function toEmbaseDate(isoOrSlashDate: string): string {
@@ -631,6 +696,7 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
 
   const cochranePositiveParts: string[] = [];
   const cochraneNotParts: string[] = [];
+  const compiledInventory: CompiledAxisInventory[] = [];
 
   mappedBlocks.forEach((block) => {
     const inferred = inferDeterministicAxisQualification(
@@ -646,15 +712,45 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     }
 
     const isNotBlock = block.picoType === 'NOT';
-    const payload = buildAxisCompilationPayload(block, settings);
-    const compiled = compileAxisBlockRust(payload);
+    let compiled: CompiledAxisOutputRust;
+
+    if (block.structuredAxis) {
+      const impliedSubheadings = isNotBlock
+        ? []
+        : Array.from(new Set([...(block.impliedSubheadings ?? []), ...inferred.impliedSubheadings]));
+      const selectedQualifiers = isNotBlock ? [] : [...(block.selectedQualifiers ?? [])];
+      compiled = compileStructuredAxisRust(block.structuredAxis, {
+        strategy: mode,
+        useTruncation: useTrunc,
+        noExplode: settings.noExplode,
+        descriptorMetadata: buildDescriptorNodeMetadataMap(block),
+        impliedSubheadings,
+        selectedQualifiers
+      });
+
+      if (!compiled.pubmedClause) {
+        return;
+      }
+    } else {
+      const payload = buildAxisCompilationPayload(block, settings);
+      compiled = compileAxisBlockRust(payload);
+    }
+
+    compiledInventory.push({
+      axis: block.picoType,
+      meshTermsEmitted: compiled.meshTermsEmitted,
+      scrTermsEmitted: compiled.scrTermsEmitted,
+      twTermsEmitted: compiled.twTermsEmitted,
+      truncationsEmitted: compiled.truncationsEmitted,
+      tiabTermsEmitted: compiled.tiabTermsEmitted
+    });
 
     let pubmedBlock = compiled.pubmedClause;
     let embaseBlock = compiled.embaseClause;
     let cochraneBlock = compiled.centralClause;
 
     // Fallback si Concept-Libre (aucun descripteur NLM Dxxxxxx valide et non-médicament)
-    if (!pubmedBlock) {
+    if (!pubmedBlock && !block.structuredAxis) {
       const textTag = mode === 'specific' && !isNotBlock ? '[Ti]' : '[TiAb]';
       const rawTerms = block.entryTerms && block.entryTerms.length > 0 ? block.entryTerms : [block.descriptor];
       const validTerms = Array.from(new Set([block.descriptor.toLowerCase(), ...rawTerms.map((t) => t.toLowerCase())]))
@@ -803,6 +899,7 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     pubmedQuery: fullPubMed,
     corePubMedQuery: corePubMed,
     embaseQuery: fullEmbase,
-    cochraneQuery: fullCochrane
+    cochraneQuery: fullCochrane,
+    compiledInventory
   };
 }

@@ -102,6 +102,10 @@ export interface TranslationDictionary {
     readonly freeTextConceptBadge: string;
     readonly droppedComparatorNotice: string;
     readonly unresolvedComparatorNotice: string;
+    readonly demographicDeferredNotice: string;
+    readonly demographicActiveNotice: string;
+    readonly demographicIncludeAndBtn: string;
+    readonly demographicDeferCochraneBtn: string;
     readonly optimizePicoBtn: string;
     readonly refiningPicoBtn: string;
     readonly refinePreviewTitle: string;
@@ -517,6 +521,10 @@ export const frDictionary: TranslationDictionary = {
     freeTextConceptBadge: 'Texte libre [tiab]',
     droppedComparatorNotice: 'Comparateur passif écarté automatiquement selon les recommandations Cochrane',
     unresolvedComparatorNotice: 'Comparateur écarté automatiquement (aucun descripteur MeSH NLM associé)',
+    demographicDeferredNotice: 'Critère démographique reporté au dépouillement selon les recommandations Cochrane ({labels}).',
+    demographicActiveNotice: 'Critère démographique activé en filtre AND dans l\'équation ({labels}).',
+    demographicIncludeAndBtn: 'Activer en AND',
+    demographicDeferCochraneBtn: 'Reporter au dépouillement (Cochrane)',
     optimizePicoBtn: 'Affiner le PICO selon l\'audit',
     refiningPicoBtn: 'Préparation des suggestions d\'affinage...',
     refinePreviewTitle: 'Aperçu des ajustements proposés (Avant / Après)',
@@ -940,6 +948,10 @@ export const enDictionary: TranslationDictionary = {
     freeTextConceptBadge: 'Free text [tiab]',
     droppedComparatorNotice: 'Passive comparator automatically excluded per Cochrane recommendations',
     unresolvedComparatorNotice: 'Comparator automatically excluded (no matching NLM MeSH descriptor)',
+    demographicDeferredNotice: 'Demographic criterion deferred to screening per Cochrane recommendations ({labels}).',
+    demographicActiveNotice: 'Demographic criterion active as an AND filter in the query ({labels}).',
+    demographicIncludeAndBtn: 'Enable as AND',
+    demographicDeferCochraneBtn: 'Defer to screening (Cochrane)',
     optimizePicoBtn: 'Refine PICO from Audit',
     refiningPicoBtn: 'Preparing refinement preview...',
     refinePreviewTitle: 'Proposed PICO adjustments preview (Before / After)',

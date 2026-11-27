@@ -195,6 +195,74 @@ export default function EquationOutput({
     setNewTermInputs(prev => ({ ...prev, [blockIdx]: '' }));
   };
 
+  const handleToggleDemographicExclusion = async (blockIdx: number) => {
+    setStatusBanner(null);
+    const updatedBlocks = editableBlocks.map((b, idx) => {
+      if (idx !== blockIdx || !b.structuredAxis) return b;
+      const demoGroups = b.structuredAxis.groups.filter(
+        (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+      );
+      if (demoGroups.length === 0) return b;
+      const currentlyDeferred = demoGroups.some((g) => g.excludedByCochraneDefault === true);
+      const nextExcluded = !currentlyDeferred;
+      const nextGroups = b.structuredAxis.groups.map((g) =>
+        g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+          ? { ...g, excludedByCochraneDefault: nextExcluded }
+          : g
+      );
+
+      const demoDescriptorNames = new Set(demoGroups.flatMap((g) => g.meshDescriptors));
+      let nextDescriptors = [...(b.descriptors || [])];
+      if (!nextExcluded && b.descriptorMetadata) {
+        const metadataSource = b.descriptorMetadata;
+        for (const descName of demoDescriptorNames) {
+          const meta =
+            metadataSource instanceof Map
+              ? metadataSource.get(descName)
+              : (metadataSource as Readonly<Record<string, MeshDescriptorItem>>)[descName];
+          if (
+            meta &&
+            !nextDescriptors.some((d) => d.descriptor.toLowerCase() === meta.descriptor.toLowerCase())
+          ) {
+            nextDescriptors.push(meta);
+          }
+        }
+      } else if (nextExcluded) {
+        nextDescriptors = nextDescriptors.filter((d) => !demoDescriptorNames.has(d.descriptor));
+      }
+
+      return {
+        ...b,
+        descriptors: nextDescriptors,
+        structuredAxis: {
+          ...b.structuredAxis,
+          groups: nextGroups
+        }
+      };
+    });
+
+    setEditableBlocks(updatedBlocks);
+    const effectiveSettings: PipelineSettings = {
+      strategy: settings?.strategy ?? 'balanced',
+      useTruncation: settings?.useTruncation ?? true,
+      noExplode: settings?.noExplode,
+      filters: settings?.filters,
+      qualifiers: settings?.qualifiers,
+      dateRange: settings?.dateRange
+    };
+    const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
+    setCustomPubMedQuery(rebuilt.pubmedQuery);
+    setCustomEmbaseQuery(rebuilt.embaseQuery);
+    setCustomCochraneQuery(rebuilt.cochraneQuery);
+    if (onUpdatePubMedQuery) {
+      await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
+        mappedBlocks: updatedBlocks,
+        embaseQuery: rebuilt.embaseQuery,
+        cochraneQuery: rebuilt.cochraneQuery
+      });
+    }
+  };
+
   const handleRebuildFromBlocks = async () => {
     setStatusBanner(null);
     const effectiveSettings: PipelineSettings = {
@@ -567,6 +635,61 @@ export default function EquationOutput({
                       <span>{t.step2.addBtn}</span>
                     </button>
                   </div>
+
+                  {/* Bandeau sobre Cochrane si critère démographique sur P */}
+                  {block.picoType === 'P' &&
+                    block.structuredAxis &&
+                    (() => {
+                      const demographicGroups = block.structuredAxis.groups.filter(
+                        (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+                      );
+                      if (demographicGroups.length === 0) return null;
+                      const isDeferred = demographicGroups.some(
+                        (g) => g.excludedByCochraneDefault === true
+                      );
+                      const labels = demographicGroups
+                        .map((g) => g.labelFr || g.conceptEn)
+                        .filter(Boolean)
+                        .join(', ');
+                      const noticeText = (
+                        isDeferred
+                          ? t.step2.demographicDeferredNotice
+                          : t.step2.demographicActiveNotice
+                      ).replace('{labels}', labels);
+
+                      return (
+                        <div
+                          className={`p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 leading-relaxed ${
+                            isDeferred
+                              ? 'bg-amber-50/60 border-amber-200 text-amber-900'
+                              : 'bg-indigo-50/60 border-indigo-200 text-indigo-900'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <Info
+                              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                isDeferred ? 'text-amber-600' : 'text-indigo-600'
+                              }`}
+                            />
+                            <span>{noticeText}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isUpdatingQuery}
+                            onClick={() => void handleToggleDemographicExclusion(bIdx)}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                              isDeferred
+                                ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100/70'
+                                : 'bg-white border-indigo-300 text-indigo-900 hover:bg-indigo-100/70'
+                            }`}
+                          >
+                            {isDeferred
+                              ? t.step2.demographicIncludeAndBtn
+                              : t.step2.demographicDeferCochraneBtn}
+                          </button>
+                        </div>
+                      );
+                    })()}
                 </div>
               );
             })}

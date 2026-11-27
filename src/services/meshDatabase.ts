@@ -6,6 +6,12 @@ import {
   isPassiveComparatorConcept,
   isUnrestrictedDemographicConcept
 } from './localAiService';
+import {
+  ConceptGroup,
+  ConceptKind,
+  StructuredAxis,
+  isValidEnglishSearchTerm
+} from '../types/structuredQuery';
 
 /**
  * Service de Vérification MeSH Médical — 100 % Officiel (HeTOP / CISMeF -> NCBI Entrez db=mesh)
@@ -21,7 +27,46 @@ export interface AtomicConceptInput {
   readonly conceptFr?: string;
   readonly conceptEn: string;
   readonly broaderMeshRoot?: string;
+  readonly kind?: ConceptKind;
+  readonly lockedByUser?: boolean;
   readonly synonymsTiab?: readonly string[];
+}
+
+export interface OfficialMeshDetails extends MeshDetails {
+  readonly resolutionState?: 'mesh' | 'supplementary_concept' | 'free_text';
+  readonly scrTerms?: readonly string[];
+}
+
+export interface ResolvedConceptGroupResult {
+  readonly group: ConceptGroup;
+  readonly descriptorMetadata: ReadonlyMap<string, MeshDescriptorItem>;
+  readonly unresolvedMeshTerms: readonly string[];
+  readonly nlmEntryTerms: readonly string[];
+  readonly truncationTerms: readonly string[];
+  readonly scopeNote?: string;
+}
+
+export interface StructuredAxisResolutionResult {
+  readonly structuredAxis: StructuredAxis;
+  readonly meshDetails: OfficialMeshDetails | null;
+  readonly descriptorMetadata: ReadonlyMap<string, MeshDescriptorItem>;
+}
+
+function isValidEnglishConceptLabel(term: string): boolean {
+  const clean = term.trim();
+  if (isValidEnglishSearchTerm(clean)) return true;
+  if (/^[^,[\]"*]+,\s*[^,[\]"*]+$/.test(clean)) {
+    return isValidEnglishSearchTerm(clean.replace(/,/g, ' ').replace(/\s+/g, ' ').trim());
+  }
+  return false;
+}
+
+function isExclusivelyBranchM(descriptorItems: readonly MeshDescriptorItem[]): boolean {
+  if (descriptorItems.length === 0) return false;
+  return descriptorItems.every((item) => {
+    const trees = item.treeNumbers ?? [];
+    return trees.length > 0 && trees.every((tn) => tn.trim().toUpperCase().startsWith('M'));
+  });
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -333,8 +378,9 @@ export function deriveTruncationTerms(terms: string[]): string[] {
   return Array.from(result);
 }
 
-const nlmLookupCache = new Map<string, MeshDetails | null>();
-const meshResolutionCache = new Map<string, MeshDetails>();
+const nlmLookupCache = new Map<string, OfficialMeshDetails | null>();
+const meshResolutionCache = new Map<string, OfficialMeshDetails | null>();
+const structuredAxisCache = new Map<string, StructuredAxisResolutionResult>();
 
 /**
  * Réinitialise les caches locaux de résolution MeSH (utile pour les tests unitaires).
@@ -342,13 +388,14 @@ const meshResolutionCache = new Map<string, MeshDetails>();
 export function clearMeshResolutionCaches(): void {
   nlmLookupCache.clear();
   meshResolutionCache.clear();
+  structuredAxisCache.clear();
 }
 
 /**
  * Interroge en direct l'API officielle NCBI Entrez E-Utilities (`db=mesh`) avec Exponential Backoff.
  * Extrait :
- * - `descriptor` + `meshId` (`Dxxxxxx`)
- * - `entryTerms` (`ds_meshterms`)
+ * - `descriptor` + `meshId` (`Dxxxxxx`), ou à défaut un Supplementary Concept Record (`Cxxxxxx` / `resolutionState: 'supplementary_concept'`)
+ * - `entryTerms` (`ds_meshterms`) / `scrTerms`
  * - `allowedSubheadings` (`ds_subheading`)
  * - `isPharmacologicalSubstance` (`ds_subheading.includes('pharmacology')`)
  * - Co-descripteurs syndromiques NLM lorsque la requête cible une entité nosologique dérivée (`-ism`/`-ian`).
@@ -356,7 +403,7 @@ export function clearMeshResolutionCaches(): void {
 export async function fetchEntrezMeshDescriptor(
   term: string,
   targetAxis?: 'P' | 'I' | 'C' | 'O' | 'NOT'
-): Promise<MeshDetails | null> {
+): Promise<OfficialMeshDetails | null> {
   if (!term || term.trim().length < 2) return null;
   const clean = term.trim();
   const cacheKey = `${clean.toLowerCase()}__${targetAxis || 'ANY'}`;
@@ -366,10 +413,10 @@ export async function fetchEntrezMeshDescriptor(
   }
 
   try {
-    const isMeshUiCode = /^D\d{6,9}$/i.test(clean);
+    const isMeshUiCode = /^[DC]\d{6,9}$/i.test(clean);
     let idlist: string[] = [];
 
-    // 1. Recherche directe par identifiant MeSH Unique ID (Dxxxxxx) ou par [MeSH Terms] (POST body)
+    // 1. Recherche directe par identifiant MeSH Unique ID (Dxxxxxx/Cxxxxxx) ou par [MeSH Terms] (POST body)
     const firstQueryTerm = isMeshUiCode ? `"${clean}"[All Fields]` : `"${clean}"[MeSH Terms]`;
     const esearchBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
     const esummaryBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi';
@@ -421,10 +468,24 @@ export async function fetchEntrezMeshDescriptor(
     const lowClean = clean.toLowerCase();
 
     const validDescriptorItems: RawEntrezSummaryItem[] = [];
+    const scrItems: RawEntrezSummaryItem[] = [];
+
     for (const uid of idlist.slice(0, 8)) {
       const item = resultObj[uid];
       if (!item) continue;
-      const isDescriptor = item.ds_recordtype === 'descriptor' || Boolean(item.ds_meshui?.startsWith('D'));
+      const recordType = (item.ds_recordtype || '').trim().toLowerCase();
+      const meshUiUpper = (item.ds_meshui || '').trim().toUpperCase();
+      const isScr =
+        recordType === 'scr' ||
+        recordType === 'supplementary' ||
+        meshUiUpper.startsWith('C');
+      const isDescriptor =
+        !isScr && (recordType === 'descriptor' || meshUiUpper.startsWith('D'));
+
+      if (isScr) {
+        scrItems.push(item);
+        continue;
+      }
       if (!isDescriptor) continue;
 
       // FILTRAGE ONTOLOGIQUE PAR TREE NUMBER (Catégorie MeSH officielle)
@@ -457,6 +518,65 @@ export async function fetchEntrezMeshDescriptor(
           bestItem = item;
           break;
         }
+      }
+    }
+
+    // 4c. Si aucun descripteur officiel Dxxxxxx valide ne correspond, tenter un Supplementary Concept Record (SCR Cxxxxxx)
+    if (!bestItem && scrItems.length > 0) {
+      let bestScrItem: RawEntrezSummaryItem | null = null;
+
+      for (const item of scrItems) {
+        const terms = (item.ds_meshterms || []).map(normalizeMatchKey);
+        if (item.ds_meshui?.toLowerCase() === lowClean || (terms.length > 0 && terms[0] === cleanMatchKey)) {
+          bestScrItem = item;
+          break;
+        }
+      }
+      if (!bestScrItem) {
+        for (const item of scrItems) {
+          const terms = (item.ds_meshterms || []).map(normalizeMatchKey);
+          if (terms.includes(cleanMatchKey)) {
+            bestScrItem = item;
+            break;
+          }
+        }
+      }
+
+      if (bestScrItem) {
+        const rawDesc = bestScrItem.ds_meshterms?.[0] || clean;
+        const descTitle =
+          rawDesc.length > 2 && rawDesc === rawDesc.toUpperCase()
+            ? formatTitleCase(rawDesc)
+            : rawDesc;
+        const scrUi = bestScrItem.ds_meshui || (bestScrItem.uid ? `C${bestScrItem.uid}` : 'Concept-SCR');
+        const scrTerms = Array.from(
+          new Set(
+            [clean, ...(bestScrItem.ds_meshterms || [])]
+              .map((t) => t.toLowerCase().trim())
+              .filter(
+                (t) =>
+                  t.length >= 2 &&
+                  !isIupacOrLabCodeTerm(t) &&
+                  isValidEnglishSearchTerm(t)
+              )
+          )
+        );
+
+        const scrResult: OfficialMeshDetails = {
+          descriptor: descTitle,
+          meshId: scrUi,
+          entryTerms: scrTerms,
+          descriptors: [],
+          truncationTerms: [],
+          scopeNote: bestScrItem.ds_scopenote || '',
+          allowedSubheadings: [],
+          treeNumbers: [],
+          isPharmacologicalSubstance: true,
+          resolutionState: 'supplementary_concept',
+          scrTerms
+        };
+        nlmLookupCache.set(cacheKey, scrResult);
+        return scrResult;
       }
     }
 
@@ -550,7 +670,7 @@ export async function fetchEntrezMeshDescriptor(
       ? []
       : deriveTruncationTerms(entryTerms);
 
-    const result: MeshDetails = {
+    const result: OfficialMeshDetails = {
       descriptor: primaryNode.descriptor,
       meshId: primaryNode.meshId,
       entryTerms,
@@ -559,7 +679,8 @@ export async function fetchEntrezMeshDescriptor(
       scopeNote: bestItem.ds_scopenote || '',
       allowedSubheadings: primaryNode.allowedSubheadings ? [...primaryNode.allowedSubheadings] : [],
       treeNumbers: primaryNode.treeNumbers ? [...primaryNode.treeNumbers] : [],
-      isPharmacologicalSubstance: primaryNode.isPharmacologicalSubstance
+      isPharmacologicalSubstance: primaryNode.isPharmacologicalSubstance,
+      resolutionState: 'mesh'
     };
 
     nlmLookupCache.set(cacheKey, result);
@@ -577,7 +698,7 @@ export async function fetchEntrezMeshDescriptor(
 async function resolveAtomicConceptOfficial(
   concept: AtomicConceptInput,
   targetAxis?: 'P' | 'I' | 'C' | 'O' | 'NOT'
-): Promise<MeshDetails | null> {
+): Promise<OfficialMeshDetails | null> {
   const conceptFr = (concept.conceptFr || '').trim();
   const conceptEn = (concept.conceptEn || '').trim();
 
@@ -601,7 +722,7 @@ async function resolveAtomicConceptOfficial(
   }
 
   // 2. Interrogation directe NCBI Entrez db=mesh sur le concept anglais
-  if (conceptEn.length >= 2) {
+  if (conceptEn.length >= 2 && isValidEnglishConceptLabel(conceptEn)) {
     const nlmDirect = await fetchEntrezMeshDescriptor(conceptEn, targetAxis);
     if (nlmDirect) return nlmDirect;
   }
@@ -609,12 +730,529 @@ async function resolveAtomicConceptOfficial(
   return null;
 }
 
+function inferConceptKindFallback(
+  targetAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' | undefined,
+  items: readonly MeshDescriptorItem[],
+  isPharma: boolean
+): ConceptKind {
+  if (targetAxis === 'P') {
+    return isExclusivelyBranchM(items) ? 'demographic' : 'condition';
+  }
+  if (targetAxis === 'O') return 'outcome';
+  if (targetAxis === 'NOT') return 'condition';
+  if (isPharma) return 'drug_inn';
+  if (items.some((d) => (d.treeNumbers ?? []).some((t) => t.trim().toUpperCase().startsWith('D27')))) {
+    return 'drug_class';
+  }
+  return 'procedure';
+}
+
+/**
+ * Résout un concept atomique unique dans son propre `ConceptGroup` typé,
+ * avec séparation stricte `Dxxxxxx` (`[Mesh]`), `Cxxxxxx` (`SCR`), ou texte libre anglais (`[tiab]`).
+ */
+export async function resolveConceptGroupOfficial(
+  concept: AtomicConceptInput,
+  targetAxis: 'P' | 'I' | 'C' | 'O' | 'NOT',
+  groupId: string
+): Promise<ResolvedConceptGroupResult> {
+  return resolveConceptGroupInternal(concept, targetAxis, groupId);
+}
+
+async function resolveConceptGroupInternal(
+  concept: AtomicConceptInput,
+  targetAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' | undefined,
+  groupId: string
+): Promise<ResolvedConceptGroupResult> {
+  const cleanFr = (concept.conceptFr || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+  const rawEn = (concept.conceptEn || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+  const cleanEn = rawEn.length >= 2 && isValidEnglishConceptLabel(rawEn) ? rawEn : '';
+  const rawBroader = (concept.broaderMeshRoot || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+  const cleanBroader =
+    rawBroader.length >= 2 &&
+    isValidEnglishConceptLabel(rawBroader) &&
+    rawBroader.toLowerCase() !== cleanEn.toLowerCase()
+      ? rawBroader
+      : '';
+
+  const validSyns = Array.from(
+    new Set(
+      (concept.synonymsTiab || [])
+        .map((s) => s.replace(/["“”«»[\]*]/g, '').replace(/\s+/g, ' ').trim().toLowerCase())
+        .filter((s) => s.length >= 2 && !isIupacOrLabCodeTerm(s) && isValidEnglishSearchTerm(s))
+    )
+  );
+
+  const descriptorMetadata = new Map<string, MeshDescriptorItem>();
+  const unresolvedMeshTerms: string[] = [];
+  let fellBackToBroader = false;
+
+  let details = await resolveAtomicConceptOfficial(
+    {
+      conceptFr: cleanFr || undefined,
+      conceptEn: cleanEn
+    },
+    targetAxis
+  );
+
+  if (!details) {
+    if (cleanEn) {
+      unresolvedMeshTerms.push(cleanEn);
+    }
+    if (cleanBroader) {
+      details = await resolveAtomicConceptOfficial(
+        {
+          conceptFr: cleanBroader,
+          conceptEn: cleanBroader
+        },
+        targetAxis
+      );
+      if (details) {
+        fellBackToBroader = true;
+      } else {
+        unresolvedMeshTerms.push(cleanBroader);
+      }
+    }
+  }
+
+  // 1. Cas Supplementary Concept Record (SCR Cxxxxxx) — JAMAIS de [Mesh] ni d'ajout à unresolvedMeshAttempts
+  if (details && details.resolutionState === 'supplementary_concept') {
+    const scrTerms = Array.from(
+      new Set(
+        [
+          ...(details.scrTerms || details.entryTerms || []),
+          ...(cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : [])
+        ]
+          .map((t) => t.toLowerCase().trim())
+          .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && isValidEnglishSearchTerm(t))
+      )
+    );
+    const freeTermsEn = validSyns.filter((s) => !scrTerms.includes(s));
+    const kind: ConceptKind = concept.kind ?? 'drug_inn';
+    const lockedByUser = concept.lockedByUser ?? (kind === 'drug_inn' ? true : undefined);
+
+    const group: ConceptGroup = {
+      id: groupId,
+      labelFr: cleanFr || cleanEn || details.descriptor,
+      conceptEn: cleanEn || details.descriptor,
+      ...(cleanBroader ? { broaderMeshRoot: cleanBroader } : {}),
+      kind,
+      meshDescriptors: [],
+      scrTerms,
+      freeTermsEn,
+      resolutionState: 'supplementary_concept',
+      ...(lockedByUser ? { lockedByUser } : {})
+    };
+
+    return {
+      group,
+      descriptorMetadata,
+      unresolvedMeshTerms: [],
+      nlmEntryTerms: Array.from(new Set([...scrTerms, ...freeTermsEn])),
+      truncationTerms: [],
+      scopeNote: details.scopeNote
+    };
+  }
+
+  // 2. Cas Descripteur Officiel MeSH (Dxxxxxx)
+  if (details) {
+    const rawItems =
+      details.descriptors && details.descriptors.length > 0
+        ? details.descriptors
+        : [
+            {
+              descriptor: details.descriptor,
+              meshId: details.meshId,
+              noExp: false,
+              isMajor: false,
+              allowedSubheadings: details.allowedSubheadings,
+              treeNumbers: details.treeNumbers,
+              isPharmacologicalSubstance: details.isPharmacologicalSubstance
+            }
+          ];
+
+    const validMeshItems = rawItems.filter(
+      (item) => Boolean(item.meshId) && item.meshId !== 'Concept-Libre' && !item.meshId.toUpperCase().startsWith('C')
+    );
+
+    if (validMeshItems.length > 0) {
+      const keptItems =
+        validMeshItems.length > 1 ? pruneSubsumedAncestorDescriptors(validMeshItems) : [...validMeshItems];
+      for (const item of keptItems) {
+        descriptorMetadata.set(item.descriptor, item);
+      }
+
+      const isPharma =
+        keptItems.every((item) => Boolean(item.isPharmacologicalSubstance)) ||
+        Boolean(details.isPharmacologicalSubstance);
+      const kind: ConceptKind = concept.kind ?? inferConceptKindFallback(targetAxis, keptItems, isPharma);
+      const lockedByUser = concept.lockedByUser ?? (kind === 'drug_inn' ? true : undefined);
+
+      const candidateFreeTerms = [
+        ...(details.entryTerms || []),
+        ...validSyns,
+        ...(fellBackToBroader && cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : [])
+      ];
+      const freeTermsEn = Array.from(
+        new Set(
+          candidateFreeTerms
+            .map((t) => t.toLowerCase().trim())
+            .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && isValidEnglishSearchTerm(t))
+        )
+      );
+
+      const group: ConceptGroup = {
+        id: groupId,
+        labelFr: cleanFr || cleanEn || keptItems[0].descriptor,
+        conceptEn: cleanEn || keptItems[0].descriptor,
+        ...(cleanBroader ? { broaderMeshRoot: cleanBroader } : {}),
+        kind,
+        meshDescriptors: keptItems.map((item) => item.descriptor),
+        scrTerms: [],
+        freeTermsEn,
+        resolutionState: 'mesh',
+        ...(lockedByUser ? { lockedByUser } : {})
+      };
+
+      return {
+        group,
+        descriptorMetadata,
+        unresolvedMeshTerms,
+        nlmEntryTerms: freeTermsEn,
+        truncationTerms: details.truncationTerms ? [...details.truncationTerms] : [],
+        scopeNote: details.scopeNote
+      };
+    }
+  }
+
+  // 3. Cas Texte Libre anglais uniquement (`Concept-Libre` / `[tiab]`)
+  const freeTermsEn = Array.from(
+    new Set(
+      [
+        ...(cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : []),
+        ...validSyns
+      ]
+        .map((t) => t.toLowerCase().trim())
+        .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && isValidEnglishSearchTerm(t))
+    )
+  );
+
+  const kind: ConceptKind = concept.kind ?? inferConceptKindFallback(targetAxis, [], false);
+  const lockedByUser = concept.lockedByUser ?? (kind === 'drug_inn' ? true : undefined);
+
+  const group: ConceptGroup = {
+    id: groupId,
+    labelFr: cleanFr || cleanEn,
+    conceptEn: cleanEn,
+    ...(cleanBroader ? { broaderMeshRoot: cleanBroader } : {}),
+    kind,
+    meshDescriptors: [],
+    scrTerms: [],
+    freeTermsEn,
+    resolutionState: 'free_text',
+    ...(lockedByUser ? { lockedByUser } : {})
+  };
+
+  return {
+    group,
+    descriptorMetadata,
+    unresolvedMeshTerms,
+    nlmEntryTerms: freeTermsEn,
+    truncationTerms: deriveTruncationTerms(freeTermsEn)
+  };
+}
+
+/**
+ * Résout un axe PICO/PECO complet en `StructuredAxis` (groupes atomiques isolés,
+ * logique `AND`/`OR` inter-groupes, report démographique Cochrane sur P, SCR NLM)
+ * tout en construisant le `MeshDetails` rétrocompatible et la map des métadonnées MeSH.
+ */
+export async function resolveStructuredAxisMesh(
+  term: string,
+  targetAxis: 'P' | 'I' | 'C' | 'O' | 'NOT',
+  englishHints?: readonly string[],
+  atomicConcepts?: readonly AtomicConceptInput[]
+): Promise<StructuredAxisResolutionResult> {
+  return resolveStructuredAxisMeshInternal(term, targetAxis, englishHints, atomicConcepts);
+}
+
+async function resolveStructuredAxisMeshInternal(
+  term: string,
+  targetAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' | undefined,
+  englishHints?: readonly string[],
+  atomicConcepts?: readonly AtomicConceptInput[]
+): Promise<StructuredAxisResolutionResult> {
+  const effectiveAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' = targetAxis ?? 'P';
+  const rawClean = (term || '').trim();
+
+  if (!rawClean || isPassiveComparatorConcept(rawClean) || isUnrestrictedDemographicConcept(rawClean)) {
+    return {
+      structuredAxis: {
+        picoType: effectiveAxis,
+        active: false,
+        interGroupOperator: effectiveAxis === 'P' ? 'AND' : 'OR',
+        groups: []
+      },
+      meshDetails: null,
+      descriptorMetadata: new Map<string, MeshDescriptorItem>()
+    };
+  }
+
+  const conceptsToResolve: AtomicConceptInput[] = [];
+  if (atomicConcepts && atomicConcepts.length > 0) {
+    for (const c of atomicConcepts) {
+      const cleanEn = (c.conceptEn || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+      const cleanFr = (c.conceptFr || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+      const cleanBroader = (c.broaderMeshRoot || '').replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+      if (cleanEn.length >= 2 && isValidEnglishConceptLabel(cleanEn)) {
+        conceptsToResolve.push({
+          conceptFr: cleanFr || undefined,
+          conceptEn: cleanEn,
+          ...(cleanBroader.length >= 2 &&
+          isValidEnglishConceptLabel(cleanBroader) &&
+          cleanBroader.toLowerCase() !== cleanEn.toLowerCase()
+            ? { broaderMeshRoot: cleanBroader }
+            : {}),
+          ...(c.kind ? { kind: c.kind } : {}),
+          ...(c.lockedByUser !== undefined ? { lockedByUser: c.lockedByUser } : {}),
+          synonymsTiab: c.synonymsTiab
+        });
+      }
+    }
+  } else if (englishHints && englishHints.length > 0) {
+    for (const h of englishHints) {
+      const cleanHint = h.replace(/[()[\]"]/g, '').replace(/\s+/g, ' ').trim();
+      if (
+        cleanHint.length >= 2 &&
+        !cleanHint.includes('*') &&
+        !cleanHint.includes('_') &&
+        isValidEnglishConceptLabel(cleanHint)
+      ) {
+        conceptsToResolve.push({ conceptEn: cleanHint });
+      }
+    }
+  } else if (isValidEnglishConceptLabel(rawClean)) {
+    conceptsToResolve.push({ conceptFr: rawClean, conceptEn: rawClean });
+  } else {
+    // Ne jamais injecter un `rawClean` français comme `conceptEn` en [tiab] ; autorise uniquement la résolution HeTOP sur `conceptFr`
+    conceptsToResolve.push({ conceptFr: rawClean, conceptEn: '' });
+  }
+
+  const cacheSignature = conceptsToResolve
+    .map(
+      (c) =>
+        `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}:${c.kind || ''}`
+    )
+    .join('|');
+  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${cacheSignature}`;
+
+  if (structuredAxisCache.has(cacheKey)) {
+    return structuredAxisCache.get(cacheKey)!;
+  }
+
+  const groupResults: ResolvedConceptGroupResult[] = [];
+  const mergedDescriptorMetadata = new Map<string, MeshDescriptorItem>();
+
+  for (let idx = 0; idx < conceptsToResolve.length; idx++) {
+    const concept = conceptsToResolve[idx];
+    const groupId = `${effectiveAxis.toLowerCase()}-${idx + 1}`;
+    const resolved = await resolveConceptGroupInternal(concept, targetAxis, groupId);
+    const hasResolvedContent =
+      resolved.group.meshDescriptors.length > 0 ||
+      resolved.group.scrTerms.length > 0 ||
+      resolved.group.freeTermsEn.length > 0;
+    if (!hasResolvedContent) {
+      continue;
+    }
+    groupResults.push(resolved);
+    for (const [key, meta] of resolved.descriptorMetadata.entries()) {
+      mergedDescriptorMetadata.set(key, meta);
+    }
+  }
+
+  let interGroupOperator: 'AND' | 'OR' = 'OR';
+  let finalGroups: ConceptGroup[] = groupResults.map((r) => r.group);
+
+  if (effectiveAxis === 'P') {
+    const hasConditionGroup = finalGroups.some((g) => {
+      const metas = g.meshDescriptors
+        .map((d) => mergedDescriptorMetadata.get(d))
+        .filter((m): m is MeshDescriptorItem => Boolean(m));
+      return g.kind === 'condition' && !isExclusivelyBranchM(metas);
+    });
+
+    if (hasConditionGroup) {
+      interGroupOperator = 'AND';
+      finalGroups = finalGroups.map((g) => {
+        const metas = g.meshDescriptors
+          .map((d) => mergedDescriptorMetadata.get(d))
+          .filter((m): m is MeshDescriptorItem => Boolean(m));
+        if (g.kind === 'demographic' || isExclusivelyBranchM(metas)) {
+          return {
+            ...g,
+            kind: 'demographic',
+            excludedByCochraneDefault: true
+          };
+        }
+        return g;
+      });
+    }
+  }
+
+  const structuredAxis: StructuredAxis = {
+    picoType: effectiveAxis,
+    active: finalGroups.length > 0,
+    interGroupOperator,
+    groups: finalGroups
+  };
+
+  // Construction du `MeshDetails` rétrocompatible à partir des groupes actifs (non exclus par Cochrane)
+  const activeIndices = finalGroups
+    .map((g, idx) => (!g.excludedByCochraneDefault ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const retainedResults =
+    activeIndices.length > 0
+      ? activeIndices.map((idx) => groupResults[idx])
+      : groupResults;
+
+  const foundDescriptors: MeshDescriptorItem[] = [];
+  const seenDescriptorIds = new Set<string>();
+  const mergedEntryTerms = new Set<string>();
+  const mergedScrTerms = new Set<string>();
+  const mergedTruncations = new Set<string>();
+  const mergedAllowedSubheadings = new Set<string>();
+  const mergedTreeNumbers = new Set<string>();
+  const unresolvedMeshTermsSet = new Set<string>();
+  let firstScopeNote: string | undefined;
+
+  for (let i = 0; i < retainedResults.length; i++) {
+    const res = retainedResults[i];
+    const g = finalGroups[activeIndices.length > 0 ? activeIndices[i] : i];
+    if (!firstScopeNote && res.scopeNote) {
+      firstScopeNote = res.scopeNote;
+    }
+
+    for (const descName of g.meshDescriptors) {
+      const meta = mergedDescriptorMetadata.get(descName);
+      if (!meta) continue;
+      const dedupKey = meta.meshId ? meta.meshId.toUpperCase() : meta.descriptor.toLowerCase();
+      if (!seenDescriptorIds.has(dedupKey)) {
+        seenDescriptorIds.add(dedupKey);
+        foundDescriptors.push(meta);
+      }
+      for (const sh of meta.allowedSubheadings || []) {
+        mergedAllowedSubheadings.add(sh);
+      }
+      for (const tn of meta.treeNumbers || []) {
+        mergedTreeNumbers.add(tn);
+      }
+    }
+
+    for (const scr of g.scrTerms) {
+      mergedScrTerms.add(scr);
+      mergedEntryTerms.add(scr);
+    }
+    for (const free of g.freeTermsEn) {
+      mergedEntryTerms.add(free);
+    }
+    for (const t of res.nlmEntryTerms) {
+      mergedEntryTerms.add(t);
+    }
+    for (const t of res.truncationTerms) {
+      mergedTruncations.add(t);
+    }
+    for (const u of res.unresolvedMeshTerms) {
+      unresolvedMeshTermsSet.add(u);
+    }
+  }
+
+  const unresolvedMeshTerms = Array.from(unresolvedMeshTermsSet);
+  let meshDetails: OfficialMeshDetails | null = null;
+
+  if (foundDescriptors.length > 0) {
+    const primaryDescriptor = foundDescriptors[0];
+    const allPharmacological = foundDescriptors.every((d) => Boolean(d.isPharmacologicalSubstance));
+    const allEntryTerms = Array.from(mergedEntryTerms);
+    meshDetails = {
+      descriptor: primaryDescriptor.descriptor,
+      meshId: primaryDescriptor.meshId,
+      entryTerms: allEntryTerms.length > 0 ? allEntryTerms : [primaryDescriptor.descriptor.toLowerCase()],
+      descriptors: foundDescriptors,
+      truncationTerms: allPharmacological ? [] : Array.from(mergedTruncations),
+      ...(firstScopeNote ? { scopeNote: firstScopeNote } : {}),
+      allowedSubheadings: Array.from(mergedAllowedSubheadings),
+      treeNumbers: Array.from(mergedTreeNumbers),
+      isPharmacologicalSubstance: allPharmacological,
+      resolutionState: 'mesh',
+      ...(mergedScrTerms.size > 0 ? { scrTerms: Array.from(mergedScrTerms) } : {}),
+      ...(unresolvedMeshTerms.length > 0 ? { unresolvedMeshTerms } : {})
+    };
+  } else if (mergedScrTerms.size > 0) {
+    const scrList = Array.from(mergedScrTerms);
+    const firstScrGroup = retainedResults.find((_, idx) => {
+      const g = finalGroups[activeIndices.length > 0 ? activeIndices[idx] : idx];
+      return g.resolutionState === 'supplementary_concept';
+    });
+    const label = firstScrGroup?.group.conceptEn || scrList[0];
+    const titleCase = formatTitleCase(label);
+    meshDetails = {
+      descriptor: titleCase,
+      meshId: 'Concept-SCR',
+      entryTerms: Array.from(mergedEntryTerms),
+      descriptors: [],
+      truncationTerms: [],
+      isPharmacologicalSubstance: true,
+      resolutionState: 'supplementary_concept',
+      scrTerms: scrList,
+      ...(firstScopeNote ? { scopeNote: firstScopeNote } : {})
+    };
+  } else if (mergedEntryTerms.size > 0) {
+    const firstValidGroup = retainedResults[0]?.group;
+    const primaryLabel = firstValidGroup?.conceptEn || Array.from(mergedEntryTerms)[0];
+    const titleCase = formatTitleCase(primaryLabel);
+    const freeEntryTerms = Array.from(mergedEntryTerms).filter(
+      (t) => t.length >= 2 && isValidEnglishSearchTerm(t)
+    );
+    if (freeEntryTerms.length > 0) {
+      meshDetails = {
+        descriptor: titleCase,
+        meshId: 'Concept-Libre',
+        entryTerms: freeEntryTerms,
+        descriptors: [
+          {
+            descriptor: titleCase,
+            meshId: 'Concept-Libre',
+            noExp: false,
+            isMajor: false
+          }
+        ],
+        truncationTerms: deriveTruncationTerms(freeEntryTerms),
+        resolutionState: 'free_text',
+        ...(unresolvedMeshTerms.length > 0 ? { unresolvedMeshTerms } : {})
+      };
+    }
+  }
+
+  const output: StructuredAxisResolutionResult = {
+    structuredAxis,
+    meshDetails,
+    descriptorMetadata: mergedDescriptorMetadata
+  };
+
+  structuredAxisCache.set(cacheKey, output);
+  if (meshDetails) {
+    meshResolutionCache.set(cacheKey, meshDetails);
+  }
+  return output;
+}
+
 /**
  * MOTEUR DE VÉRIFICATION MeSH OFFICIEL (HeTOP -> NCBI Entrez + Validation Ontologique TreeNumberList)
  *
  * Parcourt l'intégralité des concepts atomiques normalisés par le LLM (sans jamais s'arrêter au premier match) :
  * - Chaque concept confirmé par HeTOP / NCBI Entrez apporte ses descripteurs `[Mesh]` officiels (`Dxxxxxx`) et Entry Terms.
- * - Tout concept non indexé dans MeSH bascule proprement en texte libre (`[TiAb]`) avec ses `synonymsTiab`.
+ * - Tout SCR (`Cxxxxxx`) est conservé en termes officiels sans balise `[Mesh]`.
+ * - Tout concept non indexé dans MeSH bascule proprement en texte libre anglais (`Concept-Libre` / `[TiAb]`).
  */
 export async function searchNcbiMesh(
   term: string,
@@ -623,246 +1261,11 @@ export async function searchNcbiMesh(
   atomicConcepts?: readonly AtomicConceptInput[]
 ): Promise<MeshDetails | null> {
   if (!term || term.trim() === '') return null;
-  const rawClean = term.trim();
-
-  if (isPassiveComparatorConcept(rawClean) || isUnrestrictedDemographicConcept(rawClean)) {
-    return null;
-  }
-
-  const conceptsToResolve: AtomicConceptInput[] = [];
-  if (atomicConcepts && atomicConcepts.length > 0) {
-    for (const c of atomicConcepts) {
-      const cleanEn = (c.conceptEn || '').replace(/[()[\]"]/g, '').trim();
-      const cleanFr = (c.conceptFr || '').replace(/[()[\]"]/g, '').trim();
-      const cleanBroader = (c.broaderMeshRoot || '').replace(/[()[\]"]/g, '').trim();
-      if (cleanEn.length >= 2) {
-        conceptsToResolve.push({
-          conceptFr: cleanFr || undefined,
-          conceptEn: cleanEn,
-          ...(cleanBroader.length >= 2 && cleanBroader.toLowerCase() !== cleanEn.toLowerCase()
-            ? { broaderMeshRoot: cleanBroader }
-            : {}),
-          synonymsTiab: c.synonymsTiab
-        });
-      }
-    }
-  } else if (englishHints && englishHints.length > 0) {
-    for (const h of englishHints) {
-      const cleanHint = h.replace(/[()[\]"]/g, '').trim();
-      if (cleanHint.length >= 2 && !cleanHint.includes('*') && !cleanHint.includes('_')) {
-        conceptsToResolve.push({ conceptEn: cleanHint });
-      }
-    }
-  }
-
-  if (conceptsToResolve.length === 0) {
-    conceptsToResolve.push({ conceptFr: rawClean, conceptEn: rawClean });
-  }
-
-  const cacheSignature = conceptsToResolve
-    .map(
-      (c) =>
-        `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}`
-    )
-    .join('|');
-  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${cacheSignature}`;
-
-  if (meshResolutionCache.has(cacheKey)) {
-    return meshResolutionCache.get(cacheKey)!;
-  }
-
-  interface ResolvedConceptEntry {
-    readonly details: MeshDetails;
-    readonly items: MeshDescriptorItem[];
-  }
-
-  const resolvedEntries: ResolvedConceptEntry[] = [];
-  const existingIds = new Set<string>();
-  const extraTiabTerms = new Set<string>();
-  const unresolvedFreeTerms: string[] = [];
-  const unresolvedMeshAttempts = new Set<string>();
-
-  for (const concept of conceptsToResolve) {
-    for (const syn of concept.synonymsTiab || []) {
-      const cleanSyn = syn.replace(/["“”«»[\]*]/g, '').trim().toLowerCase();
-      if (cleanSyn.length >= 2 && !cleanSyn.includes(',') && !isIupacOrLabCodeTerm(cleanSyn)) {
-        extraTiabTerms.add(cleanSyn);
-      }
-    }
-
-    // 1. Résolution officielle exacte d'abord (préserve tout descripteur pré-coordonné ex. "Renal Insufficiency, Chronic")
-    let details = await resolveAtomicConceptOfficial(concept, targetAxis);
-
-    // 2. Repli contrôlé sur `broaderMeshRoot` UNIQUEMENT si la résolution exacte renvoie 0 descripteur MeSH
-    if (!details) {
-      unresolvedMeshAttempts.add(concept.conceptEn);
-      const exactFreeEn = concept.conceptEn.replace(/["“”«»[\]*]/g, '').trim().toLowerCase();
-      if (exactFreeEn.length >= 2 && !exactFreeEn.includes(',') && !isIupacOrLabCodeTerm(exactFreeEn)) {
-        extraTiabTerms.add(exactFreeEn);
-      }
-
-      const broaderRoot = (concept.broaderMeshRoot || '').trim();
-      if (broaderRoot.length >= 2 && broaderRoot.toLowerCase() !== concept.conceptEn.toLowerCase()) {
-        details = await resolveAtomicConceptOfficial(
-          { conceptFr: broaderRoot, conceptEn: broaderRoot },
-          targetAxis
-        );
-        if (!details) {
-          unresolvedMeshAttempts.add(broaderRoot);
-        }
-      }
-    }
-
-    if (details) {
-      const rawItems =
-        details.descriptors && details.descriptors.length > 0
-          ? details.descriptors
-          : [
-              {
-                descriptor: details.descriptor,
-                meshId: details.meshId,
-                noExp: false,
-                isMajor: false,
-                allowedSubheadings: details.allowedSubheadings,
-                treeNumbers: details.treeNumbers,
-                isPharmacologicalSubstance: details.isPharmacologicalSubstance
-              }
-            ];
-
-      const freshItems = rawItems.filter((item) => {
-        const key = item.meshId ? item.meshId.toUpperCase() : item.descriptor.toLowerCase();
-        if (existingIds.has(key)) return false;
-        existingIds.add(key);
-        return true;
-      });
-
-      if (freshItems.length > 0) {
-        resolvedEntries.push({ details, items: freshItems });
-      }
-    } else {
-      const freeEn = concept.conceptEn.replace(/["“”«»[\]*]/g, '').trim().toLowerCase();
-      if (freeEn.length >= 2 && !freeEn.includes(',')) {
-        unresolvedFreeTerms.push(freeEn);
-      }
-      for (const syn of concept.synonymsTiab || []) {
-        const cleanSyn = syn.replace(/["“”«»[\]*]/g, '').trim().toLowerCase();
-        if (cleanSyn.length >= 2 && !cleanSyn.includes(',')) {
-          unresolvedFreeTerms.push(cleanSyn);
-        }
-      }
-    }
-  }
-
-  // Subsomption hiérarchique MeSH uniquement lorsqu'un concept unique a remonté plusieurs descripteurs redondants
-  let retainedEntries: ResolvedConceptEntry[] = resolvedEntries;
-  if (conceptsToResolve.length === 1 && resolvedEntries.length > 1) {
-    const allItems = resolvedEntries.flatMap((entry) => entry.items);
-    const survivingItems = pruneSubsumedAncestorDescriptors(allItems);
-    const descriptorKey = (item: MeshDescriptorItem): string =>
-      item.meshId ? item.meshId.toUpperCase() : item.descriptor.trim().toLowerCase();
-    const survivingKeys = new Set(survivingItems.map(descriptorKey));
-
-    const prunedEntries = resolvedEntries
-      .map((entry) => ({
-        details: entry.details,
-        items: entry.items.filter((item) => survivingKeys.has(descriptorKey(item)))
-      }))
-      .filter((entry) => entry.items.length > 0);
-
-    if (prunedEntries.length > 0) {
-      retainedEntries = prunedEntries;
-    }
-  }
-
-  const primaryDetails = retainedEntries[0]?.details ?? null;
-  const foundDescriptors: MeshDescriptorItem[] = [];
-  const mergedEntryTerms = new Set<string>();
-  const mergedTruncations = new Set<string>();
-  const mergedAllowedSubheadings = new Set<string>();
-  const mergedTreeNumbers = new Set<string>();
-
-  for (const entry of retainedEntries) {
-    for (const item of entry.items) {
-      if (!foundDescriptors.some((d) => d.descriptor.toLowerCase() === item.descriptor.toLowerCase())) {
-        foundDescriptors.push(item);
-      }
-      for (const sh of item.allowedSubheadings || []) {
-        mergedAllowedSubheadings.add(sh);
-      }
-      for (const tn of item.treeNumbers || []) {
-        mergedTreeNumbers.add(tn);
-      }
-    }
-    for (const sh of entry.details.allowedSubheadings || []) {
-      mergedAllowedSubheadings.add(sh);
-    }
-    for (const tn of entry.details.treeNumbers || []) {
-      mergedTreeNumbers.add(tn);
-    }
-    for (const t of entry.details.entryTerms || []) {
-      mergedEntryTerms.add(t);
-    }
-    for (const t of entry.details.truncationTerms || []) {
-      mergedTruncations.add(t);
-    }
-  }
-
-  for (const extraTerm of extraTiabTerms) {
-    mergedEntryTerms.add(extraTerm);
-  }
-  for (const freeTerm of unresolvedFreeTerms) {
-    mergedEntryTerms.add(freeTerm);
-    deriveTruncationTerms([freeTerm]).forEach((t) => mergedTruncations.add(t));
-  }
-
-  const unresolvedMeshTerms = Array.from(unresolvedMeshAttempts);
-
-  if (primaryDetails && foundDescriptors.length > 0) {
-    const allEntryTerms = Array.from(mergedEntryTerms);
-    const allPharmacological =
-      foundDescriptors.length > 0 && foundDescriptors.every((d) => Boolean(d.isPharmacologicalSubstance));
-    const result: MeshDetails = {
-      descriptor: primaryDetails.descriptor,
-      meshId: primaryDetails.meshId,
-      entryTerms: allEntryTerms.length > 0 ? allEntryTerms : primaryDetails.entryTerms,
-      descriptors: foundDescriptors,
-      truncationTerms: allPharmacological ? [] : Array.from(mergedTruncations),
-      scopeNote: primaryDetails.scopeNote,
-      allowedSubheadings: Array.from(mergedAllowedSubheadings),
-      treeNumbers: Array.from(mergedTreeNumbers),
-      isPharmacologicalSubstance: allPharmacological,
-      ...(unresolvedMeshTerms.length > 0 ? { unresolvedMeshTerms } : {})
-    };
-    meshResolutionCache.set(cacheKey, result);
-    return result;
-  }
-
-  // Concept Libre (aucun descripteur MeSH Dxxxxxx officiel trouvé) : strictement en texte libre [TiAb]
-  const primaryLabel = conceptsToResolve[0]?.conceptEn || rawClean;
-  const titleCase = formatTitleCase(primaryLabel);
-  const freeTermsSet = new Set<string>([
-    primaryLabel.toLowerCase(),
-    ...unresolvedFreeTerms,
-    ...extraTiabTerms
-  ]);
-  const freeEntryTerms = Array.from(freeTermsSet).filter((t) => t.length >= 2 && !t.includes(','));
-  const freeTruncs = deriveTruncationTerms(freeEntryTerms);
-
-  const freeResult: MeshDetails = {
-    descriptor: titleCase,
-    meshId: 'Concept-Libre',
-    entryTerms: freeEntryTerms.length > 0 ? freeEntryTerms : [primaryLabel.toLowerCase()],
-    descriptors: [
-      {
-        descriptor: titleCase,
-        meshId: 'Concept-Libre',
-        noExp: false,
-        isMajor: false
-      }
-    ],
-    truncationTerms: freeTruncs,
-    ...(unresolvedMeshTerms.length > 0 ? { unresolvedMeshTerms } : {})
-  };
-  meshResolutionCache.set(cacheKey, freeResult);
-  return freeResult;
+  const { meshDetails } = await resolveStructuredAxisMeshInternal(
+    term,
+    targetAxis,
+    englishHints,
+    atomicConcepts
+  );
+  return meshDetails;
 }

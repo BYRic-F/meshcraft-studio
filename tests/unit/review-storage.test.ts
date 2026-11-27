@@ -13,6 +13,7 @@ import {
   hasMeaningfulDraftContent,
   resetInMemoryReviewStoreForTests
 } from '../../src/services/reviewStorageService';
+import { buildQuerySyntax } from '../../src/services/multiAgentWorkflow';
 
 function buildSampleSnapshot(id: string, title: string, updatedAt = Date.now()): SavedReviewSnapshot {
   return {
@@ -292,5 +293,99 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     expect(hasMeaningfulDraftContent({ p: '   ', i: '', c: '', o: '', not: '' }, null)).toBe(false);
     expect(hasMeaningfulDraftContent({ p: 'Adultes', i: '', c: '', o: '', not: '' }, null)).toBe(true);
     expect(hasMeaningfulDraftContent({ p: '', i: '', c: '', o: '', not: '' }, { pubmedQuery: '"X"[Mesh]' })).toBe(true);
+  });
+
+  it('préserve descriptorMetadata (Map ou Record) et structuredAxis après export/import JSON pour le basculement démographique en AND', () => {
+    const base = buildSampleSnapshot('rev-structured', 'Revue avec critère démographique');
+    const metadataMap = new Map([
+      [
+        'Atrial Fibrillation',
+        {
+          descriptor: 'Atrial Fibrillation',
+          meshId: 'D001281',
+          treeNumbers: ['C14.280.067.198'],
+          allowedSubheadings: ['drug therapy', 'epidemiology']
+        }
+      ],
+      [
+        'Aged',
+        {
+          descriptor: 'Aged',
+          meshId: 'D000368',
+          treeNumbers: ['M01.060.116'],
+          allowedSubheadings: []
+        }
+      ]
+    ]);
+
+    const snapshotWithMap: SavedReviewSnapshot = {
+      ...base,
+      resultData: {
+        ...base.resultData!,
+        mappedBlocks: [
+          {
+            picoType: 'P',
+            originalText: 'Fibrillation atriale, >= 65 ans',
+            descriptor: 'Atrial Fibrillation',
+            meshId: 'D001281',
+            descriptors: [metadataMap.get('Atrial Fibrillation')!],
+            entryTerms: ['atrial fibrillation'],
+            structuredAxis: {
+              picoType: 'P',
+              active: true,
+              interGroupOperator: 'AND',
+              groups: [
+                {
+                  id: 'p-1',
+                  labelFr: 'Fibrillation atriale',
+                  conceptEn: 'Atrial Fibrillation',
+                  kind: 'condition',
+                  meshDescriptors: ['Atrial Fibrillation'],
+                  scrTerms: [],
+                  freeTermsEn: ['atrial fibrillation'],
+                  resolutionState: 'mesh'
+                },
+                {
+                  id: 'p-2',
+                  labelFr: '>= 65 ans',
+                  conceptEn: 'Aged',
+                  kind: 'demographic',
+                  meshDescriptors: ['Aged'],
+                  scrTerms: [],
+                  freeTermsEn: ['older adults'],
+                  resolutionState: 'mesh',
+                  excludedByCochraneDefault: true
+                }
+              ]
+            },
+            descriptorMetadata: metadataMap
+          }
+        ]
+      }
+    };
+
+    const json = serializeReviewToJson(snapshotWithMap);
+    const reimported = parseAndValidateReviewJson(json);
+    expect(reimported.ok).toBe(true);
+    if (!reimported.ok) return;
+
+    const restoredBlock = reimported.snapshot.resultData!.mappedBlocks[0];
+    expect(restoredBlock.descriptorMetadata).toBeDefined();
+    const restoredMetaRecord = restoredBlock.descriptorMetadata as Record<string, { meshId: string }>;
+    expect(restoredMetaRecord['Aged']?.meshId).toBe('D000368');
+
+    const toggledBlock = {
+      ...restoredBlock,
+      structuredAxis: {
+        ...restoredBlock.structuredAxis!,
+        groups: restoredBlock.structuredAxis!.groups.map((g) =>
+          g.kind === 'demographic' ? { ...g, excludedByCochraneDefault: false } : g
+        )
+      }
+    };
+    const rebuilt = buildQuerySyntax([toggledBlock], { strategy: 'balanced' });
+    expect(rebuilt.pubmedQuery).toContain('"Atrial Fibrillation"[Mesh]');
+    expect(rebuilt.pubmedQuery).toContain('"Aged"[Mesh]');
+    expect(rebuilt.pubmedQuery).toMatch(/\)\s*AND\s*\("Aged"\[Mesh\]/);
   });
 });

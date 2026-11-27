@@ -16,6 +16,7 @@ import {
   normalizeAuditObservations,
   stripLeadingObservationEmojis
 } from './rustEngineService';
+import { ConceptKind, isValidEnglishSearchTerm } from '../types/structuredQuery';
 import {
   BibliographicSource,
   StudyIdentifiers,
@@ -526,6 +527,8 @@ export interface NormalizedAtomicConcept {
   readonly conceptFr: string;
   readonly conceptEn: string;
   readonly broaderMeshRoot?: string;
+  readonly kind?: ConceptKind;
+  readonly lockedByUser?: boolean;
   readonly synonymsTiab: readonly string[];
 }
 
@@ -591,6 +594,25 @@ const ALLOWED_NLM_SUBHEADINGS = new Set<string>([
   'administration and dosage'
 ]);
 
+const VALID_CONCEPT_KINDS: readonly ConceptKind[] = [
+  'condition',
+  'demographic',
+  'drug_class',
+  'drug_inn',
+  'procedure',
+  'outcome'
+];
+
+function isValidEnglishConceptLabel(term: string): boolean {
+  const clean = term.trim();
+  if (isValidEnglishSearchTerm(clean)) return true;
+  // Autorise les intitulés NLM inversés contenant une unique virgule (ex. "Diabetes Mellitus, Type 2")
+  if (/^[^,[\]"*]+,\s*[^,[\]"*]+$/.test(clean)) {
+    return isValidEnglishSearchTerm(clean.replace(/,/g, ' ').replace(/\s+/g, ' ').trim());
+  }
+  return false;
+}
+
 const ATOMIC_CONCEPT_JSON_SCHEMA: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
@@ -598,9 +620,10 @@ const ATOMIC_CONCEPT_JSON_SCHEMA: Record<string, unknown> = {
     conceptFr: { type: 'string' },
     conceptEn: { type: 'string' },
     broaderMeshRoot: { type: ['string', 'null'] },
+    kind: { type: 'string', enum: [...VALID_CONCEPT_KINDS] },
     synonymsTiab: { type: 'array', items: { type: 'string' } }
   },
-  required: ['conceptFr', 'conceptEn', 'broaderMeshRoot', 'synonymsTiab']
+  required: ['conceptFr', 'conceptEn', 'broaderMeshRoot', 'kind', 'synonymsTiab']
 };
 
 function buildAxisQualificationSchema(allowedRoles: readonly string[]): Record<string, unknown> {
@@ -1015,6 +1038,7 @@ function sanitizeAxisQualification(
         .filter(
           (t) =>
             t.length > 1 &&
+            isValidEnglishConceptLabel(t) &&
             !(
               axisType === 'O' &&
               /\b(?:pharmacovigilance|iatrogen|side\s+effects?|adverse\s+reactions?)\b/i.test(t)
@@ -1056,13 +1080,20 @@ export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPi
 
   const primaryModel = resolveActiveModelForTask(config, 'fast');
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
-Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions entre parenthèses, avec sigles développés en toutes lettres).
+Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, mais en préservant les noms de DCI entre parenthèses ex. "Inhibiteurs du SGLT2 (empagliflozine, dapagliflozine)", avec sigles développés en toutes lettres).
 Règles strictes :
 - Détermine "approach": "peco" (exposition/étiologie/risque observationnel) ou "pico" (intervention thérapeutique/préventive/diagnostique).
 - Sépare l'exposition (I/E) de l'événement clinique (O) : ne mets jamais "Pharmacovigilance" ou "Effet indésirable" dans O.
 - Pour une pathologie induite par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
 - Mets recommendedActivePico.c=false pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour un comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
-- Pour chaque axe actif, fournis 2 à 5 "englishCoreTerms" concis et les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn canonique pour NCBI Entrez, broaderMeshRoot ou null, synonymsTiab }).
+- Pour chaque axe actif, fournis 2 à 5 "englishCoreTerms" exclusivement en anglais et les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+- Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
+  * "condition" : pathologie ou comorbidité distincte (ex. diabète de type 2, insuffisance rénale chronique, fibrillation auriculaire — un objet séparé par pathologie)
+  * "demographic" : critère démographique ou d'âge explicite (ex. ">= 65 ans" -> conceptEn "Aged")
+  * "drug_class" : classe pharmacologique (ex. inhibiteurs du SGLT2, anticoagulants oraux directs, antivitamines K)
+  * "drug_inn" : substance active / DCI individuelle (ex. empagliflozine -> "empagliflozin", dapagliflozine -> "dapagliflozin", apixaban, rivaroxaban, warfarine -> "warfarin")
+  * "procedure" : acte, dispositif médical ou intervention non médicamenteuse
+  * "outcome" : critère de jugement clinique distinct (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
   const prompt = `Extrais la structure PICO/PECO de la question clinique suivante :
@@ -1105,7 +1136,7 @@ ${rawText}
   }
 
   const stripParensFromExtractedPico = (val: string) =>
-    sanitizePicoConcept((val || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim());
+    sanitizePicoConcept((val || '').replace(/\s+/g, ' ').trim());
 
   const approach: 'pico' | 'peco' | undefined =
     typeof parsed.approach === 'string' && parsed.approach.toLowerCase() === 'peco'
@@ -1916,11 +1947,17 @@ function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
       .replace(/["“”«»*]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!conceptEn || conceptEn.length < 2) continue;
+    if (!conceptEn || conceptEn.length < 2 || !isValidEnglishConceptLabel(conceptEn)) continue;
 
     const dedupKey = conceptEn.toLowerCase();
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
+
+    const rawKind = typeof obj.kind === 'string' ? obj.kind.trim() : '';
+    const kind: ConceptKind | undefined = VALID_CONCEPT_KINDS.includes(rawKind as ConceptKind)
+      ? (rawKind as ConceptKind)
+      : undefined;
+    const lockedByUser = kind === 'drug_inn' ? true : undefined;
 
     const rawSyns = Array.isArray(obj.synonymsTiab) ? obj.synonymsTiab : [];
     const synonymsTiab = Array.from(
@@ -1933,18 +1970,21 @@ function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
               .replace(/\s+/g, ' ')
               .trim()
           )
-          .filter((s) => s.length >= 2)
+          .filter((s) => s.length >= 2 && isValidEnglishSearchTerm(s))
       )
     ).slice(0, 6);
 
     const hasDistinctBroaderRoot =
       broaderMeshRoot.length >= 2 &&
+      isValidEnglishConceptLabel(broaderMeshRoot) &&
       broaderMeshRoot.toLowerCase() !== conceptEn.toLowerCase();
 
     results.push({
       conceptFr: conceptFr || conceptEn,
       conceptEn,
       ...(hasDistinctBroaderRoot ? { broaderMeshRoot } : {}),
+      ...(kind ? { kind } : {}),
+      ...(lockedByUser ? { lockedByUser } : {}),
       synonymsTiab
     });
   }
@@ -1977,12 +2017,19 @@ Décompose chaque axe PICO/PECO fourni en concepts biomédicaux atomiques prêts
 Règles méthodologiques PRISMA / Cochrane impératives :
 1. Pour chaque concept atomique, renvoie :
    - "conceptFr" : terme médical français court (1 à 4 mots maximum, sans phrase narrative ni posologie) adapté à HeTOP.
-   - "conceptEn" : concept biomédical anglais canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens) adapté à NCBI Entrez.
+   - "conceptEn" : concept biomédical STRICTEMENT EN ANGLAIS canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens, jamais de mot français ni d'accent) adapté à NCBI Entrez.
    - "broaderMeshRoot" : racine nosologique ou thérapeutique canonique anglaise si le concept comporte des qualificatifs, sinon null.
-   - "synonymsTiab" : 1 à 5 synonymes ou abréviations anglaises utiles en texte libre [tiab].
-2. Axe P : si une pathologie est présente, n'émets AUCUN critère démographique générique ni check tag non discriminant.
-3. Axes I et C : extrais UNIQUEMENT la substance active, le produit biologique, le dispositif ou la procédure spécifique (sans voie d'administration ni terme générique).
-4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié.
+   - "kind" : OBLIGATOIRE parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'] :
+     * 'condition' pour chaque pathologie/comorbidité distincte (ex. diabète de type 2, insuffisance rénale chronique, fibrillation auriculaire — 1 concept par pathologie)
+     * 'demographic' pour tout critère d'âge ou démographique explicite (ex. ">= 65 ans" -> conceptEn "Aged")
+     * 'drug_class' pour une classe médicamenteuse (ex. inhibiteurs du SGLT2, anticoagulants oraux directs, antivitamines K)
+     * 'drug_inn' pour chaque DCI individuelle (ex. empagliflozine -> "empagliflozin", dapagliflozine -> "dapagliflozin", apixaban, rivaroxaban, warfarine -> "warfarin")
+     * 'procedure' pour un acte, geste ou dispositif non médicamenteux
+     * 'outcome' pour un critère de jugement clinique (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
+   - "synonymsTiab" : 1 à 5 synonymes ou abréviations STRICTEMENT EN ANGLAIS (sans français ni accents) utiles en texte libre [tiab].
+2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite (ex. >= 65 ans) est mentionné, classe-le en kind 'demographic' (conceptEn: "Aged"), sans émettre de check tag générique non demandé ("adultes", "humains").
+3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
+4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
 5. Pour tout axe non fourni dans la demande, renvoie null.
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
@@ -2158,7 +2205,7 @@ Propose une version optimisée du PICO et de l'activation des axes pour répondr
 RÈGLES STRICTES :
 1. Rédige les champs 'refinedPico' UNIQUEMENT en langage médical naturel français (sigles développés, SANS balises [Mesh]/[TiAb]/[pt], SANS opérateurs AND/OR/NOT).
 2. INTERDICTION STRICTE d'activer un axe C (comparateur passif) ou un axe NOT que l'utilisateur a laissé désactivé (Actif: false), SAUF en cas de bruit bibliographique manifeste explicitement signalé dans les recommandations d'audit.
-3. Pour chaque axe actif modifié ou conservé, fournis dans "atomicConcepts" les concepts biomédicaux atomiques normalisés ({ conceptFr court 1-4 mots, conceptEn en anglais, broaderMeshRoot ou null, synonymsTiab }) et dans "englishCoreTerms" les concepts anglais correspondants. Ne fabrique jamais de balise [Mesh] non vérifiée.`;
+3. Pour chaque axe actif modifié ou conservé, fournis dans "atomicConcepts" les concepts biomédicaux atomiques normalisés ({ conceptFr court 1-4 mots, conceptEn strictement en anglais, broaderMeshRoot en anglais ou null, kind parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'], synonymsTiab strictement en anglais }) et dans "englishCoreTerms" les concepts anglais correspondants. Ne fabrique jamais de balise [Mesh] non vérifiée.`;
 
   const refineSystemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook chargé d'affiner un cadrage PICO/PECO après audit.
 Règles impératives :
@@ -2264,10 +2311,6 @@ Règles impératives :
       : auditExplicitlyRequestsNot && notRequested
   };
 
-  const isFrenchCandidate = (term: string): boolean =>
-    /[éèêëàâäôöùûüçîïœæ]/i.test(term) ||
-    /\b(?:de|du|des|ou|et|le|la|les|avec|sans|chez|pour|dans)\b/i.test(term);
-
   const buildAxisQual = (
     axisKey: 'p' | 'i' | 'c' | 'o' | 'not',
     axisType: 'P' | 'I' | 'C' | 'O' | 'NOT',
@@ -2279,7 +2322,7 @@ Règles impératives :
     const parsedHints = Array.isArray(rawHintList)
       ? rawHintList
           .map((h) => String(h || '').replace(/[()[\]"]/g, '').trim())
-          .filter((h) => h.length > 2 && !h.includes('*') && !h.includes('_') && !isFrenchCandidate(h))
+          .filter((h) => h.length > 2 && !h.includes('*') && !h.includes('_') && isValidEnglishConceptLabel(h))
           .slice(0, 6)
       : [];
 

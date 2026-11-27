@@ -103,6 +103,15 @@ function stripSensitiveKeys(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(item => stripSensitiveKeys(item));
   }
+  if (value instanceof Map) {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of value.entries()) {
+      const keyStr = String(key);
+      if (SENSITIVE_KEY_PATTERN.test(keyStr)) continue;
+      clean[keyStr] = stripSensitiveKeys(val);
+    }
+    return clean;
+  }
   if (value && typeof value === 'object') {
     const clean: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
