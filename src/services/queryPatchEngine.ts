@@ -250,6 +250,14 @@ export function applyQueryPatchTransaction(
       }
 
       const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      if (targetGroup.lockedByUser === true || targetGroup.kind === 'drug_inn') {
+        rejectedOps.push({
+          op,
+          reason: `Modification refusée : le groupe "${targetGroup.id}" (${targetGroup.conceptEn}) est verrouillé (DCI / lockedByUser).`
+        });
+        continue;
+      }
+
       nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
         ...targetGroup,
         broaderMeshRoot: cleanBroader

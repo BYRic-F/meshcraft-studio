@@ -460,8 +460,10 @@ export async function runMultiAgentPipeline(
     }
   }
 
-  const totalDescriptors = mappedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
-  const totalSynonyms = mappedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
+  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
+
+  const totalDescriptors = deduplicatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
+  const totalSynonyms = deduplicatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
   onStepProgress?.(
     2,
     'completed',
@@ -471,7 +473,7 @@ export async function runMultiAgentPipeline(
   onStepProgress?.(3, 'running', 'Compilation algébrique Rust/WASM (Filtre [tw], Dominance dérivationnelle, Subsomption)...');
   await new Promise((r) => setTimeout(r, 80));
 
-  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(mappedBlocks, settings);
+  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(deduplicatedBlocks, settings);
 
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases construites.');
 
@@ -493,7 +495,7 @@ export async function runMultiAgentPipeline(
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
-    mappedBlocks,
+    mappedBlocks: deduplicatedBlocks,
     compiledInventory,
     activeCoreAxesCount: coreConcepts.length,
     liveResult,
@@ -505,7 +507,7 @@ export async function runMultiAgentPipeline(
     onStepProgress
   });
 
-  const structuredAxes = mappedBlocks
+  const structuredAxes = deduplicatedBlocks
     .map((b) => b.structuredAxis)
     .filter((axis): axis is StructuredAxis => Boolean(axis));
 
@@ -513,7 +515,7 @@ export async function runMultiAgentPipeline(
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
-    mappedBlocks,
+    mappedBlocks: deduplicatedBlocks,
     structuredAxes,
     compiledInventory,
     droppedComparatorReason,
@@ -854,9 +856,13 @@ export async function applyIncrementalPatchPipeline(
     descriptorMetadataByAxis,
     settings
   );
+  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(updatedBlocks);
+  const finalStructuredAxes = deduplicatedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
 
-  const totalDescriptors = updatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
-  const totalSynonyms = updatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
+  const totalDescriptors = deduplicatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
+  const totalSynonyms = deduplicatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
   onStepProgress?.(
     2,
     'completed',
@@ -865,7 +871,7 @@ export async function applyIncrementalPatchPipeline(
 
   onStepProgress?.(3, 'running', 'Recompilation algébrique Rust/WASM...');
   const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(
-    updatedBlocks,
+    deduplicatedBlocks,
     settings
   );
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases recompilées.');
@@ -879,13 +885,13 @@ export async function applyIncrementalPatchPipeline(
   );
 
   const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
-  const activeCoreAxesCount = updatedBlocks.filter((b) => b.picoType !== 'NOT').length;
+  const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
   const critiqueReport = await evaluateQueryPressAndAudit({
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
-    mappedBlocks: updatedBlocks,
+    mappedBlocks: deduplicatedBlocks,
     compiledInventory,
     activeCoreAxesCount,
     liveResult,
@@ -893,7 +899,7 @@ export async function applyIncrementalPatchPipeline(
     picoInputs,
     activeBlocks,
     settings,
-    activeUserAxes: updatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
+    activeUserAxes: deduplicatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
     onStepProgress
   });
 
@@ -902,8 +908,8 @@ export async function applyIncrementalPatchPipeline(
       pubmedQuery,
       embaseQuery,
       cochraneQuery,
-      mappedBlocks: updatedBlocks,
-      structuredAxes: resolvedAxes,
+      mappedBlocks: deduplicatedBlocks,
+      structuredAxes: finalStructuredAxes,
       compiledInventory,
       droppedComparatorReason: currentResult.droppedComparatorReason,
       liveResult,
@@ -1149,6 +1155,128 @@ export function deduplicateInterventionComparatorCollisions(
       ? stripCollidingDescriptorsFromBlock(block, collidingToStrip)
       : block
   );
+}
+
+/**
+ * Ajoute un terme libre (entry term) à un MappedBlock et le synchronise
+ * dans `structuredAxis.groups` pour que `compileStructuredAxisRust` le compile.
+ */
+export function addEntryTermToBlock(block: MappedBlock, rawTerm: string): MappedBlock {
+  const clean = rawTerm.trim().toLowerCase();
+  if (!clean) return block;
+
+  const alreadyInEntryTerms = block.entryTerms.some((t) => t.trim().toLowerCase() === clean);
+  if (alreadyInEntryTerms) return block;
+
+  const nextEntryTerms = [...block.entryTerms, clean];
+
+  if (!block.structuredAxis || block.structuredAxis.groups.length === 0) {
+    return {
+      ...block,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const activeGroupIndex = block.structuredAxis.groups.findIndex((g) => !g.excludedByCochraneDefault);
+  const targetIndex = activeGroupIndex >= 0 ? activeGroupIndex : 0;
+
+  const nextGroups = block.structuredAxis.groups.map((group, idx) => {
+    if (idx !== targetIndex) return group;
+    const alreadyInFreeTerms = group.freeTermsEn.some((t) => t.trim().toLowerCase() === clean);
+    if (alreadyInFreeTerms) return group;
+    return {
+      ...group,
+      freeTermsEn: [...group.freeTermsEn, clean]
+    };
+  });
+
+  return {
+    ...block,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Retire un terme libre (insensible à la casse) d'un MappedBlock
+ * et de tous les groupes (`freeTermsEn` et `scrTerms`) de son `structuredAxis`.
+ */
+export function removeEntryTermFromBlock(block: MappedBlock, termToRemove: string): MappedBlock {
+  const targetNorm = termToRemove.trim().toLowerCase();
+  if (!targetNorm) return block;
+
+  const nextEntryTerms = block.entryTerms.filter((t) => t.trim().toLowerCase() !== targetNorm);
+
+  if (!block.structuredAxis) {
+    return {
+      ...block,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const nextGroups = block.structuredAxis.groups.map((group) => ({
+    ...group,
+    freeTermsEn: group.freeTermsEn.filter((t) => t.trim().toLowerCase() !== targetNorm),
+    scrTerms: group.scrTerms.filter((t) => t.trim().toLowerCase() !== targetNorm)
+  }));
+
+  return {
+    ...block,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Inverse `noExp` ou `isMajor` sur un descripteur MeSH d'un MappedBlock
+ * et synchronise `descriptorMetadata` (sérialisé en Record via Object.fromEntries).
+ */
+export function toggleDescriptorOptionOnBlock(
+  block: MappedBlock,
+  descIdx: number,
+  field: 'noExp' | 'isMajor'
+): MappedBlock {
+  if (descIdx < 0 || descIdx >= block.descriptors.length) {
+    return block;
+  }
+
+  const targetDesc = block.descriptors[descIdx];
+  const updatedDesc: MeshDescriptorItem = {
+    ...targetDesc,
+    [field]: !targetDesc[field]
+  };
+  const nextDescriptors = block.descriptors.map((d, idx) => (idx === descIdx ? updatedDesc : d));
+
+  const nextMetaMap = new Map<string, MeshDescriptorItem>();
+  if (block.descriptorMetadata) {
+    const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+      block.descriptorMetadata instanceof Map
+        ? block.descriptorMetadata.entries()
+        : Object.entries(block.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+    for (const [key, item] of rawEntries) {
+      if (item && typeof item === 'object') {
+        nextMetaMap.set(key, item);
+      }
+    }
+  }
+
+  const existingMeta = nextMetaMap.get(targetDesc.descriptor);
+  nextMetaMap.set(targetDesc.descriptor, {
+    ...(existingMeta ?? targetDesc),
+    [field]: updatedDesc[field]
+  });
+
+  return {
+    ...block,
+    descriptors: nextDescriptors,
+    descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
+  };
 }
 
 /**

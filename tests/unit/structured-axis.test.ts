@@ -3,8 +3,10 @@ import { isValidEnglishSearchTerm, StructuredAxis } from '../../src/types/struct
 import { clearMeshResolutionCaches, resolveStructuredAxisMesh } from '../../src/services/meshDatabase';
 import { aiExtractClinicalPico, saveAiConfig } from '../../src/services/localAiService';
 import {
+  addEntryTermToBlock,
   buildQuerySyntax,
   MappedBlock,
+  removeEntryTermFromBlock,
   runMultiAgentPipeline
 } from '../../src/services/multiAgentWorkflow';
 import {
@@ -394,6 +396,116 @@ describe('StructuredAxis, Garde-Fou Anglais, SCR NLM & Démographie Cochrane', (
         'drug_inn'
       ]);
       expect(extracted.qualifications?.i?.atomicConcepts[1]?.lockedByUser).toBe(true);
+    });
+
+    it('active de façon déterministe recommendedActivePico.c=true sur un comparateur actif (ex. inhibiteurs de JAK) même si le LLM renvoie false/passive_comparator, et laisse not vide sans exclusion', async () => {
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-ra-jak-key' });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      approach: 'pico',
+                      p: 'Polyarthrite rhumatoïde',
+                      i: 'Anti-TNF alpha',
+                      c: 'Inhibiteurs de JAK',
+                      o: 'Rémission clinique',
+                      not: '',
+                      qualifications: {
+                        p: {
+                          axisRole: 'clinical_condition',
+                          impliedSubheadings: [],
+                          coreClinicalConcept: 'Polyarthrite rhumatoïde',
+                          englishCoreTerms: ['Arthritis, Rheumatoid'],
+                          atomicConcepts: [
+                            {
+                              conceptFr: 'polyarthrite rhumatoïde',
+                              conceptEn: 'Arthritis, Rheumatoid',
+                              broaderMeshRoot: null,
+                              kind: 'condition',
+                              synonymsTiab: ['rheumatoid arthritis']
+                            }
+                          ]
+                        },
+                        i: {
+                          axisRole: 'clinical_condition',
+                          impliedSubheadings: [],
+                          coreClinicalConcept: 'Anti-TNF alpha',
+                          englishCoreTerms: ['Tumor Necrosis Factor Inhibitors'],
+                          atomicConcepts: [
+                            {
+                              conceptFr: 'anti-TNF',
+                              conceptEn: 'Tumor Necrosis Factor Inhibitors',
+                              broaderMeshRoot: null,
+                              kind: 'drug_class',
+                              synonymsTiab: ['tnf inhibitors']
+                            }
+                          ]
+                        },
+                        c: {
+                          axisRole: 'passive_comparator',
+                          impliedSubheadings: [],
+                          coreClinicalConcept: 'Inhibiteurs de JAK',
+                          englishCoreTerms: ['Janus Kinase Inhibitors'],
+                          atomicConcepts: [
+                            {
+                              conceptFr: 'inhibiteurs de JAK',
+                              conceptEn: 'Janus Kinase Inhibitors',
+                              broaderMeshRoot: null,
+                              kind: 'drug_class',
+                              synonymsTiab: ['jak inhibitors']
+                            }
+                          ]
+                        },
+                        o: {
+                          axisRole: 'clinical_condition',
+                          impliedSubheadings: [],
+                          coreClinicalConcept: 'Rémission clinique',
+                          englishCoreTerms: ['Remission Induction'],
+                          atomicConcepts: [
+                            {
+                              conceptFr: 'rémission clinique',
+                              conceptEn: 'Remission Induction',
+                              broaderMeshRoot: null,
+                              kind: 'outcome',
+                              synonymsTiab: ['clinical remission']
+                            }
+                          ]
+                        },
+                        not: {
+                          axisRole: 'clinical_condition',
+                          impliedSubheadings: [],
+                          coreClinicalConcept: '',
+                          englishCoreTerms: [],
+                          atomicConcepts: []
+                        },
+                        recommendedActivePico: { p: true, i: true, c: false, o: true, not: false }
+                      },
+                      confidence: 94,
+                      reasoning: 'Comparaison directe anti-TNF vs inhibiteurs de JAK.'
+                    })
+                  }
+                }
+              ]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+      );
+
+      const extracted = await aiExtractClinicalPico(
+        'Chez les patients atteints de polyarthrite rhumatoïde, efficacité des anti-TNF alpha comparés aux inhibiteurs de JAK sur la rémission clinique.'
+      );
+
+      expect(extracted.c).toBe('Inhibiteurs de JAK');
+      expect(extracted.qualifications?.c?.axisRole).not.toBe('passive_comparator');
+      expect(extracted.qualifications?.recommendedActivePico?.c).toBe(true);
+      expect(extracted.not).toBe('');
+      expect(extracted.qualifications?.recommendedActivePico?.not).toBe(false);
     });
 
     it('compile P en AND inter-groupes et conserve empagliflozin/dapagliflozin en SCR [nm]/[tiab] sans [Mesh] ni terme français', async () => {
@@ -998,6 +1110,209 @@ describe('StructuredAxis, Garde-Fou Anglais, SCR NLM & Démographie Cochrane', (
           (typeof o === 'string' ? o : o.text).includes('Collision booléenne I ∩ C')
         )
       ).toBe(true);
+    });
+
+    it('synchronise structuredAxis.groups[].freeTermsEn lors de addEntryTermToBlock / removeEntryTermFromBlock et met à jour buildQuerySyntax', () => {
+      const initialBlock: MappedBlock = {
+        picoType: 'P',
+        originalText: 'Fibrillation auriculaire',
+        descriptor: 'Atrial Fibrillation',
+        meshId: 'D001281',
+        descriptors: [{ descriptor: 'Atrial Fibrillation', meshId: 'D001281', noExp: false, isMajor: false }],
+        entryTerms: ['atrial fibrillation', 'auricular fibrillation'],
+        axisRole: 'pathology_outcome',
+        structuredAxis: {
+          picoType: 'P',
+          active: true,
+          interGroupOperator: 'AND',
+          groups: [
+            {
+              id: 'p-1',
+              labelFr: 'Fibrillation auriculaire',
+              conceptEn: 'Atrial Fibrillation',
+              kind: 'condition',
+              meshDescriptors: ['Atrial Fibrillation'],
+              scrTerms: [],
+              freeTermsEn: ['atrial fibrillation', 'auricular fibrillation'],
+              resolutionState: 'mesh'
+            }
+          ]
+        }
+      };
+
+      const afterAdd = addEntryTermToBlock(initialBlock, 'afib');
+      expect(afterAdd.entryTerms).toContain('afib');
+      expect(afterAdd.structuredAxis?.groups[0].freeTermsEn).toContain('afib');
+
+      const compiledAfterAdd = buildQuerySyntax([afterAdd], {
+        strategy: 'balanced',
+        useTruncation: true
+      });
+      expect(compiledAfterAdd.pubmedQuery).toContain('"afib"[tiab]');
+      expect(compiledAfterAdd.pubmedQuery).toContain('"auricular fibrillation"[tiab]');
+
+      const afterRemove = removeEntryTermFromBlock(afterAdd, 'auricular fibrillation');
+      expect(afterRemove.entryTerms).not.toContain('auricular fibrillation');
+      expect(afterRemove.structuredAxis?.groups[0].freeTermsEn).not.toContain('auricular fibrillation');
+      expect(afterRemove.structuredAxis?.groups[0].freeTermsEn).toContain('afib');
+
+      const compiledAfterRemove = buildQuerySyntax([afterRemove], {
+        strategy: 'balanced',
+        useTruncation: true
+      });
+      expect(compiledAfterRemove.pubmedQuery).toContain('"afib"[tiab]');
+      expect(compiledAfterRemove.pubmedQuery).not.toContain('"auricular fibrillation"[tiab]');
+    });
+
+    it('persiste la déduplication I ∩ C dans result.mappedBlocks et result.structuredAxes retournés par runMultiAgentPipeline', async () => {
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-aod-avk-dedup-key' });
+      const aodAvkRecords: MockEntrezRecord[] = [
+        {
+          uid: '1281',
+          recordType: 'descriptor',
+          meshUi: 'D001281',
+          meshTerms: ['Atrial Fibrillation'],
+          subheadings: [],
+          treeNumbers: ['C14.280.067.198']
+        },
+        {
+          uid: '925',
+          recordType: 'descriptor',
+          meshUi: 'D000925',
+          meshTerms: ['Anticoagulants'],
+          subheadings: ['therapeutic use', 'adverse effects'],
+          treeNumbers: ['D27.505.954.502.119']
+        },
+        {
+          uid: '547714',
+          recordType: 'scr',
+          meshUi: 'C547714',
+          meshTerms: ['apixaban'],
+          subheadings: [],
+          treeNumbers: []
+        },
+        {
+          uid: '14859',
+          recordType: 'descriptor',
+          meshUi: 'D014859',
+          meshTerms: ['Warfarin'],
+          subheadings: ['therapeutic use', 'adverse effects'],
+          treeNumbers: ['D03.438.150.446.520.914']
+        },
+        {
+          uid: '20521',
+          recordType: 'descriptor',
+          meshUi: 'D020521',
+          meshTerms: ['Stroke'],
+          subheadings: [],
+          treeNumbers: ['C10.228.140.300.775']
+        }
+      ];
+      vi.stubGlobal('fetch', buildEntrezMockFetch(aodAvkRecords));
+
+      const result = await runMultiAgentPipeline(
+        {
+          p: 'Fibrillation auriculaire',
+          i: 'Anticoagulants oraux directs (apixaban)',
+          c: 'Antivitamines K (warfarine)',
+          o: 'AVC ischémique'
+        },
+        {
+          strategy: 'balanced',
+          useTruncation: true,
+          activePico: { p: true, i: true, c: true, o: true, not: false },
+          qualifications: {
+            p: {
+              axisRole: 'clinical_condition',
+              impliedSubheadings: [],
+              coreClinicalConcept: 'Fibrillation auriculaire',
+              englishCoreTerms: ['Atrial Fibrillation'],
+              atomicConcepts: [
+                {
+                  conceptFr: 'Fibrillation auriculaire',
+                  conceptEn: 'Atrial Fibrillation',
+                  kind: 'condition',
+                  synonymsTiab: ['atrial fibrillation']
+                }
+              ]
+            },
+            i: {
+              axisRole: 'drug_inn_list',
+              impliedSubheadings: [],
+              coreClinicalConcept: 'Anticoagulants oraux directs',
+              englishCoreTerms: ['direct oral anticoagulants', 'apixaban'],
+              atomicConcepts: [
+                {
+                  conceptFr: 'AOD',
+                  conceptEn: 'direct oral anticoagulants',
+                  broaderMeshRoot: 'Anticoagulants',
+                  kind: 'drug_class',
+                  synonymsTiab: ['direct oral anticoagulants', 'doac']
+                },
+                {
+                  conceptFr: 'apixaban',
+                  conceptEn: 'apixaban',
+                  kind: 'drug_inn',
+                  lockedByUser: true,
+                  synonymsTiab: ['apixaban']
+                }
+              ]
+            },
+            c: {
+              axisRole: 'comparator',
+              impliedSubheadings: [],
+              coreClinicalConcept: 'Antivitamines K',
+              englishCoreTerms: ['vitamin k antagonists', 'Warfarin'],
+              atomicConcepts: [
+                {
+                  conceptFr: 'antivitamines K',
+                  conceptEn: 'vitamin k antagonists',
+                  broaderMeshRoot: 'Anticoagulants',
+                  kind: 'drug_class',
+                  synonymsTiab: ['vitamin k antagonists', 'vka']
+                },
+                {
+                  conceptFr: 'warfarine',
+                  conceptEn: 'Warfarin',
+                  kind: 'drug_inn',
+                  lockedByUser: true,
+                  synonymsTiab: ['warfarin']
+                }
+              ]
+            },
+            o: {
+              axisRole: 'clinical_condition',
+              impliedSubheadings: [],
+              coreClinicalConcept: 'AVC ischémique',
+              englishCoreTerms: ['Stroke'],
+              atomicConcepts: [
+                {
+                  conceptFr: 'AVC ischémique',
+                  conceptEn: 'Stroke',
+                  kind: 'outcome',
+                  synonymsTiab: ['ischemic stroke']
+                }
+              ]
+            }
+          }
+        }
+      );
+
+      const iBlock = result.mappedBlocks.find((b) => b.picoType === 'I');
+      const cBlock = result.mappedBlocks.find((b) => b.picoType === 'C');
+      expect(iBlock?.descriptors.some((d) => d.descriptor === 'Anticoagulants')).toBe(false);
+      expect(cBlock?.descriptors.some((d) => d.descriptor === 'Anticoagulants')).toBe(false);
+      expect(iBlock?.structuredAxis?.groups[0].meshDescriptors).not.toContain('Anticoagulants');
+      expect(cBlock?.structuredAxis?.groups[0].meshDescriptors).not.toContain('Anticoagulants');
+
+      const iAxis = result.structuredAxes?.find((a) => a.picoType === 'I');
+      const cAxis = result.structuredAxes?.find((a) => a.picoType === 'C');
+      expect(iAxis?.groups.flatMap((g) => g.meshDescriptors)).not.toContain('Anticoagulants');
+      expect(cAxis?.groups.flatMap((g) => g.meshDescriptors)).not.toContain('Anticoagulants');
+
+      expect(result.pubmedQuery).not.toContain('"Anticoagulants"[Mesh]');
+      expect(result.pubmedQuery).toContain('"apixaban"[nm]');
+      expect(result.pubmedQuery).toContain('"Warfarin"[Mesh]');
     });
   });
 });

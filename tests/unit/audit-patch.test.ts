@@ -343,4 +343,59 @@ describe('Lot 3 · Audit vérifié & Patch atomique (6 invariants)', () => {
     expect(resolved.resolvedCount).toBe(1);
     expect(resolved.rolledBackGroupIds).toEqual([]);
   });
+
+  it('7. Verrou DCI / lockedByUser sur update_broader_root : rejeté dans rejectedOps, absent de dirtyGroupIds, broaderMeshRoot inchangé', () => {
+    const axes: StructuredAxis[] = [
+      {
+        picoType: 'I',
+        active: true,
+        interGroupOperator: 'OR',
+        groups: [
+          makeGroup({
+            id: 'i-1',
+            labelFr: 'apixaban',
+            conceptEn: 'apixaban',
+            broaderMeshRoot: 'Factor Xa Inhibitors',
+            kind: 'drug_inn',
+            scrTerms: ['apixaban'],
+            freeTermsEn: ['apixaban'],
+            resolutionState: 'supplementary_concept'
+          }),
+          makeGroup({
+            id: 'i-2',
+            labelFr: 'classe verrouillée',
+            conceptEn: 'Direct Oral Anticoagulants',
+            broaderMeshRoot: 'Anticoagulants',
+            kind: 'drug_class',
+            lockedByUser: true,
+            meshDescriptors: ['"Anticoagulants"[Mesh]'],
+            freeTermsEn: ['direct oral anticoagulants'],
+            resolutionState: 'mesh'
+          })
+        ]
+      }
+    ];
+
+    const result = applyQueryPatchTransaction(axes, {
+      rationaleFr: 'Tentative de modification de broaderMeshRoot sur groupes verrouillés',
+      operations: [
+        {
+          op: 'update_broader_root',
+          groupId: 'i-1',
+          broaderMeshRoot: 'Anticoagulants'
+        },
+        {
+          op: 'update_broader_root',
+          groupId: 'i-2',
+          broaderMeshRoot: 'Fibrinolytic Agents'
+        }
+      ]
+    });
+
+    expect(result.appliedOps).toHaveLength(0);
+    expect(result.rejectedOps).toHaveLength(2);
+    expect(result.dirtyGroupIds).toEqual([]);
+    expect(result.nextAxes[0].groups[0].broaderMeshRoot).toBe('Factor Xa Inhibitors');
+    expect(result.nextAxes[0].groups[1].broaderMeshRoot).toBe('Anticoagulants');
+  });
 });

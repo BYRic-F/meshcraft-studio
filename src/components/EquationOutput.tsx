@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import {
   buildQuerySyntax,
+  addEntryTermToBlock,
+  removeEntryTermFromBlock,
+  toggleDescriptorOptionOnBlock,
   MappedBlock,
   PicoInputs,
   PipelineSettings,
@@ -27,6 +30,7 @@ import {
   PressCriterionScore,
   PressStatusLevel
 } from '../services/multiAgentWorkflow';
+import type { CompiledAxisInventory } from '../types/structuredQuery';
 import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
@@ -39,6 +43,7 @@ export interface QuerySyncPayload {
   readonly mappedBlocks?: MappedBlock[];
   readonly embaseQuery?: string;
   readonly cochraneQuery?: string;
+  readonly compiledInventory?: CompiledAxisInventory[];
 }
 
 export interface EquationOutputProps {
@@ -156,25 +161,13 @@ export default function EquationOutput({
 
   const toggleDescriptorOption = (blockIdx: number, descIdx: number, field: 'noExp' | 'isMajor') => {
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        const updatedDescs = (b.descriptors || []).map((d, dIdx) =>
-          dIdx === descIdx ? { ...d, [field]: !d[field] } : d
-        );
-        return { ...b, descriptors: updatedDescs };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b))
     );
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        return {
-          ...b,
-          entryTerms: (b.entryTerms || []).filter(term => term !== termToRemove)
-        };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? removeEntryTermFromBlock(b, termToRemove) : b))
     );
   };
 
@@ -182,15 +175,7 @@ export default function EquationOutput({
     const val = (newTermInputs[blockIdx] || '').trim();
     if (!val) return;
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        const existing = b.entryTerms || [];
-        if (existing.includes(val.toLowerCase())) return b;
-        return {
-          ...b,
-          entryTerms: [...existing, val.toLowerCase()]
-        };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? addEntryTermToBlock(b, val) : b))
     );
     setNewTermInputs(prev => ({ ...prev, [blockIdx]: '' }));
   };
@@ -258,7 +243,8 @@ export default function EquationOutput({
       await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
         mappedBlocks: updatedBlocks,
         embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
       });
     }
   };
@@ -281,7 +267,8 @@ export default function EquationOutput({
       await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
         mappedBlocks: editableBlocks,
         embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
       });
     }
   };

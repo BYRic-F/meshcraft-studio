@@ -1057,9 +1057,11 @@ function sanitizeAxisQualification(
     deterministic.axisRole === 'passive_comparator' ||
     deterministic.axisRole === 'demographic_unrestricted'
       ? deterministic.axisRole
-      : validRoles.includes(rawRole)
-        ? rawRole
-        : deterministic.axisRole;
+      : rawRole === 'passive_comparator'
+        ? deterministic.axisRole
+        : validRoles.includes(rawRole)
+          ? rawRole
+          : deterministic.axisRole;
 
   if (axisRole === 'passive_comparator' || axisRole === 'demographic_unrestricted') {
     return {
@@ -1160,20 +1162,21 @@ export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPi
 
   const primaryModel = resolveActiveModelForTask(config, 'fast');
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
-Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, mais en préservant les noms de DCI entre parenthèses ex. "Inhibiteurs du SGLT2 (empagliflozine, dapagliflozine)", avec sigles développés en toutes lettres).
+Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, mais en préservant les noms de molécules/DCI cités entre parenthèses par l'utilisateur, avec sigles développés en toutes lettres).
 Règles strictes :
 - Détermine "approach": "peco" (exposition/étiologie/risque observationnel) ou "pico" (intervention thérapeutique/préventive/diagnostique).
-- Sépare l'exposition (I/E) de l'événement clinique (O) : ne mets jamais "Pharmacovigilance" ou "Effet indésirable" dans O.
-- Pour une pathologie induite par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
-- Mets recommendedActivePico.c=false pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour un comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
+- Sépare strictement l'intervention/exposition (I/E) du critère de jugement clinique (O) : O ne contient que les événements, pathologies ou critères cliniques évalués.
+- Pour une pathologie ou un syndrome induit par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
+- Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
+- Mets recommendedActivePico.c=false uniquement pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour tout comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
 - Pour chaque axe actif, fournis 2 à 5 "englishCoreTerms" exclusivement en anglais et les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
-  * "condition" : pathologie ou comorbidité distincte (ex. diabète de type 2, insuffisance rénale chronique, fibrillation auriculaire — un objet séparé par pathologie)
-  * "demographic" : critère démographique ou d'âge explicite (ex. ">= 65 ans" -> conceptEn "Aged")
-  * "drug_class" : classe pharmacologique (ex. inhibiteurs du SGLT2, anticoagulants oraux directs, antivitamines K)
-  * "drug_inn" : substance active / DCI individuelle (ex. empagliflozine -> "empagliflozin", dapagliflozine -> "dapagliflozin", apixaban, rivaroxaban, warfarine -> "warfarin")
+  * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
+  * "demographic" : critère démographique ou d'âge explicite (ex. tranche d'âge -> conceptEn "Aged")
+  * "drug_class" : classe pharmacologique ou thérapeutique
+  * "drug_inn" : substance active / DCI individuelle nommée (conceptEn en anglais canonique)
   * "procedure" : acte, dispositif médical ou intervention non médicamenteuse
-  * "outcome" : critère de jugement clinique distinct (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
+  * "outcome" : critère de jugement clinique distinct
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
   const prompt = `Extrais la structure PICO/PECO de la question clinique suivante :
@@ -1260,12 +1263,7 @@ ${rawText}
           ? rawRecActive.p
           : Boolean(pClean),
     i: Boolean(iClean),
-    c:
-      cQual.axisRole === 'passive_comparator'
-        ? false
-        : rawRecActive && typeof rawRecActive.c === 'boolean'
-          ? rawRecActive.c && Boolean(cClean)
-          : Boolean(cClean),
+    c: Boolean(cClean) && !isPassiveComparatorConcept(cClean),
     o: Boolean(oClean),
     not: Boolean(notClean)
   };
@@ -1300,23 +1298,23 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
 
 1. COMPARATEUR PASSIF & DÉMOGRAPHIE OUVERTE (Cochrane Handbook, Chap. 4) :
    - Il est FORMELLEMENT INTERDIT de reprocher à une équation l'absence de l'axe Comparateur (C) lorsqu'il s'agit d'un comparateur passif ("Absence d'exposition", "Placebo", "Soins courants", "Alimentation habituelle").
-   - Il est FORMELLEMENT INTERDIT de reprocher l'absence de restriction démographique ("Adult"[Mesh], "Primary Health Care"[Mesh], "France"[Mesh]) dans une revue d'épidémiologie ou de pharmacovigilance : ces critères d'éligibilité se vérifient lors du dépouillement (screening) et jamais par un opérateur AND restrictif.
+   - Il est FORMELLEMENT INTERDIT de reprocher l'absence de restriction démographique ou géographique ("Adult"[Mesh], contexte de soins, pays) : ces critères d'éligibilité se vérifient lors du dépouillement (screening) et jamais par un opérateur AND restrictif.
 
 2. PRÉSERVATION DES NOTICES RÉCENTES & FILTRE ANIMAL NON DESTRUCTIF (Cochrane Handbook) :
    - Ne recommande JAMAIS d'ajouter 'AND "Humans"[Mesh]' ou 'AND "Adult"[Mesh]', car cela supprime les articles récents In-Process / Publisher non encore indexés par la NLM. Si une exclusion animale est nécessaire, seule la formule Cochrane 'NOT ("Animals"[Mesh] NOT "Humans"[Mesh])' ou le tri au dépouillement est autorisé.
 
 3. SÉPARATION ONTOLOGIQUE PAR TREE NUMBER NLM (Axe I ≠ Axe O) :
-   - L'Axe O (Outcome/Pathologie) ne doit contenir QUE des descripteurs de maladies ou syndromes (Tree Numbers C ou F03, ex: "Parkinson Disease, Secondary/chemically induced"[Mesh]).
-   - L'Axe I/E (Intervention/Exposition) ne doit contenir QUE des substances en [tw], classes thérapeutiques, techniques ou concepts d'iatrogénie/pharmacovigilance (Tree Numbers D, E, N, I02).
-   - Signale immédiatement toute incohérence ontologique (ex: "Exhibitions"[Mesh], ou présence de "Pharmacovigilance" dans le bloc O).
+   - L'Axe O (Outcome/Pathologie) ne doit contenir QUE des descripteurs de maladies, syndromes ou critères cliniques (Tree Numbers C, F03 ou N06/E01 selon le critère).
+   - L'Axe I/E (Intervention/Exposition) ne doit contenir QUE des substances, classes thérapeutiques, dispositifs ou interventions/expositions (Tree Numbers D, E, N).
+   - Signale immédiatement toute incohérence ontologique manifeste entre les descripteurs émis et le rôle de leur axe.
 
 4. HIÉRARCHIE DES SOUS-DESCRIPTEURS & TRONCATURES DÉRIVATIONNELLES (PRESS 2015) :
-   - Lorsqu'un descripteur qualifié est utilisé (ex: "Parkinson Disease, Secondary/chemically induced"[Mesh]), le descripteur parent nu ("Parkinson Disease, Secondary"[Mesh]) NE DOIT PAS apparaître en OR dans le même bloc ($D \\lor D/q \\equiv D$).
-   - Sur un syndrome secondaire ou éponyme (ex: parkinsonisme), seules les troncatures dérivées (parkinsonis*[tiab], parkinsonian*[tiab]) sont valides ; une troncature trop large sur le nom propre (parkinson*[tiab]) génère du bruit idiopathique.
+   - Lorsqu'un descripteur qualifié est utilisé ("Descriptor/subheading"[Mesh]), le descripteur parent nu ("Descriptor"[Mesh]) NE DOIT PAS apparaître en OR dans le même bloc ($D \\lor D/q \\equiv D$).
+   - Les troncatures doivent rester spécifiques au concept clinique (sans tronquer un radical trop large ou éponyme générateur de bruit).
    - Toute troncature < 5 caractères ou placée entre guillemets ("terme*"[tiab]) est invalide selon les recommandations PRESS 2015.
 
 5. PRÉCAUTION SUR L'OPÉRATEUR D'EXCLUSION 'NOT' (Cochrane Handbook) :
-   - Ne recommande JAMAIS d'exclure par 'NOT' d'anciens médicaments ou la maladie idiopathique, car cela éliminerait les études comparatives mixtes pertinentes.
+   - Ne recommande JAMAIS d'exclure par 'NOT' des traitements alternatifs ou des formes cliniques voisines susceptibles d'apparaître dans des études comparatives mixtes pertinentes.
 
 6. RÉDACTION SOBRE, ACADÉMIQUE ET CALIBRATION STRICTE DES SÉVÉRITÉS :
    - Rédige toutes tes observations et recommandations dans un style scientifique sobre, neutre et académique, en t'appuyant exclusivement sur les référentiels méthodologiques reconnus (Cochrane Handbook, grille PRESS 2015, PRISMA-S, PRISMA 2020).
@@ -1972,7 +1970,7 @@ ${auditReport.recommendations.map((r) => `- ${r}`).join('\n') || '(aucune)'}
 
 RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
 1. N'émets QUE des opérations nécessaires et ciblées ; renvoie \`operations: []\` si aucune modification structurelle n'est requise.
-2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou un groupe du comparateur actif \`C\`.
+2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou un groupe du comparateur actif \`C\`. En revanche, \`remove_group\` sur les groupes de l'axe \`NOT\` est autorisé et recommandé pour désactiver une exclusion signalée comme injustifiée ou trop restrictive par l'audit.
 3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
 4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
 5. Pour les champs non applicables à une opération, passe \`null\`.`;

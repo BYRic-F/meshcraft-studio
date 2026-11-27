@@ -34,9 +34,11 @@ import {
   getAiConfig,
   resolveActiveModelForTask,
   aiAuditAndCritiqueQuery,
+  AxisMeshResolutionSummary,
   mapErrorToUserMessage,
   Rob2ArticleEvaluation
 } from './services/localAiService';
+import type { CompiledAxisInventory, StructuredAxis } from './types/structuredQuery';
 import type { ScreenedArticle } from './services/agentScreener';
 import type { CorpusDeduplicationStats, SourceImportBatch } from './services/studyRecordTypes';
 import {
@@ -137,7 +139,7 @@ function MeSHcraftStudioShell() {
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
-  const handleGenerate = async (customInputs?: unknown, customSettings?: unknown) => {
+  const handleGenerate = async (customInputs?: unknown, customSettings?: unknown): Promise<boolean> => {
     const inputsToUse: PicoInputs = isPicoInputsCandidate(customInputs) ? customInputs : picoInputs;
     const settingsToUse: PipelineSettings = isPipelineSettingsCandidate(customSettings) ? customSettings : settings;
 
@@ -172,8 +174,10 @@ function MeSHcraftStudioShell() {
       if (result.critiqueReport?.auditError) {
         setErrorBanner(result.critiqueReport.auditError);
       }
+      return true;
     } catch (err: unknown) {
       setErrorBanner(mapErrorToUserMessage(err));
+      return false;
     } finally {
       setIsGenerating(false);
     }
@@ -267,7 +271,6 @@ function MeSHcraftStudioShell() {
     }
 
     const nextCount = refinementCount + 1;
-    setRefinementCount(nextCount);
 
     const newSettings: PipelineSettings = {
       ...settings,
@@ -298,6 +301,7 @@ function MeSHcraftStudioShell() {
             }));
           }
         });
+        setRefinementCount(nextCount);
         setPicoInputs(preview.refinedPico);
         setSettings(newSettings);
         setResultData(patchOutcome.result);
@@ -326,9 +330,13 @@ function MeSHcraftStudioShell() {
       }
     }
 
+    const succeeded = await handleGenerate(preview.refinedPico, newSettings);
+    if (!succeeded) {
+      return false;
+    }
     setPicoInputs(preview.refinedPico);
     setSettings(newSettings);
-    await handleGenerate(preview.refinedPico, newSettings);
+    setRefinementCount(nextCount);
     return true;
   };
 
@@ -338,6 +346,7 @@ function MeSHcraftStudioShell() {
       readonly mappedBlocks?: MappedBlock[];
       readonly embaseQuery?: string;
       readonly cochraneQuery?: string;
+      readonly compiledInventory?: CompiledAxisInventory[];
     }
   ) => {
     if (!resultData || isGenerating || isUpdatingQuery) return;
@@ -346,6 +355,13 @@ function MeSHcraftStudioShell() {
     const effectiveBlocks = syncPayload?.mappedBlocks ?? resultData.mappedBlocks;
     const effectiveEmbase = syncPayload?.embaseQuery ?? resultData.embaseQuery;
     const effectiveCochrane = syncPayload?.cochraneQuery ?? resultData.cochraneQuery;
+    const derivedAxes = (effectiveBlocks || [])
+      .map((b) => b.structuredAxis)
+      .filter((a): a is StructuredAxis => Boolean(a));
+    const nextStructuredAxes =
+      derivedAxes.length > 0 ? derivedAxes : resultData.structuredAxes;
+    const effectiveCompiledInventory =
+      syncPayload?.compiledInventory ?? resultData.compiledInventory;
 
     try {
       const live = await queryPubMedLive(newQuery, { maxResults: 2500, sort: 'relevance' });
@@ -375,8 +391,13 @@ function MeSHcraftStudioShell() {
         hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
         hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
         hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
+        compiledInventory: effectiveCompiledInventory,
         activeUserAxes
       });
+
+      const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
+        .filter((item) => item.status === 'warning' || item.status === 'penalty')
+        .map((item) => `${item.label} : ${item.detail}`);
 
       let updatedCritique: CritiqueReport = pressReport;
       const aiConfig = getAiConfig();
@@ -392,6 +413,13 @@ function MeSHcraftStudioShell() {
           o: activeBlocks.o ? picoInputs.o : '',
           not: activeBlocks.not ? (picoInputs.not || '') : ''
         };
+        const meshResolutionByAxis: AxisMeshResolutionSummary[] = (effectiveBlocks || []).map((b) => ({
+          axis: b.picoType,
+          validatedDescriptors: b.descriptors
+            .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
+            .map((d) => d.descriptor),
+          unresolvedTerms: b.unresolvedMeshTerms ?? []
+        }));
         const critique = await aiAuditAndCritiqueQuery(
           effectiveAuditPico,
           newQuery,
@@ -399,7 +427,10 @@ function MeSHcraftStudioShell() {
           live.count,
           sampleTitles,
           undefined,
-          live.stratifiedSample
+          live.stratifiedSample,
+          meshResolutionByAxis,
+          effectiveCompiledInventory,
+          deterministicPressAlerts
         );
         if (critique) {
           const finalized = finalizePressStatus(
@@ -450,6 +481,8 @@ function MeSHcraftStudioShell() {
       setResultData({
         ...resultData,
         mappedBlocks: effectiveBlocks,
+        structuredAxes: nextStructuredAxes,
+        compiledInventory: effectiveCompiledInventory,
         pubmedQuery: newQuery,
         embaseQuery: effectiveEmbase,
         cochraneQuery: effectiveCochrane,
