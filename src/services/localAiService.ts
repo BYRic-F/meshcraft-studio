@@ -25,6 +25,8 @@ import {
   formatPrimaryIdentifierLabel,
   getArticleKey
 } from './studyRecordTypes';
+import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
+import { setNcbiApiKey } from './pubmedApi';
 
 export type AiProvider = 'gemini' | 'openai' | 'anthropic';
 export type AiRoutingMode = 'smart' | 'pro_only' | 'economy';
@@ -84,9 +86,34 @@ export function cleanApiKey(key?: string): string {
   return key.trim().replace(/^["']|["']$/g, '').trim();
 }
 
+const MODEL_ID_REGEX = /^[a-z0-9._-]+$/i;
+
+export function validateAllowedModel(
+  provider: AiProvider,
+  rawModel: string | undefined,
+  fallback: string,
+  extraAllowed: readonly string[] = []
+): string {
+  const cleaned = (rawModel || '').trim().replace(/^models\//, '');
+  if (!cleaned || !MODEL_ID_REGEX.test(cleaned)) {
+    return fallback;
+  }
+  const whitelist =
+    provider === 'openai'
+      ? OPENAI_MODELS
+      : provider === 'anthropic'
+        ? ANTHROPIC_MODELS
+        : GEMINI_FALLBACK_MODELS;
+  if (whitelist.includes(cleaned) || extraAllowed.includes(cleaned)) {
+    return cleaned;
+  }
+  return fallback;
+}
+
 export function normalizeGeminiModel(model?: string, tier: AiTaskTier = 'reasoning'): string {
+  const defaultModel = tier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-pro-latest';
   if (!model) {
-    return tier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-pro-latest';
+    return defaultModel;
   }
   const trimmed = model.trim().replace(/^models\//, '');
   if (trimmed === 'gemini-1.5-pro' || trimmed === 'gemini-1.5-pro-latest') {
@@ -108,7 +135,8 @@ export function normalizeGeminiModel(model?: string, tier: AiTaskTier = 'reasoni
   ) {
     return tier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-flash-latest';
   }
-  return trimmed;
+  const discovered = geminiDiscoveredModelsCache?.models ?? [];
+  return validateAllowedModel('gemini', trimmed, defaultModel, discovered);
 }
 
 function normalizeProvider(rawProvider?: string): AiProvider {
@@ -177,7 +205,8 @@ export async function fetchDiscoveredGeminiModels(apiKey: string): Promise<strin
   }
 
   try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${cleanKey}`, {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': cleanKey },
       signal: AbortSignal.timeout(6000)
     });
     if (res.ok) {
@@ -191,6 +220,7 @@ export async function fetchDiscoveredGeminiModels(apiKey: string): Promise<strin
         .filter((n: string) => {
           const lower = n.toLowerCase();
           return (
+            MODEL_ID_REGEX.test(n) &&
             lower.includes('gemini') &&
             !lower.includes('embedding') &&
             !lower.includes('tts') &&
@@ -226,7 +256,7 @@ export async function fetchDiscoveredGeminiModels(apiKey: string): Promise<strin
 
 export function getAiConfig(): AiConfig {
   try {
-    const saved = localStorage.getItem(CONFIG_STORAGE_KEY);
+    const saved = sessionStorage.getItem(CONFIG_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved) as Record<string, unknown>;
       return {
@@ -250,20 +280,27 @@ export function getAiConfig(): AiConfig {
           'batch'
         ),
         openaiApiKey: cleanApiKey(typeof parsed.openaiApiKey === 'string' ? parsed.openaiApiKey : ''),
-        openaiModel: typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim() ? parsed.openaiModel.trim() : DEFAULT_CONFIG.openaiModel,
-        openaiBatchModel:
-          typeof parsed.openaiBatchModel === 'string' && parsed.openaiBatchModel.trim()
-            ? parsed.openaiBatchModel.trim()
-            : DEFAULT_CONFIG.openaiBatchModel,
+        openaiModel: validateAllowedModel(
+          'openai',
+          typeof parsed.openaiModel === 'string' ? parsed.openaiModel : undefined,
+          DEFAULT_CONFIG.openaiModel
+        ),
+        openaiBatchModel: validateAllowedModel(
+          'openai',
+          typeof parsed.openaiBatchModel === 'string' ? parsed.openaiBatchModel : undefined,
+          DEFAULT_CONFIG.openaiBatchModel
+        ),
         anthropicApiKey: cleanApiKey(typeof parsed.anthropicApiKey === 'string' ? parsed.anthropicApiKey : ''),
-        anthropicModel:
-          typeof parsed.anthropicModel === 'string' && parsed.anthropicModel.trim()
-            ? parsed.anthropicModel.trim()
-            : DEFAULT_CONFIG.anthropicModel,
-        anthropicBatchModel:
-          typeof parsed.anthropicBatchModel === 'string' && parsed.anthropicBatchModel.trim()
-            ? parsed.anthropicBatchModel.trim()
-            : DEFAULT_CONFIG.anthropicBatchModel
+        anthropicModel: validateAllowedModel(
+          'anthropic',
+          typeof parsed.anthropicModel === 'string' ? parsed.anthropicModel : undefined,
+          DEFAULT_CONFIG.anthropicModel
+        ),
+        anthropicBatchModel: validateAllowedModel(
+          'anthropic',
+          typeof parsed.anthropicBatchModel === 'string' ? parsed.anthropicBatchModel : undefined,
+          DEFAULT_CONFIG.anthropicBatchModel
+        )
       };
     }
   } catch {}
@@ -279,17 +316,62 @@ export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
   if (cleaned.geminiApiKey !== undefined) {
     cleaned.geminiApiKey = cleanApiKey(cleaned.geminiApiKey);
   }
+  if (cleaned.geminiModel !== undefined) {
+    cleaned.geminiModel = normalizeGeminiModel(cleaned.geminiModel, 'reasoning');
+  }
+  if (cleaned.geminiBatchModel !== undefined) {
+    cleaned.geminiBatchModel = normalizeGeminiModel(cleaned.geminiBatchModel, 'batch');
+  }
   if (cleaned.openaiApiKey !== undefined) {
     cleaned.openaiApiKey = cleanApiKey(cleaned.openaiApiKey);
+  }
+  if (cleaned.openaiModel !== undefined) {
+    cleaned.openaiModel = validateAllowedModel('openai', cleaned.openaiModel, DEFAULT_CONFIG.openaiModel);
+  }
+  if (cleaned.openaiBatchModel !== undefined) {
+    cleaned.openaiBatchModel = validateAllowedModel('openai', cleaned.openaiBatchModel, DEFAULT_CONFIG.openaiBatchModel);
   }
   if (cleaned.anthropicApiKey !== undefined) {
     cleaned.anthropicApiKey = cleanApiKey(cleaned.anthropicApiKey);
   }
+  if (cleaned.anthropicModel !== undefined) {
+    cleaned.anthropicModel = validateAllowedModel('anthropic', cleaned.anthropicModel, DEFAULT_CONFIG.anthropicModel);
+  }
+  if (cleaned.anthropicBatchModel !== undefined) {
+    cleaned.anthropicBatchModel = validateAllowedModel('anthropic', cleaned.anthropicBatchModel, DEFAULT_CONFIG.anthropicBatchModel);
+  }
   const updated: AiConfig = { ...current, ...cleaned };
   try {
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
+    sessionStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
+    // Nettoyage défensif d'une éventuelle ancienne config persistée sur disque
+    try {
+      localStorage.removeItem(CONFIG_STORAGE_KEY);
+    } catch {}
   } catch {}
   return updated;
+}
+
+export function clearAiConfig(): AiConfig {
+  geminiDiscoveredModelsCache = null;
+  try {
+    sessionStorage.removeItem(CONFIG_STORAGE_KEY);
+  } catch {}
+  try {
+    localStorage.removeItem(CONFIG_STORAGE_KEY);
+  } catch {}
+  return { ...DEFAULT_CONFIG };
+}
+
+/**
+ * Purge intégralement toutes les clés API (Gemini, OpenAI, Anthropic, NCBI)
+ * et identifiants HeTOP/CISMeF en sessionStorage, localStorage (héritage) et caches RAM.
+ */
+export function clearAllCredentials(): AiConfig {
+  const emptyConfig = clearAiConfig();
+  setNcbiApiKey('');
+  clearHetopCredentials();
+  resetHetopCircuitBreaker();
+  return emptyConfig;
 }
 
 export interface LocalModelStatus {
@@ -419,8 +501,13 @@ export async function testAiConnectionLive(
     }
 
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeReasoningModel)}?key=${encodeURIComponent(cleanKey)}`;
-      const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(8000) });
+      const validatedModel = normalizeGeminiModel(activeReasoningModel, 'reasoning');
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(validatedModel)}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': cleanKey },
+        signal: AbortSignal.timeout(8000)
+      });
       const latencyMs = Math.max(1, Date.now() - startMs);
 
       if (res.ok) {
@@ -746,11 +833,19 @@ async function runGeminiProvider(
   const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
 
   const makeGeminiRequest = async (m: string) => {
-    const cleanModel = m.replace(/^models\//, '').trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${cleanKey}`;
+    const cleanModel = validateAllowedModel(
+      'gemini',
+      m,
+      taskTier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-pro-latest',
+      geminiDiscoveredModelsCache?.models ?? []
+    );
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
     return await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey
+      },
       body: JSON.stringify({
         contents: [
           {

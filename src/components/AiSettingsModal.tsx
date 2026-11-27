@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2 } from 'lucide-react';
+import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2 } from 'lucide-react';
 import {
   getAiConfig,
   saveAiConfig,
+  clearAllCredentials,
   testAiConnectionLive,
   LocalModelStatus,
   AiConfig,
@@ -37,6 +38,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const [status, setStatus] = useState<LocalModelStatus | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
+  const [clearedSuccess, setClearedSuccess] = useState<boolean>(false);
 
   const onStatusChangeRef = useRef(onStatusChange);
   useEffect(() => {
@@ -113,12 +115,36 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     setNcbiApiKey(ncbiKey.trim());
     if (hetopUser.trim() && hetopPass.trim()) {
       setHetopCredentials(hetopUser.trim(), hetopPass.trim());
-    } else if (!hetopUser.trim() && !hetopPass.trim()) {
+    } else {
       clearHetopCredentials();
     }
+    setClearedSuccess(false);
     setSavedSuccess(true);
     void handleTestConnection(updated);
     setTimeout(() => setSavedSuccess(false), 2500);
+  };
+
+  const handleClearAllCredentials = () => {
+    const emptyConfig = clearAllCredentials();
+    setConfig(emptyConfig);
+    setNcbiKeyInput('');
+    setHetopUser('');
+    setHetopPass('');
+    setHetopStatus(null);
+    setSavedSuccess(false);
+    setClearedSuccess(true);
+    const offlineStatus: LocalModelStatus = {
+      online: false,
+      provider: 'Google Gemini',
+      models: [],
+      activeModel: emptyConfig.geminiModel,
+      batchModel: emptyConfig.geminiBatchModel,
+      routingMode: emptyConfig.routingMode,
+      message: t.settingsModal.footerClearedFeedback
+    };
+    setStatus(offlineStatus);
+    onStatusChangeRef.current?.(offlineStatus);
+    setTimeout(() => setClearedSuccess(false), 3000);
   };
 
   if (!isOpen) return null;
@@ -608,8 +634,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         </div>
 
         {/* Pied de modale */}
-        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
-          <div className="text-xs text-slate-500 flex items-center gap-1.5">
+        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 flex items-center gap-1.5 min-w-0">
             {savedSuccess ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -617,12 +643,27 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   {t.settingsModal.footerSavedFeedback}
                 </span>
               </>
+            ) : clearedSuccess ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="font-semibold text-amber-700">
+                  {t.settingsModal.footerClearedFeedback}
+                </span>
+              </>
             ) : (
               <span>{t.settingsModal.footerLocalNote}</span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleClearAllCredentials}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t.settingsModal.clearKeysBtn}</span>
+            </button>
             <button
               type="button"
               onClick={onClose}

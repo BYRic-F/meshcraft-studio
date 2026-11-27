@@ -66,7 +66,7 @@ function createMemoryStorage(): Storage {
 
 describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A registres, idempotence, Rayyan, PRISMA)', () => {
   beforeEach(() => {
-    vi.stubGlobal('localStorage', createMemoryStorage());
+    vi.stubGlobal('sessionStorage', createMemoryStorage());
     clearAiScreeningCache();
     saveAiConfig({
       provider: 'openai',
@@ -421,5 +421,146 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     const appliedFromCsv = applyRayyanDecisions(cohort, parsedCsvDecisions);
     expect(appliedFromCsv[0].status).toBe('included');
     expect(appliedFromCsv[1].status).toBe('maybe');
+  });
+
+  it('prismaReport en mode aperçu partiel : arithmétique locale explicite, en attente, accords et indentation B.2', () => {
+    const partialStats = {
+      rawBySource: {
+        pubmed: 1000,
+        embase: 6,
+        cochrane_reviews: 3,
+        cochrane_central: 10,
+        other_ris: 0
+      },
+      totalIdentifiedRaw: 1019,
+      totalIdentifiedDatabases: 1017,
+      totalIdentifiedRegisters: 2,
+      duplicatesRemoved: 1,
+      uniqueCorpusCount: 1018
+    };
+
+    const screenedSample = [
+      normalizePubMedToCanonical({
+        pmid: '100',
+        title: 'Included study',
+        authors: 'A',
+        source: 'BMJ',
+        pubDate: '2025',
+        abstract: 'Abstract 1'
+      }),
+      normalizePubMedToCanonical({
+        pmid: '101',
+        title: 'Pending study',
+        authors: 'B',
+        source: 'BMJ',
+        pubDate: '2025',
+        abstract: 'Abstract 2'
+      })
+    ];
+    screenedSample[0].status = 'included';
+
+    const summary = generatePrismaSummaryData(
+      { count: 5596 },
+      [{ picoType: 'P' }],
+      undefined,
+      screenedSample,
+      partialStats
+    );
+
+    expect(summary.identification.pubmedHits).toBe(5596);
+    expect(summary.identification.pubmedLoadedCount).toBe(1000);
+    expect(summary.identification.pubmedUnloadedCount).toBe(4596);
+    expect(summary.identification.loadedRawTotal).toBe(1019);
+    expect(summary.identification.totalIdentified).toBe(5615);
+    expect(summary.identification.uniqueRecordsAfterDedup).toBe(1018);
+    expect(summary.screening.recordsPending).toBe(1);
+
+    const partialReport = generatePrismaReportText(
+      '("Low Back Pain"[Mesh])',
+      {
+        identifiedTotal: 5615,
+        pubmedCount: 5596,
+        pubmedLoadedCount: 1000,
+        embaseCount: 6,
+        cochraneReviewsCount: 3,
+        cochraneCentralCount: 10,
+        registersCount: 2,
+        duplicatesRemoved: 1,
+        screened: 52,
+        pendingScreening: 966,
+        excludedScreening: 30,
+        fullTextAssessed: 22,
+        pendingFullText: 10,
+        excludedFullText: 0,
+        includedFinal: 12
+      },
+      {
+        pico: {
+          p: 'Adultes avec lombalgie chronique',
+          i: 'Éducation thérapeutique',
+          c: '',
+          o: 'Douleur',
+          not: 'Études pédiatriques'
+        }
+      }
+    );
+
+    const normalized = partialReport.replace(/[\u00a0\u202f]/g, ' ');
+    expect(normalized).toContain('1 000 chargées en aperçu ; 4 596 non chargées');
+    expect(normalized).toContain('1 019 chargées sur 5 615 identifiées');
+    expect(normalized).toContain('1 018 uniques');
+    expect(normalized).toContain('1 doublon éliminé sur le corpus chargé');
+    expect(normalized).toContain('52 références examinées (966 en attente)');
+    expect(normalized).toContain('3. Références examinées sur titre/résumé : 52 (966 en attente)');
+
+    // Vérification de l'alignement strict des puces de la section B.2 Critères d'exclusion
+    const exclusionSectionMatch = normalized.match(
+      /2\. Critères d'exclusion :\n([\s\S]*?)\n\n\nC\. STRATÉGIE/
+    );
+    expect(exclusionSectionMatch).not.toBeNull();
+    const exclusionLines = (exclusionSectionMatch?.[1] ?? '').split('\n');
+    expect(exclusionLines).toHaveLength(3);
+    for (const line of exclusionLines) {
+      expect(line.startsWith('   - ')).toBe(true);
+    }
+
+    // Accord pluriel pour >= 2 doublons
+    const pluralReport = generatePrismaReportText('("Low Back Pain"[Mesh])', {
+      identifiedTotal: 5615,
+      pubmedCount: 5596,
+      pubmedLoadedCount: 1000,
+      embaseCount: 6,
+      cochraneReviewsCount: 3,
+      cochraneCentralCount: 10,
+      duplicatesRemoved: 2,
+      screened: 52,
+      excludedScreening: 30,
+      fullTextAssessed: 22,
+      excludedFullText: 0,
+      includedFinal: 12
+    });
+    expect(pluralReport).toContain('2 doublons éliminés sur le corpus chargé');
+
+    // Mode standard (tout PubMed chargé) : aucune mention d'aperçu partiel
+    const fullReport = generatePrismaReportText('("Low Back Pain"[Mesh])', {
+      identifiedTotal: 219,
+      pubmedCount: 200,
+      pubmedLoadedCount: 200,
+      embaseCount: 6,
+      cochraneReviewsCount: 3,
+      cochraneCentralCount: 10,
+      duplicatesRemoved: 1,
+      screened: 218,
+      pendingScreening: 0,
+      excludedScreening: 180,
+      fullTextAssessed: 38,
+      excludedFullText: 0,
+      includedFinal: 20
+    });
+    expect(fullReport).not.toContain('chargées en aperçu');
+    expect(fullReport).not.toContain('non chargées');
+    expect(fullReport).not.toContain('en attente)');
+    expect(fullReport).toContain('1 doublon éliminé');
+    expect(fullReport).not.toContain('1 doublons');
   });
 });

@@ -135,7 +135,7 @@ async function settleWithFakeTimers<T>(promise: Promise<T>): Promise<SettledOutc
 
 describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache FinOps & Annulation (0 €)', () => {
   beforeEach(() => {
-    vi.stubGlobal('localStorage', createMemoryStorage());
+    vi.stubGlobal('sessionStorage', createMemoryStorage());
     clearAiScreeningCache();
   });
 
@@ -164,7 +164,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         const url = String(input);
         const method = (init?.method ?? 'GET').toUpperCase();
 
-        if (method === 'GET' && url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+        if (method === 'GET' && url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+          expect(new Headers(init?.headers).get('x-goog-api-key')).toBeTruthy();
+          expect(url).not.toContain('key=');
           return makeJsonResponse(200, { models: [] });
         }
 
@@ -351,7 +353,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         const url = String(input);
         const method = (init?.method ?? 'GET').toUpperCase();
 
-        if (method === 'GET' && url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+        if (method === 'GET' && url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+          expect(new Headers(init?.headers).get('x-goog-api-key')).toBeTruthy();
+          expect(url).not.toContain('key=');
           return makeJsonResponse(200, { models: [] });
         }
         if (url.includes('generativelanguage.googleapis.com')) {
@@ -406,7 +410,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       const fetchGemini = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = String(input);
         const method = (init?.method ?? 'GET').toUpperCase();
-        if (method === 'GET' && url.includes('/v1beta/models?key=')) {
+        if (method === 'GET' && url === 'https://generativelanguage.googleapis.com/v1beta/models') {
           return makeJsonResponse(200, { models: [] });
         }
         if (method === 'POST') {
@@ -948,7 +952,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
         const url = String(input);
-        if (url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+        if (url === 'https://generativelanguage.googleapis.com/v1beta/models') {
           return makeJsonResponse(200, { models: [] });
         }
         return makeGeminiOk(
@@ -1030,7 +1034,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
         const url = String(input);
-        if (url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+        if (url === 'https://generativelanguage.googleapis.com/v1beta/models') {
           return makeJsonResponse(200, { models: [] });
         }
         return makeGeminiOk(
@@ -1134,8 +1138,11 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       expect(capturedAuth).toBe('Basic dXNlcjpwYXNz');
       expect(capturedAccept).toBe('application/json');
       expect(res.status).toBe(200);
-      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
       expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+      expect(res.headers.get('Content-Type')).toBe('application/json; charset=UTF-8');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
       const json = (await res.json()) as { totalResults?: number };
       expect(json.totalResults).toBe(3);
 
@@ -1147,8 +1154,26 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
       });
       expect(optRes.status).toBe(204);
-      expect(optRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(optRes.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
       expect(optRes.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+
+      // Rejet path traversal (400) et absence d'Authorization Basic (401)
+      const traversalRes = await hetopPagesProxyOnRequest({
+        request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/../admin/fr/*', {
+          method: 'GET',
+          headers: { Authorization: 'Basic dXNlcjpwYXNz' }
+        }),
+        params: { path: ['searchConcepts', '..', 'admin', 'fr', '*'] }
+      });
+      expect(traversalRes.status).toBe(400);
+
+      const unauthRes = await hetopPagesProxyOnRequest({
+        request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*', {
+          method: 'GET'
+        }),
+        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
+      });
+      expect(unauthRes.status).toBe(401);
     });
   });
 });

@@ -155,7 +155,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
 
     if (hetopUser.trim() && hetopPass.trim()) {
       setHetopCredentials(hetopUser.trim(), hetopPass.trim());
-    } else if (!hetopUser.trim() && !hetopPass.trim()) {
+    } else {
       clearHetopCredentials();
     }
 

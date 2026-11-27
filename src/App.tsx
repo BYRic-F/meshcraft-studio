@@ -710,24 +710,28 @@ function MeSHcraftStudioShell() {
         onNewReview={handleStartNewReview}
       />
 
-      <PrerequisitesModal
-        isOpen={isPrerequisitesOpen}
-        onSuccess={() => {
-          setIsPrerequisitesOpen(false);
-          setIsHetopConnected(isHetopConfigured());
-          checkLocalAiStatus().then(st => setAiStatus(st)).catch(() => { });
-        }}
-      />
+      {isPrerequisitesOpen && (
+        <PrerequisitesModal
+          isOpen={isPrerequisitesOpen}
+          onSuccess={() => {
+            setIsPrerequisitesOpen(false);
+            setIsHetopConnected(isHetopConfigured());
+            checkLocalAiStatus().then(st => setAiStatus(st)).catch(() => { });
+          }}
+        />
+      )}
 
-      <AiSettingsModal
-        isOpen={isAiSettingsOpen}
-        onClose={() => {
-          setIsAiSettingsOpen(false);
-          setIsHetopConnected(isHetopConfigured());
-          checkLocalAiStatus().then(st => setAiStatus(st)).catch(() => { });
-        }}
-        onStatusChange={(st) => setAiStatus(st)}
-      />
+      {isAiSettingsOpen && (
+        <AiSettingsModal
+          isOpen={isAiSettingsOpen}
+          onClose={() => {
+            setIsAiSettingsOpen(false);
+            setIsHetopConnected(isHetopConfigured());
+            checkLocalAiStatus().then(st => setAiStatus(st)).catch(() => { });
+          }}
+          onStatusChange={(st) => setAiStatus(st)}
+        />
+      )}
     </div>
   );
 }

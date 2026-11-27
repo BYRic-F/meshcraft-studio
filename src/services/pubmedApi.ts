@@ -6,7 +6,7 @@ const NCBI_API_KEY_STORAGE = 'meshcraft_ncbi_api_key';
 
 export function getNcbiApiKey(): string | null {
   try {
-    const key = localStorage.getItem(NCBI_API_KEY_STORAGE);
+    const key = sessionStorage.getItem(NCBI_API_KEY_STORAGE);
     return key && key.trim().length > 0 ? key.trim() : null;
   } catch {
     return null;
@@ -16,10 +16,14 @@ export function getNcbiApiKey(): string | null {
 export function setNcbiApiKey(key: string): void {
   try {
     if (key && key.trim()) {
-      localStorage.setItem(NCBI_API_KEY_STORAGE, key.trim());
+      sessionStorage.setItem(NCBI_API_KEY_STORAGE, key.trim());
     } else {
-      localStorage.removeItem(NCBI_API_KEY_STORAGE);
+      sessionStorage.removeItem(NCBI_API_KEY_STORAGE);
     }
+    // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
+    try {
+      localStorage.removeItem(NCBI_API_KEY_STORAGE);
+    } catch {}
   } catch {
     // Ignore storage access errors in restricted environments
   }
@@ -32,19 +36,33 @@ export function hasNcbiApiKey(): boolean {
 let sharedLastNcbiCallTimestamp = 0;
 
 /**
- * Construit une URL NCBI E-Utilities normalisée avec tool, email et clé API optionnelle
+ * Construit un corps POST `application/x-www-form-urlencoded` pour NCBI E-Utilities
+ * afin que `api_key` ne transite jamais dans les query strings GET.
+ */
+export function buildNcbiPostBody(params: Record<string, string>): string {
+  const apiKey = getNcbiApiKey();
+  const body = new URLSearchParams({
+    ...params,
+    retmode: params.retmode ?? 'json',
+    tool: 'MeshCraftStudio',
+    email: 'contact@meshcraft-studio.org'
+  });
+  if (apiKey) {
+    body.set('api_key', apiKey);
+  }
+  return body.toString();
+}
+
+/**
+ * Construit une URL NCBI E-Utilities sans exposer `api_key` dans la query string.
  */
 export function buildNcbiUrl(base: string, params: Record<string, string>): string {
-  const apiKey = getNcbiApiKey();
   const query = new URLSearchParams({
     ...params,
     retmode: 'json',
     tool: 'MeshCraftStudio',
     email: 'contact@meshcraft-studio.org'
   });
-  if (apiKey) {
-    query.set('api_key', apiKey);
-  }
   return `${base}?${query.toString()}`;
 }
 
@@ -558,8 +576,11 @@ async function fetchSummarySampleForIds(
 ): Promise<PubMedArticle[]> {
   if (!idList || idList.length === 0) return [];
 
-  const summaryEndpoint = `esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json`;
-  const sumRes = await fetchNcbi(summaryEndpoint, 3, 10000, signal);
+  const sumRes = await fetchNcbi('esummary.fcgi', 3, 10000, signal, {
+    db: 'pubmed',
+    id: idList.join(','),
+    retmode: 'json'
+  });
   let summaryDict: Record<string, ESummaryRecord | readonly string[]> = {};
   if (sumRes.ok) {
     try {
@@ -740,8 +761,11 @@ export async function fetchArticlesDetailsForIds(
     }
 
     const chunk = idList.slice(i, i + chunkSize);
-    const fetchEndpoint = `efetch.fcgi?db=pubmed&id=${chunk.join(',')}&retmode=xml`;
-    const fetchRes = await fetchNcbi(fetchEndpoint, 3, 15000, options.signal);
+    const fetchRes = await fetchNcbi('efetch.fcgi', 3, 15000, options.signal, {
+      db: 'pubmed',
+      id: chunk.join(','),
+      retmode: 'xml'
+    });
 
     if (!fetchRes.ok) {
       throw new Error(`Erreur PubMed efetch (HTTP ${fetchRes.status}).`);

@@ -179,9 +179,7 @@ export default function PrismaFlowchart({
   const setDeduplicationStats = onDeduplicationStatsChange ?? setLocalDedupStats;
 
   const importBatchesRef = useRef<readonly SourceImportBatch[]>(importBatches);
-  useEffect(() => {
-    importBatchesRef.current = importBatches;
-  }, [importBatches]);
+  importBatchesRef.current = importBatches;
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'included' | 'maybe' | 'excluded' | 'pending'>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | BibliographicSource | 'trial_registry'>('all');
@@ -256,9 +254,23 @@ export default function PrismaFlowchart({
     prismaData?.identification?.duplicatesRemoved ??
     prismaData?.duplicatesRemoved ??
     0;
+  const pubmedBatchRawCount = importBatches
+    .filter(b => b.source === 'pubmed')
+    .reduce((sum, b) => sum + b.rawRecordCount, 0);
+  const loadedPubmedCount =
+    deduplicationStats?.rawBySource.pubmed ??
+    (pubmedBatchRawCount > 0
+      ? pubmedBatchRawCount
+      : articles.filter(a => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')).length);
   const isPartialPreview = pubmedIdentified > 2500;
-  const isCorpusCapped = pubmedIdentified > totalCohort && totalCohort > 0 && embaseIdentified === 0 && cochraneIdentified === 0;
-  const screenedCount = metrics.totalScreened > 0 ? metrics.totalScreened : totalCohort;
+  const isPubmedPartial = loadedPubmedCount > 0 && loadedPubmedCount < pubmedIdentified;
+  const pubmedUnloadedCount = isPubmedPartial ? Math.max(0, pubmedIdentified - loadedPubmedCount) : 0;
+  const loadedRawTotal =
+    loadedPubmedCount + embaseIdentified + cochraneIdentified + otherRisIdentified;
+  const formattedDuplicatesRemovedLabel = `${duplicatesRemoved.toLocaleString('fr-FR')} ${
+    duplicatesRemoved <= 1 ? t.step3.dedupDuplicateSingular : t.step3.dedupDuplicatePlural
+  }`;
+  const screenedCount = metrics.totalScreened;
   const fullTextAssessed = metrics.totalIncluded + metrics.totalMaybe;
   const includedFinal = metrics.totalIncluded;
 
@@ -377,9 +389,7 @@ export default function PrismaFlowchart({
     hydratedForQuery,
     articles.length,
     onCorpusLoadedForQuery,
-    setArticles,
-    setImportBatches,
-    setDeduplicationStats
+    setArticles
   ]);
 
   const aiConfig = getAiConfig();
@@ -400,7 +410,7 @@ export default function PrismaFlowchart({
               ? t.step3.manualNoteIncluded
               : newStatus === 'maybe'
                 ? t.step3.manualNoteMaybe
-                : `${t.step3.manualNoteExcludedPrefix}${customReason || art.exclusionReason || defaultReason}`,
+                : t.step3.manualNoteExcluded,
           evaluatedBy: 'manual'
         };
       })
@@ -781,6 +791,7 @@ export default function PrismaFlowchart({
     {
       identifiedTotal,
       pubmedCount: pubmedIdentified,
+      pubmedLoadedCount: loadedPubmedCount,
       embaseCount: embaseIdentified,
       cochraneCount: cochraneIdentified,
       cochraneReviewsCount: cochraneReviewsIdentified,
@@ -789,6 +800,7 @@ export default function PrismaFlowchart({
       registersCount: registersIdentified,
       duplicatesRemoved,
       screened: screenedCount,
+      pendingScreening: metrics.totalPending,
       excludedScreening: metrics.totalExcluded,
       fullTextAssessed,
       pendingFullText: metrics.totalMaybe,
@@ -819,7 +831,7 @@ export default function PrismaFlowchart({
   // ============================================================================
   if (wizardMode === 'step3') {
     const partialBannerText = t.step3.partialPreviewBanner
-      .replace('{loaded}', articles.length.toLocaleString('fr-FR'))
+      .replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))
       .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'));
     const next50Label = t.step3.runAiNext50Btn.replace('{n}', String(nextBatchSize || 50));
     const allPendingLabel = t.step3.runAiAllPendingBtn.replace('{n}', String(metrics.totalPending));
@@ -989,9 +1001,10 @@ export default function PrismaFlowchart({
               {(deduplicationStats || importBatches.some(b => b.source !== 'pubmed')) && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <span className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-[11px] font-mono text-indigo-900">
-                    {t.step3.dedupSummaryBanner
+                    {(isPubmedPartial ? t.step3.dedupSummaryPartialBanner : t.step3.dedupSummaryBanner)
+                      .replace('{loaded}', loadedRawTotal.toLocaleString('fr-FR'))
                       .replace('{total}', identifiedTotal.toLocaleString('fr-FR'))
-                      .replace('{dups}', duplicatesRemoved.toLocaleString('fr-FR'))
+                      .replace('{dups}', formattedDuplicatesRemovedLabel)
                       .replace('{unique}', totalCohort.toLocaleString('fr-FR'))}
                   </span>
                   {importBatches
@@ -1067,7 +1080,7 @@ export default function PrismaFlowchart({
           )}
 
           {/* Bandeau d'aperçu partiel lorsque pubmedHits > 2 500 */}
-          {isPartialPreview && !isLoadingCorpus && (
+          {(isPartialPreview || isPubmedPartial) && !isLoadingCorpus && (
             <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2 leading-relaxed">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -1113,13 +1126,12 @@ export default function PrismaFlowchart({
 
           {feedbackBanner && (
             <div
-              className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                feedbackBanner.kind === 'error'
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : feedbackBanner.kind === 'success'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-slate-100 border-slate-200 text-slate-800'
-              }`}
+              className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${feedbackBanner.kind === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : feedbackBanner.kind === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-slate-100 border-slate-200 text-slate-800'
+                }`}
             >
               <div className="flex items-center gap-2">
                 {feedbackBanner.kind === 'error' ? (
@@ -1162,11 +1174,10 @@ export default function PrismaFlowchart({
                     setStatusFilter(tab.id);
                     setCurrentPage(1);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                    statusFilter === tab.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${statusFilter === tab.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
                 >
                   {tab.dotClass && <span className={`w-2 h-2 rounded-full ${tab.dotClass}`} />}
                   <span>{tab.label}</span>
@@ -1225,11 +1236,10 @@ export default function PrismaFlowchart({
                     setSourceFilter(sf.id);
                     setCurrentPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
-                    sourceFilter === sf.id
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                  }`}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${sourceFilter === sf.id
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
                 >
                   {sf.label}
                 </button>
@@ -1261,15 +1271,14 @@ export default function PrismaFlowchart({
             return (
               <div
                 key={artKey}
-                className={`bg-white rounded-xl border p-4 shadow-2xs transition-all space-y-3 ${
-                  art.status === 'included'
-                    ? 'border-l-4 border-l-emerald-500 border-slate-200'
-                    : art.status === 'maybe'
-                      ? 'border-l-4 border-l-amber-500 border-slate-200'
-                      : art.status === 'excluded'
-                        ? 'border-l-4 border-l-rose-500 border-slate-200 opacity-85'
-                        : 'border-slate-200'
-                }`}
+                className={`bg-white rounded-xl border p-4 shadow-2xs transition-all space-y-3 ${art.status === 'included'
+                  ? 'border-l-4 border-l-emerald-500 border-slate-200'
+                  : art.status === 'maybe'
+                    ? 'border-l-4 border-l-amber-500 border-slate-200'
+                    : art.status === 'excluded'
+                      ? 'border-l-4 border-l-rose-500 border-slate-200 opacity-85'
+                      : 'border-slate-200'
+                  }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1 flex-1">
@@ -1340,33 +1349,30 @@ export default function PrismaFlowchart({
                     <button
                       type="button"
                       onClick={() => handleManualDecision(artKey, 'included')}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        art.status === 'included'
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-white hover:bg-emerald-50 text-emerald-700 border-slate-200'
-                      }`}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${art.status === 'included'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white hover:bg-emerald-50 text-emerald-700 border-slate-200'
+                        }`}
                     >
                       {t.step3.btnInclude}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleManualDecision(artKey, 'maybe')}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        art.status === 'maybe'
-                          ? 'bg-amber-500 text-white border-amber-500'
-                          : 'bg-white hover:bg-amber-50 text-amber-800 border-slate-200'
-                      }`}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${art.status === 'maybe'
+                        ? 'bg-amber-500 text-white border-amber-500'
+                        : 'bg-white hover:bg-amber-50 text-amber-800 border-slate-200'
+                        }`}
                     >
                       {t.step3.btnMaybe}
                     </button>
                     <button
                       type="button"
                       onClick={() => handleManualDecision(artKey, 'excluded')}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        art.status === 'excluded'
-                          ? 'bg-rose-600 text-white border-rose-600'
-                          : 'bg-white hover:bg-rose-50 text-rose-700 border-slate-200'
-                      }`}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${art.status === 'excluded'
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-white hover:bg-rose-50 text-rose-700 border-slate-200'
+                        }`}
                     >
                       {t.step3.btnExclude}
                     </button>
@@ -1374,49 +1380,75 @@ export default function PrismaFlowchart({
                 </div>
 
                 {/* Justification clinique ou sélecteur de motif d'exclusion */}
-                {art.status !== 'pending' && (
-                  <div
-                    className={`p-2.5 rounded-lg text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                      art.status === 'included'
-                        ? 'bg-emerald-50/70 text-emerald-900'
-                        : art.status === 'maybe'
-                          ? 'bg-amber-50/70 text-amber-900'
-                          : 'bg-rose-50/70 text-rose-900'
-                    }`}
-                  >
-                    <div>
-                      <strong>
-                        {art.status === 'excluded'
-                          ? t.step3.exclusionReasonPrefix
-                          : t.step3.clinicalNotePrefix}
-                      </strong>
-                      <span>
-                        {art.status === 'excluded'
-                          ? art.evidenceSnippet && art.evidenceSnippet !== art.exclusionReason
-                            ? `${art.exclusionReason || PRISMA_EXCLUSION_LABELS_FR.other} — ${art.evidenceSnippet}`
-                            : (art.exclusionReason || art.evidenceSnippet)
-                          : art.evidenceSnippet}
-                      </span>
-                    </div>
+                {art.status !== 'pending' && (() => {
+                  let excludedDisplaySnippet = '';
+                  if (art.status === 'excluded') {
+                    let raw = (art.evidenceSnippet || '').trim();
+                    const reason = (art.exclusionReason || '').trim();
+                    const manualPrefix = t.step3.manualNoteExcludedPrefix.trim();
+                    if (manualPrefix && raw.startsWith(manualPrefix)) {
+                      const remainder = raw.slice(manualPrefix.length).trim();
+                      if (!remainder || remainder === reason) {
+                        raw = '';
+                      }
+                    }
+                    if (reason && raw) {
+                      if (raw.toLowerCase() === reason.toLowerCase()) {
+                        raw = '';
+                      } else {
+                        for (const sep of [' — ', ' - ', ': ', ' : ']) {
+                          if (raw.toLowerCase().startsWith(`${reason.toLowerCase()}${sep}`)) {
+                            raw = raw.slice(reason.length + sep.length).trim();
+                            break;
+                          }
+                        }
+                      }
+                    }
+                    excludedDisplaySnippet = raw;
+                  }
 
-                    {art.status === 'excluded' && (
-                      <select
-                        value={resolvePrismaExclusionCategory(undefined, art.exclusionReason)}
-                        onChange={e => {
-                          const cat = e.target.value as PrismaExclusionCategory;
-                          handleManualDecision(artKey, 'excluded', PRISMA_EXCLUSION_LABELS_FR[cat]);
-                        }}
-                        className="rounded border border-rose-200 bg-white px-2 py-1 text-[11px] text-slate-800 shrink-0"
-                      >
-                        {PRISMA_EXCLUSION_CATEGORY_KEYS.map((catKey, idx) => (
-                          <option key={catKey} value={catKey}>
-                            {t.step3.exclusionReasons[idx] || PRISMA_EXCLUSION_LABELS_FR[catKey]}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                )}
+                  return (
+                    <div
+                      className={`p-2.5 rounded-lg text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        art.status === 'included'
+                          ? 'bg-emerald-50/70 text-emerald-900'
+                          : art.status === 'maybe'
+                            ? 'bg-amber-50/70 text-amber-900'
+                            : 'bg-rose-50/70 text-rose-900'
+                      }`}
+                    >
+                      <div>
+                        <strong>
+                          {art.status === 'excluded'
+                            ? t.step3.exclusionReasonPrefix
+                            : t.step3.clinicalNotePrefix}
+                        </strong>
+                        {art.status === 'excluded' ? (
+                          excludedDisplaySnippet ? <span>{excludedDisplaySnippet}</span> : null
+                        ) : (
+                          <span>{art.evidenceSnippet}</span>
+                        )}
+                      </div>
+
+                      {art.status === 'excluded' && (
+                        <select
+                          value={resolvePrismaExclusionCategory(undefined, art.exclusionReason)}
+                          onChange={e => {
+                            const cat = e.target.value as PrismaExclusionCategory;
+                            handleManualDecision(artKey, 'excluded', PRISMA_EXCLUSION_LABELS_FR[cat]);
+                          }}
+                          className="rounded border border-rose-200 bg-white px-2 py-1 text-[11px] text-slate-800 shrink-0"
+                        >
+                          {PRISMA_EXCLUSION_CATEGORY_KEYS.map((catKey, idx) => (
+                            <option key={catKey} value={catKey}>
+                              {t.step3.exclusionReasons[idx] || PRISMA_EXCLUSION_LABELS_FR[catKey]}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Résumé déroulable en texte pur structuré (whitespace-pre-line) */}
                 <div>
@@ -1552,11 +1584,10 @@ export default function PrismaFlowchart({
             setStep4Page(1);
             setConfirmAllRob(false);
           }}
-          className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${
-            !step4IncludeMaybe
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
+          className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${!step4IncludeMaybe
+            ? 'bg-white text-slate-900 shadow-2xs'
+            : 'text-slate-600 hover:text-slate-900'
+            }`}
         >
           {t.step4.scopeIncludedOnly} ({includedOnlyCount})
         </button>
@@ -1567,11 +1598,10 @@ export default function PrismaFlowchart({
             setStep4Page(1);
             setConfirmAllRob(false);
           }}
-          className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${
-            step4IncludeMaybe
-              ? 'bg-white text-slate-900 shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
+          className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${step4IncludeMaybe
+            ? 'bg-white text-slate-900 shadow-2xs'
+            : 'text-slate-600 hover:text-slate-900'
+            }`}
         >
           {t.step4.scopeIncludedAndMaybe} ({includedAndMaybeCount})
         </button>
@@ -1663,11 +1693,10 @@ export default function PrismaFlowchart({
                       setStep4Page(1);
                       setConfirmAllRob(false);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                      step4Tab === tab.id
-                        ? 'bg-white text-indigo-700 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${step4Tab === tab.id
+                      ? 'bg-white text-indigo-700 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{tab.label}</span>
@@ -1680,13 +1709,12 @@ export default function PrismaFlowchart({
 
         {feedbackBanner && (
           <div
-            className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-              feedbackBanner.kind === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : feedbackBanner.kind === 'success'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                  : 'bg-indigo-50 border-indigo-200 text-indigo-900'
-            }`}
+            className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${feedbackBanner.kind === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : feedbackBanner.kind === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+              }`}
           >
             <div className="flex items-center gap-2 text-xs font-medium">
               {feedbackBanner.kind === 'error' ? (
@@ -1723,7 +1751,13 @@ export default function PrismaFlowchart({
                   {t.step4.phase1Title}
                 </div>
                 <div className="text-xs text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5">
-                  <span>{t.step4.phase1PubmedLabel} (n = {pubmedIdentified.toLocaleString('fr-FR')})</span>
+                  <span>
+                    {t.step4.phase1PubmedLabel} (n = {pubmedIdentified.toLocaleString('fr-FR')}
+                    {isPubmedPartial
+                      ? ` ; ${t.step4.phase1PubmedPartialDetail.replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))}`
+                      : ''}
+                    )
+                  </span>
                   <span>• {t.step4.phase1EmbaseLabel} (n = {embaseIdentified.toLocaleString('fr-FR')})</span>
                   {cochraneReviewsIdentified > 0 && (
                     <span>• {t.step4.phase1CochraneReviewsLabel} (n = {cochraneReviewsIdentified.toLocaleString('fr-FR')})</span>
@@ -1735,6 +1769,11 @@ export default function PrismaFlowchart({
                     <span>• {t.step4.phase1OtherLabel} (n = {cochraneIdentified.toLocaleString('fr-FR')})</span>
                   )}
                 </div>
+                {isPubmedPartial && (
+                  <div className="text-[11px] font-medium text-amber-800">
+                    {t.step4.phase1UnloadedNote.replace('{unloaded}', pubmedUnloadedCount.toLocaleString('fr-FR'))}
+                  </div>
+                )}
                 {registersIdentified > 0 && (
                   <div className="text-[11px] font-medium text-amber-800">
                     {t.step4.phase1RegistersLabel} : n = {registersIdentified.toLocaleString('fr-FR')}
@@ -1746,7 +1785,7 @@ export default function PrismaFlowchart({
               </div>
             </div>
 
-            {(duplicatesRemoved > 0 || embaseIdentified > 0 || cochraneIdentified > 0 || otherRisIdentified > 0) && (
+            {(duplicatesRemoved > 0 || embaseIdentified > 0 || cochraneIdentified > 0 || otherRisIdentified > 0 || isPubmedPartial) && (
               <>
                 <div className="flex justify-center text-slate-300">↓</div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-4">
@@ -1758,7 +1797,14 @@ export default function PrismaFlowchart({
                       {t.step4.phase1DedupTitle}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {t.step4.phase1DedupUniqueNote.replace('{n}', totalCohort.toLocaleString('fr-FR'))}
+                      {isPubmedPartial
+                        ? t.step4.phase1DedupPartialNote
+                            .replace('{loaded}', loadedRawTotal.toLocaleString('fr-FR'))
+                            .replace('{total}', identifiedTotal.toLocaleString('fr-FR'))
+                            .replace('{dups}', formattedDuplicatesRemovedLabel)
+                            .replace('{unique}', totalCohort.toLocaleString('fr-FR'))
+                            .replace('{unloaded}', pubmedUnloadedCount.toLocaleString('fr-FR'))
+                        : t.step4.phase1DedupUniqueNote.replace('{n}', totalCohort.toLocaleString('fr-FR'))}
                     </div>
                   </div>
                   <div className="text-base font-bold font-mono text-slate-700 shrink-0">
@@ -1777,12 +1823,22 @@ export default function PrismaFlowchart({
                   {t.step4.phase2Tag}
                 </div>
                 <div className="text-sm font-bold text-slate-900">{t.step4.phase2Title}</div>
-                <div className="text-lg font-bold font-mono text-slate-900">n = {screenedCount.toLocaleString('fr-FR')}</div>
-                {isCorpusCapped && (
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-lg font-bold font-mono text-slate-900">
+                    n = {screenedCount.toLocaleString('fr-FR')}
+                  </span>
+                  {metrics.totalPending > 0 && (
+                    <span className="text-xs font-mono font-medium text-slate-500">
+                      ({t.step4.phase2PendingNote.replace('{n}', metrics.totalPending.toLocaleString('fr-FR'))})
+                    </span>
+                  )}
+                </div>
+                {isPubmedPartial && (
                   <div className="text-[11px] text-amber-800">
                     {t.step4.phase2CappedNote
-                      .replace('{loaded}', totalCohort.toLocaleString('fr-FR'))
-                      .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'))}
+                      .replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))
+                      .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'))
+                      .replace('{unloaded}', pubmedUnloadedCount.toLocaleString('fr-FR'))}
                   </div>
                 )}
               </div>
@@ -1892,31 +1948,37 @@ export default function PrismaFlowchart({
               {/* Barre de contrôle du pré-repérage IA borné par lots de 20 */}
               <div className="flex flex-wrap items-center gap-2">
                 {!isEvaluatingRob ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={unassessedRobArticles.length === 0}
-                      onClick={() => void handleRunBatchRob2(20)}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
-                        {t.step4.robRunNext20Btn.replace('{n}', String(nextRobBatchSize || 20))}
-                      </span>
-                    </button>
-
-                    {unassessedRobArticles.length > 20 && (
+                  unassessedRobArticles.length > 0 ? (
+                    <>
                       <button
                         type="button"
-                        onClick={() => setConfirmAllRob(prev => !prev)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                        onClick={() => void handleRunBatchRob2(20)}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors"
                       >
+                        <Sparkles className="w-3.5 h-3.5" />
                         <span>
-                          {t.step4.robRunAllBtn.replace('{n}', String(unassessedRobArticles.length))}
+                          {t.step4.robRunNext20Btn.replace('{n}', String(nextRobBatchSize))}
                         </span>
                       </button>
-                    )}
-                  </>
+
+                      {unassessedRobArticles.length > 20 && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmAllRob(prev => !prev)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                        >
+                          <span>
+                            {t.step4.robRunAllBtn.replace('{n}', String(unassessedRobArticles.length))}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  ) : eligibleRobArticles.length > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{t.step4.robAllAssessedBadge}</span>
+                    </span>
+                  ) : null
                 ) : (
                   <button
                     type="button"
@@ -1996,7 +2058,7 @@ export default function PrismaFlowchart({
                         isRegistry
                           ? 'other'
                           : rob?.studyDesign ||
-                            inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind);
+                          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind);
                       const isOtherFormat = design === 'other';
                       const designTag = isRegistry
                         ? t.step4.designRegistryTag
@@ -2069,11 +2131,10 @@ export default function PrismaFlowchart({
                                 {designTag}
                               </span>
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                  art.status === 'included'
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : 'bg-amber-50 text-amber-800'
-                                }`}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${art.status === 'included'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-800'
+                                  }`}
                               >
                                 {art.status === 'included' ? t.step4.statusIncludedShort : t.step4.statusMaybeShort}
                               </span>
@@ -2209,11 +2270,10 @@ export default function PrismaFlowchart({
                           </div>
                           <div>
                             <span
-                              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                row.screeningStatus === 'included'
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
-                              }`}
+                              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${row.screeningStatus === 'included'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
                             >
                               {row.screeningStatus === 'included'
                                 ? t.step4.statusIncludedShort

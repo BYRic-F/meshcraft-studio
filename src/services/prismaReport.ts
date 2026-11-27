@@ -9,6 +9,9 @@ import type { CorpusDeduplicationStats } from './studyRecordTypes';
 export interface PrismaFlowData {
   identification: {
     pubmedHits: number;
+    pubmedLoadedCount?: number;
+    pubmedUnloadedCount?: number;
+    loadedRawTotal?: number;
     embaseEstimatedHits: number;
     cochraneEstimatedHits: number;
     cochraneReviewsHits?: number;
@@ -22,6 +25,7 @@ export interface PrismaFlowData {
   };
   screening: {
     recordsScreened: number;
+    recordsPending?: number;
     recordsExcluded: number;
     reasonsScreening: string[];
   };
@@ -39,6 +43,11 @@ export interface PrismaFlowData {
 
 import { ScreenedArticle, computeScreeningMetrics } from './agentScreener';
 
+function formatDuplicatesRemovedFr(count: number): string {
+  const formatted = count.toLocaleString('fr-FR');
+  return count <= 1 ? `${formatted} doublon éliminé` : `${formatted} doublons éliminés`;
+}
+
 export function generatePrismaSummaryData(
   liveResult: { readonly count?: number } | null | undefined,
   mappedBlocks: readonly unknown[],
@@ -48,6 +57,14 @@ export function generatePrismaSummaryData(
 ): PrismaFlowData {
   const pubmedRaw = deduplicationStats?.rawBySource.pubmed ?? 0;
   const pubmedHits = Math.max(liveResult?.count || 0, pubmedRaw);
+  const pubmedLoadedCount = deduplicationStats
+    ? deduplicationStats.rawBySource.pubmed
+    : customScreenedArticles
+      ? customScreenedArticles.filter(
+          (a) => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')
+        ).length
+      : pubmedHits;
+  const pubmedUnloadedCount = Math.max(0, pubmedHits - pubmedLoadedCount);
   const embaseHits = deduplicationStats?.rawBySource.embase ?? 0;
   const cochraneReviewsHits = deduplicationStats?.rawBySource.cochrane_reviews ?? 0;
   const cochraneCentralHits = deduplicationStats?.rawBySource.cochrane_central ?? 0;
@@ -56,6 +73,7 @@ export function generatePrismaSummaryData(
   const registersHits = deduplicationStats?.totalIdentifiedRegisters ?? 0;
   const duplicatesRemoved = deduplicationStats?.duplicatesRemoved ?? 0;
   const totalIdentified = pubmedHits + embaseHits + cochraneHits + otherRisHits;
+  const loadedRawTotal = pubmedLoadedCount + embaseHits + cochraneHits + otherRisHits;
   const databasesTotal = Math.max(0, totalIdentified - registersHits);
   const uniqueRecordsAfterDedup =
     deduplicationStats?.uniqueCorpusCount ??
@@ -69,6 +87,9 @@ export function generatePrismaSummaryData(
     return {
       identification: {
         pubmedHits,
+        pubmedLoadedCount,
+        pubmedUnloadedCount,
+        loadedRawTotal,
         embaseEstimatedHits: embaseHits,
         cochraneEstimatedHits: cochraneHits,
         cochraneReviewsHits,
@@ -82,6 +103,7 @@ export function generatePrismaSummaryData(
       },
       screening: {
         recordsScreened: metrics.totalScreened,
+        recordsPending: metrics.totalPending,
         recordsExcluded: metrics.totalExcluded,
         reasonsScreening: metrics.exclusionBreakdown.map(b => b.reason)
       },
@@ -105,6 +127,9 @@ export function generatePrismaSummaryData(
   return {
     identification: {
       pubmedHits,
+      pubmedLoadedCount,
+      pubmedUnloadedCount,
+      loadedRawTotal,
       embaseEstimatedHits: embaseHits,
       cochraneEstimatedHits: cochraneHits,
       cochraneReviewsHits,
@@ -118,6 +143,7 @@ export function generatePrismaSummaryData(
     },
     screening: {
       recordsScreened: 0,
+      recordsPending: 0,
       recordsExcluded: 0,
       reasonsScreening: []
     },
@@ -164,6 +190,21 @@ export function generateThesisMethodologyText(
   const hasCochrane = prisma.identification.cochraneEstimatedHits > 0;
   const hasOtherRis = (prisma.identification.otherRisHits ?? 0) > 0;
   const registersHits = prisma.identification.registersHits ?? 0;
+  const pubmedLoadedCount = prisma.identification.pubmedLoadedCount ?? prisma.identification.pubmedHits;
+  const pubmedUnloadedCount =
+    prisma.identification.pubmedUnloadedCount ??
+    Math.max(0, prisma.identification.pubmedHits - pubmedLoadedCount);
+  const isPartialPubmed = pubmedUnloadedCount > 0;
+  const loadedRawTotal =
+    prisma.identification.loadedRawTotal ??
+    (pubmedLoadedCount +
+      prisma.identification.embaseEstimatedHits +
+      prisma.identification.cochraneEstimatedHits +
+      (prisma.identification.otherRisHits ?? 0));
+  const uniqueAfterDedup =
+    prisma.identification.uniqueRecordsAfterDedup ??
+    Math.max(0, loadedRawTotal - prisma.identification.duplicatesRemoved);
+  const pendingScreening = prisma.screening.recordsPending ?? 0;
 
   let databasesParagraph = '';
   if (!hasEmbase && !hasCochrane && !hasOtherRis) {
@@ -192,7 +233,9 @@ export function generateThesisMethodologyText(
   }
 
   const identificationDetailLines: string[] = [
-    `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString('fr-FR')} références`,
+    isPartialPubmed
+      ? `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString('fr-FR')} références (${pubmedLoadedCount.toLocaleString('fr-FR')} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString('fr-FR')} non chargées)`
+      : `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString('fr-FR')} références`,
     `   - Embase (Elsevier) : ${prisma.identification.embaseEstimatedHits.toLocaleString('fr-FR')} références`
   ];
   if ((prisma.identification.cochraneReviewsHits ?? 0) > 0 || (prisma.identification.cochraneCentralHits ?? 0) > 0) {
@@ -218,6 +261,25 @@ export function generateThesisMethodologyText(
   identificationDetailLines.push(
     `   - Total brut identifié : ${prisma.identification.totalIdentified.toLocaleString('fr-FR')} références`
   );
+  if (isPartialPubmed) {
+    identificationDetailLines.push(
+      `   - Corpus chargé localement : ${loadedRawTotal.toLocaleString('fr-FR')} chargées sur ${prisma.identification.totalIdentified.toLocaleString('fr-FR')} identifiées (${pubmedUnloadedCount.toLocaleString('fr-FR')} notices PubMed non chargées en aperçu)`
+    );
+  }
+
+  const defaultExclusionBullets = [
+    ...(pico.not ? [`Critère d'exclusion clinique spécifique (Axe NOT) : ${pico.not}`] : []),
+    'Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d\'opinion et protocoles sans résultats exploitables',
+    'Modèles précliniques exclusivement animaux ou in vitro / cellulaires'
+  ].map((line) => `   - ${line.trim()}`).join('\n');
+
+  const dedupLine = isPartialPubmed
+    ? `   - ${formatDuplicatesRemovedFr(prisma.identification.duplicatesRemoved)} sur le corpus chargé (${loadedRawTotal.toLocaleString('fr-FR')} chargées → ${uniqueAfterDedup.toLocaleString('fr-FR')} uniques)`
+    : `   - ${formatDuplicatesRemovedFr(prisma.identification.duplicatesRemoved)}`;
+
+  const screenedLine = pendingScreening > 0
+    ? `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées (${pendingScreening.toLocaleString('fr-FR')} en attente)`
+    : `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées`;
 
   return `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
@@ -251,9 +313,8 @@ ${(inclusionCriteria && inclusionCriteria.length > 0)
 
 2. Critères d'exclusion :
 ${(exclusionCriteria && exclusionCriteria.length > 0) 
-  ? exclusionCriteria.map(c => `   - ${c}`).join('\n') 
-  : `${pico.not ? `   - Critère d'exclusion clinique spécifique (Axe NOT) : ${pico.not}\n` : ''}   - Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d'opinion et protocoles sans résultats exploitables
-   - Modèles précliniques exclusivement animaux ou in vitro / cellulaires`}
+  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n') 
+  : defaultExclusionBullets}
 
 
 C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE
@@ -273,9 +334,9 @@ La sélection des études a suivi les recommandations PRISMA 2020 :
 1. Identification :
 ${identificationDetailLines.join('\n')}
 2. Dédoublonnage :
-   - ${prisma.identification.duplicatesRemoved.toLocaleString('fr-FR')} doublons éliminés
+${dedupLine}
 3. Sélection sur titre et résumé (Screening) :
-   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées
+${screenedLine}
    - ${prisma.screening.recordsExcluded.toLocaleString('fr-FR')} références exclues sur titre/résumé${topScreeningReasons ? `\n   - Principaux motifs d'exclusion (Titre/Résumé) :\n${topScreeningReasons}` : ''}
 4. Éligibilité sur texte intégral :
    - ${prisma.eligibility.fullTextAssessed.toLocaleString('fr-FR')} articles retenus pour évaluation sur texte intégral
@@ -297,6 +358,7 @@ La qualité méthodologique des études incluses est évaluée selon les grilles
 export interface PrismaReportStatsInput {
   readonly identifiedTotal: number;
   readonly pubmedCount: number;
+  readonly pubmedLoadedCount?: number;
   readonly embaseCount: number;
   readonly cochraneCount?: number;
   readonly cochraneReviewsCount?: number;
@@ -305,6 +367,7 @@ export interface PrismaReportStatsInput {
   readonly registersCount?: number;
   readonly duplicatesRemoved: number;
   readonly screened: number;
+  readonly pendingScreening?: number;
   readonly excludedScreening: number;
   readonly fullTextAssessed: number;
   readonly pendingFullText?: number;
@@ -343,10 +406,19 @@ export function generatePrismaReportText(
   const otherRisHits = stats.otherRisCount ?? 0;
   const registersHits = stats.registersCount ?? 0;
   const databasesTotal = Math.max(0, stats.identifiedTotal - registersHits);
+  const pubmedLoadedCount = stats.pubmedLoadedCount ?? stats.pubmedCount;
+  const pubmedUnloadedCount = Math.max(0, stats.pubmedCount - pubmedLoadedCount);
+  const loadedRawTotal = pubmedLoadedCount + stats.embaseCount + cochraneEstimatedHits + otherRisHits;
+  const isPartialPubmed = pubmedUnloadedCount > 0;
+  const uniqueLoadedCount = Math.max(0, loadedRawTotal - stats.duplicatesRemoved);
+  const pendingScreening = stats.pendingScreening ?? 0;
 
   const prismaData: PrismaFlowData = {
     identification: {
       pubmedHits: stats.pubmedCount,
+      pubmedLoadedCount,
+      pubmedUnloadedCount,
+      loadedRawTotal,
       embaseEstimatedHits: stats.embaseCount,
       cochraneEstimatedHits,
       cochraneReviewsHits,
@@ -354,11 +426,13 @@ export function generatePrismaReportText(
       otherRisHits,
       registersHits,
       databasesTotal,
+      uniqueRecordsAfterDedup: uniqueLoadedCount,
       totalIdentified: stats.identifiedTotal,
       duplicatesRemoved: stats.duplicatesRemoved
     },
     screening: {
       recordsScreened: stats.screened,
+      recordsPending: pendingScreening,
       recordsExcluded: stats.excludedScreening,
       reasonsScreening: exclusionBreakdown.map(b => b.reason)
     },
@@ -379,15 +453,30 @@ export function generatePrismaReportText(
     ? `\n${exclusionBreakdown.slice(0, 5).map(b => `   - ${b.reason} (n = ${b.count})`).join('\n')}`
     : '';
 
+  const pubmedSummaryLine = isPartialPubmed
+    ? `   - PubMed : ${stats.pubmedCount.toLocaleString('fr-FR')} (${pubmedLoadedCount.toLocaleString('fr-FR')} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString('fr-FR')} non chargées)`
+    : `   - PubMed : ${stats.pubmedCount}`;
+
   const sourceSummaryLines = [
-    `   - PubMed : ${stats.pubmedCount}`,
+    pubmedSummaryLine,
     `   - Embase : ${stats.embaseCount}`,
     ...(cochraneEstimatedHits > 0
       ? [`   - Cochrane Library : ${cochraneEstimatedHits} (Reviews: ${cochraneReviewsHits}, CENTRAL: ${cochraneCentralHits})`]
       : []),
     ...(otherRisHits > 0 ? [`   - Autres sources RIS : ${otherRisHits}`] : []),
-    ...(registersHits > 0 ? [`   - Dont registres d'essais : ${registersHits}`] : [])
+    ...(registersHits > 0 ? [`   - Dont registres d'essais : ${registersHits}`] : []),
+    ...(isPartialPubmed
+      ? [`   - Volume chargé localement : ${loadedRawTotal.toLocaleString('fr-FR')} chargées sur ${stats.identifiedTotal.toLocaleString('fr-FR')} identifiées`]
+      : [])
   ].join('\n');
+
+  const duplicatesLine = isPartialPubmed
+    ? `2. Doublons retirés (corpus chargé) : ${stats.duplicatesRemoved} (${uniqueLoadedCount.toLocaleString('fr-FR')} uniques)`
+    : `2. Doublons retirés : ${stats.duplicatesRemoved}`;
+
+  const screenedSummaryLine = pendingScreening > 0
+    ? `3. Références examinées sur titre/résumé : ${stats.screened} (${pendingScreening} en attente)`
+    : `3. Références examinées sur titre/résumé : ${stats.screened}`;
 
   return `========================================================================
 RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
@@ -399,8 +488,8 @@ ${pubmedQuery}
 FLUX DE SÉLECTION DÉTAILLÉ :
 1. Références identifiées au total : ${stats.identifiedTotal}
 ${sourceSummaryLines}
-2. Doublons retirés : ${stats.duplicatesRemoved}
-3. Références examinées sur titre/résumé : ${stats.screened}
+${duplicatesLine}
+${screenedSummaryLine}
 4. Références exclues sur titre/résumé : ${stats.excludedScreening}${topReasonsBlock}
 5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}
    - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}

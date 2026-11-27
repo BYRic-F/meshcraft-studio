@@ -173,6 +173,7 @@ export interface TranslationDictionary {
     readonly noAbstractFallback: string;
     readonly manualNoteIncluded: string;
     readonly manualNoteMaybe: string;
+    readonly manualNoteExcluded: string;
     readonly manualNoteExcludedPrefix: string;
     readonly rayyanImportEmpty: string;
     readonly rayyanImportSuccess: string;
@@ -199,7 +200,10 @@ export interface TranslationDictionary {
     readonly trialRegistryFilterLabel: string;
     readonly trialRegistryBadge: string;
     readonly trialRegistryAuthorsFallback: string;
+    readonly dedupDuplicateSingular: string;
+    readonly dedupDuplicatePlural: string;
     readonly dedupSummaryBanner: string;
+    readonly dedupSummaryPartialBanner: string;
   };
   readonly step4: {
     readonly badge: string;
@@ -220,6 +224,8 @@ export interface TranslationDictionary {
     readonly phase1Tag: string;
     readonly phase1Title: string;
     readonly phase1PubmedLabel: string;
+    readonly phase1PubmedPartialDetail: string;
+    readonly phase1UnloadedNote: string;
     readonly phase1OtherLabel: string;
     readonly phase1EmbaseLabel: string;
     readonly phase1CochraneReviewsLabel: string;
@@ -228,10 +234,12 @@ export interface TranslationDictionary {
     readonly phase1DedupTag: string;
     readonly phase1DedupTitle: string;
     readonly phase1DedupUniqueNote: string;
+    readonly phase1DedupPartialNote: string;
     readonly robRegistryNaNote: string;
     readonly designRegistryTag: string;
     readonly phase2Tag: string;
     readonly phase2Title: string;
+    readonly phase2PendingNote: string;
     readonly phase2CappedNote: string;
     readonly phase2ExcludedTag: string;
     readonly phase2ExcludedTitle: string;
@@ -256,6 +264,7 @@ export interface TranslationDictionary {
     readonly robDoneFeedback: string;
     readonly robStoppedFeedback: string;
     readonly robAssessedProgress: string;
+    readonly robAllAssessedBadge: string;
     readonly robColStudy: string;
     readonly robColD1: string;
     readonly robColD2: string;
@@ -327,6 +336,8 @@ export interface TranslationDictionary {
     readonly hetopStatusUnconfigured: string;
     readonly footerLocalNote: string;
     readonly footerSavedFeedback: string;
+    readonly footerClearedFeedback: string;
+    readonly clearKeysBtn: string;
     readonly closeBtn: string;
     readonly saveBtn: string;
   };
@@ -560,7 +571,7 @@ export const frDictionary: TranslationDictionary = {
     partialSuffix: '(partiel)',
     importRayyanBtn: 'Importer décisions',
     includeAiNotesLabel: 'Inclure les notes IA dans Rayyan',
-    partialPreviewBanner: 'Aperçu limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou exportez directement depuis PubMed.gov.',
+    partialPreviewBanner: 'Aperçu PubMed limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou exportez directement depuis PubMed.gov.',
     openOnPubMedBtn: 'Ouvrir sur PubMed.gov',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
@@ -591,6 +602,7 @@ export const frDictionary: TranslationDictionary = {
     noAbstractFallback: 'Aucun résumé disponible dans cette notice.',
     manualNoteIncluded: 'Inclus manuellement par le lecteur.',
     manualNoteMaybe: 'Retenu manuellement pour vérification sur texte intégral.',
+    manualNoteExcluded: 'Exclu manuellement par le lecteur.',
     manualNoteExcludedPrefix: 'Exclu manuellement : ',
     rayyanImportEmpty: 'Aucune décision RAYYAN-INCLUSION détectée dans ce fichier. Vérifiez qu\'il s\'agit bien d\'un export Rayyan (.csv ou .ris).',
     rayyanImportSuccess: '{n} décision(s) de double lecture importée(s) depuis Rayyan avec succès.',
@@ -617,7 +629,10 @@ export const frDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Registres d\'essais',
     trialRegistryBadge: 'Registre d\'essai',
     trialRegistryAuthorsFallback: 'Enregistrement de protocole (registre)',
-    dedupSummaryBanner: '{total} identifiées → {dups} doublon(s) retiré(s) → {unique} notices uniques'
+    dedupDuplicateSingular: 'doublon retiré',
+    dedupDuplicatePlural: 'doublons retirés',
+    dedupSummaryBanner: '{total} identifiées → {dups} → {unique} uniques',
+    dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques'
   },
   step4: {
     badge: 'Étape 4 sur 4 · Synthèse, biais et export thèse',
@@ -638,6 +653,8 @@ export const frDictionary: TranslationDictionary = {
     phase1Tag: '1. Identification',
     phase1Title: 'Références identifiées dans les bases de données',
     phase1PubmedLabel: 'PubMed/MEDLINE',
+    phase1PubmedPartialDetail: '{loaded} chargées en aperçu',
+    phase1UnloadedNote: '{unloaded} notices PubMed non chargées en aperçu',
     phase1OtherLabel: 'Autres bases',
     phase1EmbaseLabel: 'Embase',
     phase1CochraneReviewsLabel: 'Cochrane Reviews',
@@ -646,11 +663,13 @@ export const frDictionary: TranslationDictionary = {
     phase1DedupTag: 'Dédoublonnage multi-bases',
     phase1DedupTitle: 'Doublons retirés avant dépouillement',
     phase1DedupUniqueNote: '{n} notices uniques prêtes pour le screening',
+    phase1DedupPartialNote: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques ({unloaded} notices PubMed non chargées)',
     robRegistryNaNote: 'Enregistrement de protocole de registre sans résultats publiés (hors grille RoB).',
     designRegistryTag: 'Registre (N/A)',
     phase2Tag: '2. Sélection (screening)',
     phase2Title: 'Notices examinées sur titre et résumé',
-    phase2CappedNote: 'Aperçu chargé dans l\'outil : {loaded} / {total} notices PubMed',
+    phase2PendingNote: '{n} en attente',
+    phase2CappedNote: 'Aperçu PubMed : {loaded} / {total} notices chargées ({unloaded} non chargées)',
     phase2ExcludedTag: 'Exclusions titre/résumé',
     phase2ExcludedTitle: 'Notices exclues d\'emblée',
     phase2OtherReasons: '+ {count} autres motifs ({records} notices)',
@@ -674,6 +693,7 @@ export const frDictionary: TranslationDictionary = {
     robDoneFeedback: 'Pré-repérage des biais terminé pour {n} étude(s) (évaluations existantes préservées).',
     robStoppedFeedback: 'Pré-repérage des biais interrompu ({n} étude(s) enregistrée(s)).',
     robAssessedProgress: '{assessed} / {eligible} évaluées',
+    robAllAssessedBadge: 'Toutes les études éligibles ont été pré-évaluées',
     robColStudy: 'Étude & grille',
     robColD1: 'D1 · Sélection / Randomisation',
     robColD2: 'D2 · Déviations / Insu',
@@ -743,8 +763,10 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopStatusConfigured: 'Identifiants enregistrés',
     hetopStatusUnconfigured: 'Non configuré',
-    footerLocalNote: 'Clés enregistrées uniquement dans votre navigateur.',
+    footerLocalNote: 'Clés conservées uniquement pour cette session (effacées à la fermeture de l\'onglet).',
     footerSavedFeedback: 'Paramètres enregistrés.',
+    footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
+    clearKeysBtn: 'Déconnecter / Effacer mes clés',
     closeBtn: 'Fermer',
     saveBtn: 'Appliquer & Enregistrer'
   },
@@ -978,7 +1000,7 @@ export const enDictionary: TranslationDictionary = {
     partialSuffix: '(partial)',
     importRayyanBtn: 'Import decisions',
     includeAiNotesLabel: 'Include AI notes in Rayyan',
-    partialPreviewBanner: 'Preview limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or export directly from PubMed.gov.',
+    partialPreviewBanner: 'PubMed preview limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or export directly from PubMed.gov.',
     openOnPubMedBtn: 'Open on PubMed.gov',
     copyQueryBtn: 'Copy query',
     copiedLabel: 'Copied!',
@@ -1009,6 +1031,7 @@ export const enDictionary: TranslationDictionary = {
     noAbstractFallback: 'No abstract available for this record.',
     manualNoteIncluded: 'Manually included by reviewer.',
     manualNoteMaybe: 'Manually marked for full-text check.',
+    manualNoteExcluded: 'Manually excluded by reviewer.',
     manualNoteExcludedPrefix: 'Manually excluded: ',
     rayyanImportEmpty: 'No RAYYAN-INCLUSION decision found in this file. Please ensure it is a valid Rayyan export (.csv or .ris).',
     rayyanImportSuccess: 'Successfully imported {n} dual-review decision(s) from Rayyan.',
@@ -1035,7 +1058,10 @@ export const enDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Trial registries',
     trialRegistryBadge: 'Trial registry',
     trialRegistryAuthorsFallback: 'Trial registry record (protocol)',
-    dedupSummaryBanner: '{total} identified → {dups} duplicate(s) removed → {unique} unique records'
+    dedupDuplicateSingular: 'duplicate removed',
+    dedupDuplicatePlural: 'duplicates removed',
+    dedupSummaryBanner: '{total} identified → {dups} → {unique} unique',
+    dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique'
   },
   step4: {
     badge: 'Step 4 of 4 · Synthesis, bias and thesis export',
@@ -1056,6 +1082,8 @@ export const enDictionary: TranslationDictionary = {
     phase1Tag: '1. Identification',
     phase1Title: 'Records identified from databases',
     phase1PubmedLabel: 'PubMed/MEDLINE',
+    phase1PubmedPartialDetail: '{loaded} loaded in preview',
+    phase1UnloadedNote: '{unloaded} PubMed records not loaded in preview',
     phase1OtherLabel: 'Other databases',
     phase1EmbaseLabel: 'Embase',
     phase1CochraneReviewsLabel: 'Cochrane Reviews',
@@ -1064,11 +1092,13 @@ export const enDictionary: TranslationDictionary = {
     phase1DedupTag: 'Multi-database deduplication',
     phase1DedupTitle: 'Duplicates removed before screening',
     phase1DedupUniqueNote: '{n} unique records ready for screening',
+    phase1DedupPartialNote: '{loaded} loaded of {total} identified → {dups} → {unique} unique ({unloaded} PubMed records not loaded)',
     robRegistryNaNote: 'Trial registry record without published results (outside RoB checklist).',
     designRegistryTag: 'Registry (N/A)',
     phase2Tag: '2. Screening',
     phase2Title: 'Records screened on title and abstract',
-    phase2CappedNote: 'Preview loaded in tool: {loaded} / {total} PubMed records',
+    phase2PendingNote: '{n} pending',
+    phase2CappedNote: 'PubMed preview: {loaded} / {total} records loaded ({unloaded} not loaded)',
     phase2ExcludedTag: 'Title/abstract exclusions',
     phase2ExcludedTitle: 'Records excluded',
     phase2OtherReasons: '+ {count} other reasons ({records} records)',
@@ -1092,6 +1122,7 @@ export const enDictionary: TranslationDictionary = {
     robDoneFeedback: 'Bias pre-assessment completed for {n} study(ies) (existing appraisals preserved).',
     robStoppedFeedback: 'Bias pre-assessment stopped ({n} study(ies) saved).',
     robAssessedProgress: '{assessed} / {eligible} assessed',
+    robAllAssessedBadge: 'All eligible studies have been pre-assessed',
     robColStudy: 'Study & tool',
     robColD1: 'D1 · Selection / Randomization',
     robColD2: 'D2 · Deviations / Blinding',
@@ -1161,8 +1192,10 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopStatusConfigured: 'Credentials saved',
     hetopStatusUnconfigured: 'Not configured',
-    footerLocalNote: 'Keys are stored locally in your browser only.',
+    footerLocalNote: 'Keys are kept for this browser session only (cleared when the tab closes).',
     footerSavedFeedback: 'Settings saved.',
+    footerClearedFeedback: 'All API keys and accounts have been cleared.',
+    clearKeysBtn: 'Disconnect / Clear keys',
     closeBtn: 'Close',
     saveBtn: 'Apply & Save'
   },

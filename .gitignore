@@ -17,6 +17,17 @@ rust_engine/target
 .env.*
 !.env.example
 *.local
+.wrangler/
+.dev.vars
+.dev.vars.*
+*.key
+*.pem
+*.p12
+*.pfx
+*credentials*.json
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 
 # Documents personnels et manuscrits de thèse dans docs/
 docs/*.docx

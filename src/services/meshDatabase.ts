@@ -1,6 +1,6 @@
 import { MeshDetails, MeshDescriptorItem, isIupacOrLabCodeTerm } from './rustEngineService';
 import { isHetopConfigured, searchHetopMesh } from './hetopService';
-import { buildNcbiUrl, getNcbiApiKey } from './pubmedApi';
+import { buildNcbiPostBody, getNcbiApiKey } from './pubmedApi';
 import {
   computeBackoffDelayMs,
   isPassiveComparatorConcept,
@@ -35,9 +35,20 @@ let lastMeshNcbiCallTimestamp = 0;
 export async function fetchNcbiMeshWithBackoff(
   url: string,
   timeoutMs = 7500,
-  maxRetries = 3
+  maxRetries = 3,
+  postParams?: Record<string, string>
 ): Promise<Response> {
   const minIntervalMs = getNcbiApiKey() ? 110 : 340;
+  const encodedBody = postParams ? buildNcbiPostBody(postParams) : undefined;
+  const buildInit = (): RequestInit =>
+    encodedBody !== undefined
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: encodedBody,
+          signal: AbortSignal.timeout(timeoutMs)
+        }
+      : { signal: AbortSignal.timeout(timeoutMs) };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const now = Date.now();
@@ -48,7 +59,7 @@ export async function fetchNcbiMeshWithBackoff(
     lastMeshNcbiCallTimestamp = Date.now();
 
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      const response = await fetch(url, buildInit());
       if (
         response.status === 429 ||
         response.status === 500 ||
@@ -60,7 +71,7 @@ export async function fetchNcbiMeshWithBackoff(
           const retryAfterHeader = response.headers.get('retry-after');
           const retryAfterSec = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN;
           const waitMs = !Number.isNaN(retryAfterSec) && retryAfterSec > 0
-            ? retryAfterSec * 1000
+            ? Math.min(30_000, retryAfterSec * 1000)
             : computeBackoffDelayMs(attempt, 1200, 15000);
           await sleep(waitMs);
           continue;
@@ -76,7 +87,7 @@ export async function fetchNcbiMeshWithBackoff(
     }
   }
 
-  return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  return fetch(url, buildInit());
 }
 
 interface RawEntrezIdxLink {
@@ -358,35 +369,34 @@ export async function fetchEntrezMeshDescriptor(
     const isMeshUiCode = /^D\d{6,9}$/i.test(clean);
     let idlist: string[] = [];
 
-    // 1. Recherche directe par identifiant MeSH Unique ID (Dxxxxxx) ou par [MeSH Terms]
+    // 1. Recherche directe par identifiant MeSH Unique ID (Dxxxxxx) ou par [MeSH Terms] (POST body)
     const firstQueryTerm = isMeshUiCode ? `"${clean}"[All Fields]` : `"${clean}"[MeSH Terms]`;
-    const exactSearchUrl = buildNcbiUrl('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi', {
+    const esearchBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
+    const esummaryBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi';
+
+    let res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {
       db: 'mesh',
       term: firstQueryTerm
     });
-
-    let res = await fetchNcbiMeshWithBackoff(exactSearchUrl);
     let data = res.ok ? await res.json() : null;
     idlist = data?.esearchresult?.idlist || [];
 
     // 2. Recherche d'expression exacte dans tous les champs MeSH ([All Fields])
     if (idlist.length === 0 && !isMeshUiCode) {
-      const phraseSearchUrl = buildNcbiUrl('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi', {
+      res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {
         db: 'mesh',
         term: `"${clean}"[All Fields]`
       });
-      res = await fetchNcbiMeshWithBackoff(phraseSearchUrl);
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
 
     // 3. Recherche large par terme médical
     if (idlist.length === 0) {
-      const broadSearchUrl = buildNcbiUrl('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi', {
+      res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {
         db: 'mesh',
         term: clean
       });
-      res = await fetchNcbiMeshWithBackoff(broadSearchUrl);
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
@@ -396,14 +406,12 @@ export async function fetchEntrezMeshDescriptor(
       return null;
     }
 
-    // 4. Récupération groupée des résumés NLM (`esummary.fcgi`)
+    // 4. Récupération groupée des résumés NLM (`esummary.fcgi` en POST)
     const summaryIds = idlist.slice(0, 8).join(',');
-    const summaryUrl = buildNcbiUrl('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi', {
+    const sumRes = await fetchNcbiMeshWithBackoff(esummaryBaseUrl, 7500, 3, {
       db: 'mesh',
       id: summaryIds
     });
-
-    const sumRes = await fetchNcbiMeshWithBackoff(summaryUrl);
     if (!sumRes.ok) return null;
 
     const sumData = await sumRes.json();

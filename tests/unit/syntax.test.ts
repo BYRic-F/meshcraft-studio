@@ -107,7 +107,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
     it('doit normaliser les axes via aiNormalizePicoConcepts en concepts atomiques { conceptFr, conceptEn, synonymsTiab }', async () => {
       const store = new Map<string, string>();
-      vi.stubGlobal('localStorage', {
+      vi.stubGlobal('sessionStorage', {
         get length() { return store.size; },
         clear() { store.clear(); },
         getItem(k: string) { return store.get(k) ?? null; },
@@ -166,7 +166,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       clearMeshResolutionCaches();
       const store = new Map<string, string>();
       store.set('meshcraft_hetop_creds', JSON.stringify({ username: 'doc', password: 'secret' }));
-      vi.stubGlobal('localStorage', {
+      vi.stubGlobal('sessionStorage', {
         get length() { return store.size; },
         clear() { store.clear(); },
         getItem(k: string) { return store.get(k) ?? null; },
@@ -178,9 +178,10 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       const calledUrls: string[] = [];
       vi.stubGlobal(
         'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
-          calledUrls.push(url);
+          const bodyStr = typeof init?.body === 'string' ? init.body : '';
+          calledUrls.push(bodyStr ? `${url}?${bodyStr}` : url);
           if (url.includes('/api/hetop/searchConcepts/')) {
             if (url.includes('plasma')) {
               return new Response(
@@ -196,7 +197,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
             });
           }
           if (url.includes('esearch.fcgi')) {
-            if (url.includes('D053657')) {
+            if (url.includes('D053657') || bodyStr.includes('D053657')) {
               return new Response(JSON.stringify({ esearchresult: { idlist: ['53657'] } }), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' }
@@ -278,7 +279,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       "Chez les adultes atteints d'apnée obstructive du sommeil, quel est l'effet des orthèses d'avancée mandibulaire comparées à la pression positive continue (PPC) sur la pression artérielle et l'indice d'apnées-hypopnées ?";
 
     it('doit lever une erreur explicite si le texte est vide ou si aucune clé API IA n\'est configurée', async () => {
-      vi.stubGlobal('localStorage', createMemoryStorage());
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
       try {
         await expect(parseClinicalAbstractNLP('')).rejects.toThrow(/saisir une question clinique/i);
 
@@ -293,7 +294,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit extraire une structure JSON PICO complète via le modèle rapide sur une question clinique libre', async () => {
-      vi.stubGlobal('localStorage', createMemoryStorage());
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'gemini',
         routingMode: 'smart',
@@ -388,7 +389,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit propager explicitement une erreur API (HTTP 401 ou 503) sans jamais basculer sur un repli par règles', async () => {
-      vi.stubGlobal('localStorage', createMemoryStorage());
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'openai',
         routingMode: 'smart',
@@ -415,7 +416,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit envoyer response_format json_object sur OpenAI et rejeter un JSON invalide sans repli silencieux', async () => {
-      vi.stubGlobal('localStorage', createMemoryStorage());
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'openai',
         routingMode: 'smart',
@@ -807,7 +808,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
     it('doit évaluer les 5 domaines RoB 2 via le LLM et propager une erreur explicite si le lot est incomplet ou échoue', async () => {
       const store = new Map<string, string>();
-      vi.stubGlobal('localStorage', {
+      vi.stubGlobal('sessionStorage', {
         get length() { return store.size; },
         clear() { store.clear(); },
         getItem(k: string) { return store.get(k) ?? null; },
@@ -1439,7 +1440,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
     it('doit propager une erreur explicite dans runAgentScreeningDeep sans boucle infinie ni faux positif si le LLM renvoie une réponse vide', async () => {
       const store = new Map<string, string>();
-      vi.stubGlobal('localStorage', {
+      vi.stubGlobal('sessionStorage', {
         get length() { return store.size; },
         clear() { store.clear(); },
         getItem(k: string) { return store.get(k) ?? null; },
