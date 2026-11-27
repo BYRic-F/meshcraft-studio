@@ -617,6 +617,7 @@ export default function PrismaFlowchart({
     robAbortRef.current = controller;
 
     const batchSize = 20;
+    const isFreeTier = getAiConfig().rateLimitMode === 'free_tier';
     let totalEvaluated = 0;
     let wasCancelled = false;
 
@@ -646,6 +647,25 @@ export default function PrismaFlowchart({
           current: Math.min(i + batch.length, toEvaluate.length),
           total: toEvaluate.length
         });
+        if (
+          isFreeTier &&
+          i + batchSize < toEvaluate.length &&
+          !cancelRobRef.current &&
+          !controller.signal.aborted
+        ) {
+          await new Promise<void>((resolve) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              controller.signal.removeEventListener('abort', onAbort);
+              resolve();
+            }, 4000);
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+          });
+        }
       }
 
       if (wasCancelled) {

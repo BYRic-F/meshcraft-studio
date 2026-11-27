@@ -300,6 +300,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </div>
                   <input
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={config.geminiApiKey}
                     onChange={(e) => setConfig({ ...config, geminiApiKey: e.target.value.trim() })}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
@@ -361,6 +363,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </div>
                   <input
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={config.openaiApiKey}
                     onChange={(e) => setConfig({ ...config, openaiApiKey: e.target.value.trim() })}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
@@ -420,6 +424,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </div>
                   <input
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={config.anthropicApiKey}
                     onChange={(e) => setConfig({ ...config, anthropicApiKey: e.target.value.trim() })}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
@@ -516,6 +522,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               </div>
               <input
                 type="password"
+                autoComplete="off"
+                spellCheck={false}
                 aria-label={t.settingsModal.ncbiKeyLabel}
                 value={ncbiKey}
                 onChange={(e) => setNcbiKeyInput(e.target.value)}
@@ -585,6 +593,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </label>
                   <input
                     type="text"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={hetopUser}
                     onChange={(e) => setHetopUser(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
@@ -597,6 +607,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </label>
                   <input
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={hetopPass}
                     onChange={(e) => setHetopPass(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"

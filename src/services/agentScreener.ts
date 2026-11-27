@@ -177,7 +177,7 @@ export async function runAgentScreeningDeep(
   const total = articles.length;
   const config = getAiConfig();
   const isFreeTier = config.rateLimitMode === 'free_tier';
-  const BATCH_SIZE = 12;
+  const BATCH_SIZE = 25;
   const CONCURRENCY = isFreeTier ? 1 : 2;
   const providerLabel = getActiveProviderLabel(config, 'batch');
   const evaluatedBy: 'gemini' | 'openai' | 'anthropic' =
@@ -188,15 +188,6 @@ export async function runAgentScreeningDeep(
   interface IndexedArticle {
     readonly slotIndex: number;
     readonly article: RawPubMedArticleInput;
-  }
-
-  const batches: Array<{ startIdx: number; items: readonly IndexedArticle[] }> = [];
-  for (let i = 0; i < total; i += BATCH_SIZE) {
-    const slice = articles.slice(i, i + BATCH_SIZE).map((article, offset) => ({
-      slotIndex: i + offset,
-      article
-    }));
-    batches.push({ startIdx: i, items: slice });
   }
 
   const screenedSlots: Array<ScreenedArticle | undefined> = new Array(total);
@@ -400,38 +391,47 @@ export async function runAgentScreeningDeep(
     }
   };
 
+  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' sans appel LLM
+  const articlesWithAbstract: IndexedArticle[] = [];
+  for (let i = 0; i < total; i++) {
+    const article = articles[i];
+    if (hasMissingOrEmptyAbstract(article.abstract)) {
+      const base = buildCanonicalBase(article);
+      commitScreenedArticle(i, {
+        ...base,
+        status: 'maybe',
+        evidenceSnippet:
+          "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
+        evaluatedBy
+      });
+    } else {
+      articlesWithAbstract.push({ slotIndex: i, article });
+    }
+  }
+
+  const totalWithAbstract = articlesWithAbstract.length;
+  const batches: Array<{ startIdx: number; items: readonly IndexedArticle[] }> = [];
+  for (let i = 0; i < totalWithAbstract; i += BATCH_SIZE) {
+    batches.push({
+      startIdx: i,
+      items: articlesWithAbstract.slice(i, i + BATCH_SIZE)
+    });
+  }
+
   const processBatch = async (batchEntry: { startIdx: number; items: readonly IndexedArticle[] }) => {
     const { startIdx, items: batch } = batchEntry;
     const batchStart = startIdx + 1;
-    const batchEnd = Math.min(startIdx + batch.length, total);
+    const batchEnd = Math.min(startIdx + batch.length, totalWithAbstract);
 
     if (isCancelled()) {
       markItemsPending(batch, false);
       return;
     }
 
-    onProgress?.(completedCount + 1, total, `Analyse du lot (${batchStart} à ${batchEnd} / ${total}) par ${providerLabel}...`);
-
-    // 1. Les articles sans résumé sont immédiatement retenus en 'maybe' selon Cochrane (sans appel IA)
-    const itemsWithAbstract: IndexedArticle[] = [];
-    for (const entry of batch) {
-      const { slotIndex, article } = entry;
-      if (hasMissingOrEmptyAbstract(article.abstract)) {
-        const base = buildCanonicalBase(article);
-        commitScreenedArticle(slotIndex, {
-          ...base,
-          status: 'maybe',
-          evidenceSnippet:
-            "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
-          evaluatedBy
-        });
-      } else {
-        itemsWithAbstract.push(entry);
-      }
-    }
+    onProgress?.(completedCount + 1, total, `Analyse du lot (${batchStart} à ${batchEnd} / ${totalWithAbstract}) par ${providerLabel}...`);
 
     // 2. Traitement résilient du sous-lot avec retry + bisection
-    await screenAbstractSubBatch(itemsWithAbstract, true);
+    await screenAbstractSubBatch(batch, true);
   };
 
   for (let b = 0; b < batches.length; b += CONCURRENCY) {
@@ -447,7 +447,7 @@ export async function runAgentScreeningDeep(
 
     // Régulation douce uniquement si l'utilisateur est resté en quota gratuit (15 req/min)
     if (isFreeTier && (b + CONCURRENCY < batches.length) && !isCancelled()) {
-      const done = Math.min(total, (b + CONCURRENCY) * BATCH_SIZE);
+      const done = Math.min(total, completedCount);
       for (let pauseSec = 4; pauseSec > 0; pauseSec--) {
         if (isCancelled()) break;
         onProgress?.(done, total, `Lot validé (${done}/${total}). Pause quota gratuit (${pauseSec}s)...`);

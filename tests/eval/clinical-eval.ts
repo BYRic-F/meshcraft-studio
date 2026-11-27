@@ -132,10 +132,10 @@ function loadEnvSecrets(): EnvSecrets {
   };
 
   return {
-    geminiApiKey: readVar('GEMINI_API_KEY') || readVar('VITE_GEMINI_API_KEY'),
-    ncbiApiKey: readVar('NCBI_API_KEY') || readVar('VITE_NCBI_API_KEY'),
-    hetopUser: readVar('HETOP_USER') || readVar('VITE_HETOP_USER'),
-    hetopPass: readVar('HETOP_PASS') || readVar('VITE_HETOP_PASS')
+    geminiApiKey: readVar('GEMINI_API_KEY'),
+    ncbiApiKey: readVar('NCBI_API_KEY'),
+    hetopUser: readVar('HETOP_USER'),
+    hetopPass: readVar('HETOP_PASS')
   };
 }
 

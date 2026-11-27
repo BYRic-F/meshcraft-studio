@@ -726,7 +726,7 @@ export async function queryPubMedLive(
       error: null
     };
   } catch (err) {
-    console.error('PubMed Advanced Fetch Error:', err);
+    console.error('PubMed Advanced Fetch Error:', err instanceof Error ? err.name : 'UnknownError');
     return {
       count: 0,
       queryTranslation: query,

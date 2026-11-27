@@ -3,12 +3,14 @@ import { onRequest as hetopPagesProxyOnRequest } from '../../functions/api/hetop
 import {
   queryAiModel,
   extractJsonFromLlmResponse,
+  extractGeminiResponseText,
   parseScreeningResponse,
   aiScreenBatchArticles,
   aiRefinePicoFromAudit,
   saveAiConfig,
   clearAiScreeningCache,
-  mapErrorToUserMessage
+  mapErrorToUserMessage,
+  redactSecretPatterns
 } from '../../src/services/localAiService';
 import {
   runAgentScreeningDeep,
@@ -337,11 +339,43 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       ]);
     });
 
-    it('Failover inter-fournisseurs : doit basculer automatiquement Gemini (503) -> OpenAI (429) -> Anthropic (200) si leurs clés sont configurées', async () => {
+    it('Failover inter-fournisseurs (opt-in) : bloqué par défaut et actif uniquement quand allowCrossProviderFailover vaut true', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'gemini',
         routingMode: 'smart',
+        geminiApiKey: 'test-gemini-key-0002',
+        openaiApiKey: 'sk-test-openai-0002',
+        anthropicApiKey: 'sk-ant-test-0002'
+      });
+
+      const defaultVisited = new Set<string>();
+      const defaultFetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'GET' && url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+          return makeJsonResponse(200, { models: [] });
+        }
+        if (url.includes('generativelanguage.googleapis.com')) {
+          defaultVisited.add('gemini');
+          return makeJsonResponse(503, { error: { message: 'Gemini high demand' } });
+        }
+        if (url.includes('api.openai.com')) {
+          defaultVisited.add('openai');
+          return makeOpenAiOk('{"unexpected":"openai"}');
+        }
+        throw new Error(`URL inattendue : ${url}`);
+      });
+      vi.stubGlobal('fetch', defaultFetchMock);
+
+      const defaultOutcome = await settleWithFakeTimers(queryAiModel('Sans bascule auto', 'System', 'reasoning'));
+      expect(defaultOutcome.ok).toBe(false);
+      expect(Array.from(defaultVisited)).toEqual(['gemini']);
+
+      saveAiConfig({
+        provider: 'gemini',
+        routingMode: 'smart',
+        allowCrossProviderFailover: true,
         geminiApiKey: 'test-gemini-key-0002',
         openaiApiKey: 'sk-test-openai-0002',
         anthropicApiKey: 'sk-ant-test-0002'
@@ -431,6 +465,167 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       expect(caughtError).not.toBeNull();
       expect(mapErrorToUserMessage(caughtError)).toMatch(/Clé API/i);
       expect(geminiPostCalls).toHaveLength(1);
+    });
+
+    it('Sécurité Step 3 — redactSecretPatterns et masquage des clés réfléchies sur erreur HTTP 401/400', async () => {
+      const leakyText =
+        'Bad key AIzaSySecretGoogleKey12345 and sk-proj-SecretOpenAi12345 on https://example.org?key=mySecretParam Authorization: Bearer topSecretToken123';
+      const masked = redactSecretPatterns(leakyText);
+      expect(masked).not.toContain('AIzaSySecretGoogleKey12345');
+      expect(masked).not.toContain('sk-proj-SecretOpenAi12345');
+      expect(masked).not.toContain('mySecretParam');
+      expect(masked).not.toContain('topSecretToken123');
+      expect(masked).toContain('[CLÉ MASQUÉE]');
+      expect(mapErrorToUserMessage(new Error(leakyText))).not.toContain('AIzaSySecretGoogleKey12345');
+
+      saveAiConfig({
+        provider: 'openai',
+        routingMode: 'smart',
+        openaiApiKey: 'sk-proj-LeakedTestKey9999'
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          makeJsonResponse(401, {
+            error: { message: 'Rejected key sk-proj-LeakedTestKey9999 from header' }
+          })
+        )
+      );
+
+      let err: unknown = null;
+      try {
+        await queryAiModel('Ping', 'Sys', 'fast');
+      } catch (e: unknown) {
+        err = e;
+      }
+      expect(err).not.toBeNull();
+      expect(String(err)).not.toContain('sk-proj-LeakedTestKey9999');
+    });
+
+    it('FinOps #1 — Gemini systemInstruction séparé, thinkingBudget (0/2048), maxOutputTokens et filtrage des fragments { thought: true }', async () => {
+      expect(
+        extractGeminiResponseText({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'Je réfléchis {json incomplet', thought: true },
+                  { text: '[{"pmid":"1","status":"included"}]' }
+                ]
+              }
+            }
+          ]
+        })
+      ).toBe('[{"pmid":"1","status":"included"}]');
+
+      saveAiConfig({
+        provider: 'gemini',
+        routingMode: 'smart',
+        geminiApiKey: 'test-gemini-finops-1'
+      });
+
+      const capturedBodies: Array<Record<string, unknown>> = [];
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'GET' && url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+          return makeJsonResponse(200, { models: [] });
+        }
+        capturedBodies.push(parseBodyJson(init));
+        return makeJsonResponse(200, {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'Réflexion interne non JSON [', thought: true },
+                  { text: '{"clean":true}' }
+                ]
+              }
+            }
+          ]
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const fastOut = await queryAiModel('User fast', 'Sys fast', 'fast');
+      expect(fastOut).toBe('{"clean":true}');
+      const fastBody = capturedBodies[0];
+      expect((fastBody.systemInstruction as { parts: Array<{ text: string }> }).parts[0].text).toBe('Sys fast');
+      expect((fastBody.contents as Array<{ parts: Array<{ text: string }> }>)[0].parts[0].text).toBe('User fast');
+      const fastGen = fastBody.generationConfig as Record<string, unknown>;
+      expect((fastGen.thinkingConfig as Record<string, unknown>).thinkingBudget).toBe(0);
+      expect(fastGen.maxOutputTokens).toBe(4096);
+
+      const reasonOut = await queryAiModel('User reason', 'Sys reason', 'reasoning');
+      expect(reasonOut).toBe('{"clean":true}');
+      const reasonGen = capturedBodies[1].generationConfig as Record<string, unknown>;
+      expect((reasonGen.thinkingConfig as Record<string, unknown>).thinkingBudget).toBe(2048);
+      expect(reasonGen.maxOutputTokens).toBe(4096);
+    });
+
+    it('FinOps #3 — Aucune escalade du tier batch vers les modèles reasoning coûteux (Gemini Pro, GPT-4o, Claude Sonnet)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+      // 1. Gemini batch : 429 sur flash-lite -> essaie flash-latest, jamais pro-latest
+      saveAiConfig({
+        provider: 'gemini',
+        routingMode: 'smart',
+        geminiApiKey: 'test-gemini-no-escalate'
+      });
+      const geminiModels: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const url = String(input);
+          if ((init?.method ?? 'GET').toUpperCase() === 'GET') {
+            return makeJsonResponse(200, {
+              models: [{ name: 'models/gemini-2.5-pro' }, { name: 'models/gemini-2.5-flash' }]
+            });
+          }
+          geminiModels.push(extractGeminiModelFromUrl(url));
+          return makeJsonResponse(429, { error: { message: 'rate limit' } });
+        })
+      );
+      await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
+      expect(geminiModels.length).toBeGreaterThan(0);
+      expect(geminiModels.some((m) => /\bpro\b|-pro\b/i.test(m))).toBe(false);
+
+      // 2. OpenAI batch : 429 sur gpt-4o-mini -> jamais gpt-4o
+      saveAiConfig({
+        provider: 'openai',
+        routingMode: 'smart',
+        openaiApiKey: 'sk-test-openai-no-escalate'
+      });
+      const openAiModels: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          openAiModels.push(String(body.model ?? ''));
+          return makeJsonResponse(429, { error: { message: 'rate limit' } });
+        })
+      );
+      await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
+      expect(openAiModels).toEqual(['gpt-4o-mini', 'gpt-4o-mini']);
+
+      // 3. Anthropic batch : 429 sur haiku -> jamais sonnet
+      saveAiConfig({
+        provider: 'anthropic',
+        routingMode: 'smart',
+        anthropicApiKey: 'sk-ant-no-escalate'
+      });
+      const anthropicModels: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          anthropicModels.push(String(body.model ?? ''));
+          return makeJsonResponse(429, { error: { message: 'rate limit' } });
+        })
+      );
+      await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
+      expect(anthropicModels).toEqual(['claude-3-5-haiku-latest', 'claude-3-5-haiku-latest']);
     });
   });
 
@@ -622,9 +817,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       const merged = await aiScreenBatchArticles(allThree, pico);
 
       expect(sentBodies).toHaveLength(2);
-      expect(sentBodies[1]).toContain('50000003');
-      expect(sentBodies[1]).not.toContain('50000001');
-      expect(sentBodies[1]).not.toContain('50000002');
+      expect(sentBodies[1]).toContain('Clinical study #3 ');
+      expect(sentBodies[1]).not.toContain('Clinical study #1 ');
+      expect(sentBodies[1]).not.toContain('Clinical study #2 ');
       expect(merged).toHaveLength(3);
       expect(merged.map(m => m.pmid)).toEqual(['50000001', '50000002', '50000003']);
     });
@@ -678,7 +873,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
   // BLOC 4 : Annulation Propre d'un Lot Parallèle en Étape 3 via AbortController
   // ===========================================================================
   describe('4. Annulation propre d’un lot parallèle en Étape 3 via AbortController', () => {
-    it('doit annuler proprement entre deux vagues parallèles (29 articles : vague 1 de 2x12 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
+    it('doit annuler proprement entre deux vagues parallèles (55 articles : vague 1 de 2x25 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
       saveAiConfig({
         provider: 'openai',
         routingMode: 'smart',
@@ -687,21 +882,21 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       });
 
       const controller = new AbortController();
-      const articles = makeSampleArticles(29, 50000001);
+      const articles = makeSampleArticles(55, 50000001);
       let fetchCalls = 0;
 
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         fetchCalls++;
         const callIndex = fetchCalls;
-        const startOffset = (callIndex - 1) * 12;
-        const payload = articles.slice(startOffset, startOffset + 12).map(a => ({
+        const startOffset = (callIndex - 1) * 25;
+        const payload = articles.slice(startOffset, startOffset + 25).map(a => ({
           pmid: a.pmid,
           status: 'included',
           evidenceSnippet: 'Conforme'
         }));
 
         if (callIndex === 2) {
-          // Déclenche l'annulation juste à la fin de la vague 1 (2 lots de 12)
+          // Déclenche l'annulation juste à la fin de la vague 1 (2 lots de 25)
           controller.abort();
         }
         void init;
@@ -718,13 +913,13 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       );
 
       expect(fetchCalls).toBe(2);
-      expect(report.screenedArticles).toHaveLength(29);
-      expect(report.totalIncluded).toBe(24);
+      expect(report.screenedArticles).toHaveLength(55);
+      expect(report.totalIncluded).toBe(50);
       expect(report.totalPending).toBe(5);
-      expect(report.screenedArticles.slice(24).every(a => a.status === 'pending')).toBe(true);
+      expect(report.screenedArticles.slice(50).every(a => a.status === 'pending')).toBe(true);
     });
 
-    it('doit propager AbortSignal aux appels fetch en plein vol et laisser les 24 articles en statut pending lors de controller.abort()', async () => {
+    it('doit propager AbortSignal aux appels fetch en plein vol et laisser les 50 articles en statut pending lors de controller.abort()', async () => {
       saveAiConfig({
         provider: 'openai',
         routingMode: 'smart',
@@ -733,7 +928,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       });
 
       const controller = new AbortController();
-      const articles = makeSampleArticles(24, 60000001);
+      const articles = makeSampleArticles(50, 60000001);
       const capturedSignals: Array<AbortSignal | undefined> = [];
       let waveStartedResolve: (() => void) | null = null;
       const waveStarted = new Promise<void>(resolve => {
@@ -753,7 +948,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
             resolve(
               makeOpenAiOk(
                 JSON.stringify(
-                  articles.slice(0, 12).map(a => ({
+                  articles.slice(0, 25).map(a => ({
                     pmid: a.pmid,
                     status: 'included',
                     evidenceSnippet: 'Traité car signal non propagé'
@@ -805,7 +1000,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       expect(capturedSignals.length).toBeGreaterThanOrEqual(2);
       expect(capturedSignals.some(sig => Boolean(sig?.aborted))).toBe(true);
-      expect(report.totalPending).toBe(24);
+      expect(report.totalPending).toBe(50);
       expect(report.screenedArticles.every(a => a.status === 'pending')).toBe(true);
     });
 
@@ -819,7 +1014,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       expect(cleaned[1].pmid).toBe('70000003');
       expect(cleaned[1].exclusionCategory).toBe('preclinical');
 
-      // 2. Vérifie que Gemini reçoit bien maxOutputTokens: 8192 et responseSchema strict + bisection sur échec JSON
+      // 2. Vérifie que Gemini reçoit systemInstruction, thinkingBudget=0, maxOutputTokens=8192 et responseSchema strict + bisection sur échec JSON
       saveAiConfig({
         provider: 'gemini',
         routingMode: 'smart',
@@ -827,26 +1022,30 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         geminiApiKey: 'AIzaSyTestStructuredScreening'
       });
 
-      const articles = makeSampleArticles(16, 71000001); // 2 sous-lots : 12 + 4
+      const articles = makeSampleArticles(29, 71000001); // 2 sous-lots : 25 + 4
       let capturedGenConfig: Record<string, unknown> | null = null;
+      let capturedSystemInstruction: Record<string, unknown> | null = null;
       let secondBatchAttempts = 0;
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = String(input);
-        if (url.includes('/v1beta/models?')) {
+        if (url === 'https://generativelanguage.googleapis.com/v1beta/models') {
           return makeJsonResponse(200, { models: [] });
         }
         const body = parseBodyJson(init);
         if (!capturedGenConfig && body.generationConfig && typeof body.generationConfig === 'object') {
           capturedGenConfig = body.generationConfig as Record<string, unknown>;
         }
+        if (!capturedSystemInstruction && body.systemInstruction && typeof body.systemInstruction === 'object') {
+          capturedSystemInstruction = body.systemInstruction as Record<string, unknown>;
+        }
 
         const promptText = JSON.stringify(body);
-        // Premier sous-lot (contient 71000001) : succès immédiat (12 notices)
-        if (promptText.includes('71000001')) {
+        // Premier sous-lot (contient Clinical study #1) : succès immédiat (25 notices)
+        if (promptText.includes('Clinical study #1 ')) {
           return makeGeminiOk(
             JSON.stringify(
-              articles.slice(0, 12).map(a => ({
+              articles.slice(0, 25).map(a => ({
                 pmid: a.pmid,
                 status: 'included',
                 evidenceSnippet: 'Lot 1 valide'
@@ -855,11 +1054,11 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
           );
         }
 
-        // Second sous-lot (4 notices : 71000013..16) : échoue 2 fois sur le lot complet, puis réussit en bisection (2 + 2)
-        const matchingInSub = articles.slice(12).filter(a => promptText.includes(a.pmid));
+        // Second sous-lot (4 notices : #26..#29) : échoue 2 fois sur le lot complet, puis réussit en bisection (2 + 2)
+        const matchingInSub = articles.slice(25).filter((_, idx) => promptText.includes(`Clinical study #${26 + idx} `));
         if (matchingInSub.length === 4) {
           secondBatchAttempts++;
-          return makeGeminiOk('[{"pmid":"71000013","status":"included","evidenceSnippet":"JSON cassé sans fin');
+          return makeGeminiOk('[{"pmid":"71000026","status":"included","evidenceSnippet":"JSON cassé sans fin');
         }
         return makeGeminiOk(
           JSON.stringify(
@@ -884,12 +1083,14 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         }
       );
 
+      expect(capturedSystemInstruction).toBeDefined();
       expect(capturedGenConfig?.['responseMimeType']).toBe('application/json');
       expect(capturedGenConfig?.['maxOutputTokens']).toBe(8192);
+      expect((capturedGenConfig?.['thinkingConfig'] as Record<string, unknown> | undefined)?.['thinkingBudget']).toBe(0);
       expect(capturedGenConfig?.['responseSchema']).toBeDefined();
       expect(secondBatchAttempts).toBe(2); // 1 essai initial + 1 retry avant bisection
-      expect(streamedPmids).toHaveLength(16);
-      expect(report.totalIncluded).toBe(12);
+      expect(streamedPmids).toHaveLength(29);
+      expect(report.totalIncluded).toBe(25);
       expect(report.totalExcluded).toBe(4);
       expect(report.failedPendingCount).toBeUndefined();
     });
@@ -902,13 +1103,13 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         openaiApiKey: 'sk-test-partial-fail'
       });
 
-      const articles = makeSampleArticles(14, 72000001); // 2 sous-lots : 12 + 2
+      const articles = makeSampleArticles(27, 72000001); // 2 sous-lots : 25 + 2
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const bodyStr = typeof init?.body === 'string' ? init.body : '';
-        if (bodyStr.includes('72000001')) {
+        if (bodyStr.includes('Clinical study #1 ')) {
           return makeOpenAiOk(
             JSON.stringify(
-              articles.slice(0, 12).map(a => ({
+              articles.slice(0, 25).map(a => ({
                 pmid: a.pmid,
                 status: 'included',
                 evidenceSnippet: 'Lot 1 acquis'
@@ -931,11 +1132,63 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         }
       );
 
-      expect(streamedPmids).toHaveLength(12);
-      expect(report.totalIncluded).toBe(12);
+      expect(streamedPmids).toHaveLength(25);
+      expect(report.totalIncluded).toBe(25);
       expect(report.totalPending).toBe(2);
       expect(report.failedPendingCount).toBe(2);
       expect(report.lastErrorMessage).toBeTruthy();
+    });
+
+    it('pré-filtre les notices sans résumé AVANT le découpage en lots (25 valides + 5 vides = 1 seul appel IA)', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        routingMode: 'smart',
+        rateLimitMode: 'payg',
+        openaiApiKey: 'sk-test-prebatch-filter'
+      });
+
+      const validArticles = makeSampleArticles(25, 73000001);
+      const emptyAbstractArticles: TestArticleInput[] = Array.from({ length: 5 }, (_, idx) => ({
+        pmid: String(73000101 + idx),
+        title: `No-abstract clinical letter #${idx + 1}`,
+        authors: 'Bayen S',
+        source: 'BMJ',
+        pubDate: '2025',
+        abstract: idx % 2 === 0 ? '' : '   ',
+        meshHeadings: []
+      }));
+      // Entrelacer les notices vides au milieu de la liste
+      const mixed = [
+        ...emptyAbstractArticles.slice(0, 3),
+        ...validArticles,
+        ...emptyAbstractArticles.slice(3)
+      ];
+
+      let fetchCalls = 0;
+      const fetchMock = vi.fn(async (): Promise<Response> => {
+        fetchCalls++;
+        return makeOpenAiOk(
+          JSON.stringify(
+            validArticles.map((a) => ({
+              pmid: a.pmid,
+              status: 'included'
+            }))
+          )
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const report = await runAgentScreeningDeep(mixed, {
+        p: 'Adultes',
+        i: 'Antipsychotiques',
+        c: '',
+        o: 'Parkinsonisme'
+      });
+
+      expect(fetchCalls).toBe(1);
+      expect(report.totalScreened).toBe(30);
+      expect(report.totalIncluded).toBe(25);
+      expect(report.totalMaybe).toBe(5);
     });
   });
 

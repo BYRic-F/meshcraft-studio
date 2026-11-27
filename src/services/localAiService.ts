@@ -37,6 +37,7 @@ export interface AiConfig {
   provider: AiProvider;
   routingMode: AiRoutingMode;
   rateLimitMode: AiRateLimitMode;
+  allowCrossProviderFailover?: boolean;
   geminiApiKey: string;
   geminiModel: string;
   geminiBatchModel: string;
@@ -68,6 +69,7 @@ const DEFAULT_CONFIG: AiConfig = {
   provider: 'gemini',
   routingMode: 'smart',
   rateLimitMode: 'payg',
+  allowCrossProviderFailover: false,
   geminiApiKey: '',
   geminiModel: 'gemini-pro-latest',
   geminiBatchModel: 'gemini-flash-lite-latest',
@@ -300,7 +302,8 @@ export function getAiConfig(): AiConfig {
           'anthropic',
           typeof parsed.anthropicBatchModel === 'string' ? parsed.anthropicBatchModel : undefined,
           DEFAULT_CONFIG.anthropicBatchModel
-        )
+        ),
+        allowCrossProviderFailover: parsed.allowCrossProviderFailover === true
       };
     }
   } catch {}
@@ -396,12 +399,25 @@ export function computeBackoffDelayMs(attempt: number, baseDelayMs = 1500, maxDe
 }
 
 /**
+/**
+ * Masque tout motif ressemblant à une clé API ou un jeton d'autorisation avant journalisation ou affichage UI.
+ */
+export function redactSecretPatterns(rawText: string): string {
+  if (!rawText) return '';
+  return rawText
+    .replace(/AIza[0-9A-Za-z_-]{8,}/g, '[CLÉ MASQUÉE]')
+    .replace(/\bsk-[0-9A-Za-z_-]{8,}\b/gi, '[CLÉ MASQUÉE]')
+    .replace(/([?&](?:api_)?key=)[^&\s"'`]+/gi, '$1[MASQUÉ]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [MASQUÉ]');
+}
+
+/**
  * Traduit toute erreur technique (réseau, timeout, HTTP 503/429, JSON) en un message utilisateur clair et professionnel,
  * sans jamais exposer de stacktrace brute à l'écran (Constitution § 4.4).
  */
 export function mapErrorToUserMessage(err: unknown): string {
   if (!err) return "Une erreur inattendue est survenue. Veuillez réessayer.";
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err));
   const lower = raw.toLowerCase();
 
   if (lower.includes('503') || lower.includes('529') || lower.includes('overloaded') || lower.includes('high demand') || lower.includes('unavailable')) {
@@ -423,13 +439,16 @@ export function mapErrorToUserMessage(err: unknown): string {
 }
 
 /**
- * Construit la cascade ordonnée de modèles Gemini pour basculer automatiquement en cas de 503 (High Demand), 429 ou 404
+ * Construit la cascade ordonnée de modèles Gemini pour basculer automatiquement en cas de 503 (High Demand), 429 ou 404.
+ * Le tiers 'batch' ne doit jamais escalader vers un modèle 'reasoning' ('pro').
  */
 async function buildGeminiModelCascade(primaryModel: string, apiKey: string, taskTier: AiTaskTier = 'reasoning'): Promise<string[]> {
   const discovered = await fetchDiscoveredGeminiModels(apiKey).catch(() => []);
+  const safeDiscovered =
+    taskTier === 'batch' ? discovered.filter((m) => !/\bpro\b|-pro\b/i.test(m)) : discovered;
   const orderedDefaults =
     taskTier === 'batch'
-      ? ['gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-pro-latest']
+      ? ['gemini-flash-lite-latest', 'gemini-flash-latest']
       : taskTier === 'fast'
         ? ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-pro-latest']
         : ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
@@ -437,7 +456,7 @@ async function buildGeminiModelCascade(primaryModel: string, apiKey: string, tas
   const fallbacks = [
     normalizeGeminiModel(primaryModel, taskTier),
     ...orderedDefaults,
-    ...discovered
+    ...safeDiscovered
   ];
   const unique: string[] = [];
   for (const m of fallbacks) {
@@ -456,7 +475,7 @@ export interface LiveAiConnectionResult extends LocalModelStatus {
 }
 
 function formatHttpConnectionError(providerLabel: string, modelName: string, status: number, detail?: string): string {
-  const cleanDetail = (detail || '').trim();
+  const cleanDetail = redactSecretPatterns(detail || '').trim();
   if (status === 400 || status === 401 || status === 403) {
     return `Clé API ${providerLabel} invalide ou refusée (HTTP ${status})${cleanDetail ? ` — ${cleanDetail.slice(0, 120)}` : ''}.`;
   }
@@ -804,6 +823,28 @@ export class ScreeningJsonParseError extends Error {
   }
 }
 
+export interface GeminiResponsePart {
+  readonly text?: string;
+  readonly thought?: boolean;
+}
+
+/**
+ * Extrait la réponse utile d'un payload Gemini en écartant les fragments de réflexion (`thought: true`).
+ */
+export function extractGeminiResponseText(data: unknown): string | null {
+  if (!data || typeof data !== 'object') return null;
+  const candidates = (
+    data as { candidates?: Array<{ content?: { parts?: GeminiResponsePart[] } }> }
+  ).candidates;
+  const parts = candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return null;
+  const outputText = parts
+    .filter((part) => part && part.thought !== true && typeof part.text === 'string')
+    .map((part) => part.text as string)
+    .join('');
+  return outputText.trim() ? outputText : null;
+}
+
 async function runGeminiProvider(
   config: AiConfig,
   prompt: string,
@@ -831,6 +872,8 @@ async function runGeminiProvider(
 
   const cascadeModels = await buildGeminiModelCascade(primaryModel, cleanKey, taskTier);
   const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
+  const effectiveMaxOutputTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
+  const thinkingBudget = taskTier === 'reasoning' ? 2048 : 0;
 
   const makeGeminiRequest = async (m: string) => {
     const cleanModel = validateAllowedModel(
@@ -847,15 +890,17 @@ async function runGeminiProvider(
         'x-goog-api-key': cleanKey
       },
       body: JSON.stringify({
+        ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
         contents: [
           {
-            parts: [{ text: `${systemPrompt ? systemPrompt + '\n\n' : ''}${prompt}` }]
+            parts: [{ text: prompt }]
           }
         ],
         generationConfig: {
           temperature: 0.1,
           responseMimeType: 'application/json',
-          ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+          maxOutputTokens: effectiveMaxOutputTokens,
+          thinkingConfig: { thinkingBudget },
           ...(options?.geminiResponseSchema ? { responseSchema: options.geminiResponseSchema } : {})
         }
       }),
@@ -878,10 +923,8 @@ async function runGeminiProvider(
         const res = await makeGeminiRequest(currentModel);
 
         if (res.ok) {
-          const data = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
+          const data: unknown = await res.json();
+          return extractGeminiResponseText(data);
         }
 
         if (res.status === 404) {
@@ -889,7 +932,7 @@ async function runGeminiProvider(
         }
 
         const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
+        const errMsg = redactSecretPatterns(errJson?.error?.message || `HTTP ${res.status}`);
         lastErrorMessage = `Google Gemini (${res.status}) : ${errMsg}`;
 
         if (res.status === 401 || res.status === 403 || (res.status === 400 && errMsg.toLowerCase().includes('api key'))) {
@@ -943,7 +986,8 @@ async function runOpenAiProvider(
   prompt: string,
   systemPrompt: string | undefined,
   taskTier: AiTaskTier,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  options?: AiQueryOptions
 ): Promise<string | null> {
   const cleanKey = cleanApiKey(config.openaiApiKey);
   if (!cleanKey) {
@@ -951,8 +995,12 @@ async function runOpenAiProvider(
   }
 
   const primaryModel = resolveActiveModelForTask(config, taskTier);
-  const cascadeModels = Array.from(new Set([primaryModel, 'gpt-4o-mini', 'gpt-4o']));
+  const cascadeModels =
+    taskTier === 'batch'
+      ? Array.from(new Set([primaryModel, 'gpt-4o-mini']))
+      : Array.from(new Set([primaryModel, 'gpt-4o-mini', 'gpt-4o']));
   const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
+  const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
   let lastErrorMessage = 'Serveur OpenAI indisponible';
 
   for (let modelIdx = 0; modelIdx < cascadeModels.length; modelIdx++) {
@@ -978,6 +1026,7 @@ async function runOpenAiProvider(
               { role: 'user', content: prompt }
             ],
             temperature: 0.1,
+            max_completion_tokens: maxCompletionTokens,
             ...(/json/i.test(`${systemPrompt || ''} ${prompt}`) ? { response_format: { type: 'json_object' } } : {})
           }),
           signal: combineAbortSignals(timeoutMs, abortSignal)
@@ -995,7 +1044,7 @@ async function runOpenAiProvider(
         }
 
         const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
+        const errMsg = redactSecretPatterns(errJson?.error?.message || `HTTP ${res.status}`);
         lastErrorMessage = `OpenAI (${res.status}) : ${errMsg}`;
 
         if (res.status === 401 || res.status === 403) {
@@ -1042,7 +1091,8 @@ async function runAnthropicProvider(
   prompt: string,
   systemPrompt: string | undefined,
   taskTier: AiTaskTier,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  options?: AiQueryOptions
 ): Promise<string | null> {
   const cleanKey = cleanApiKey(config.anthropicApiKey);
   if (!cleanKey) {
@@ -1050,8 +1100,12 @@ async function runAnthropicProvider(
   }
 
   const primaryModel = resolveActiveModelForTask(config, taskTier);
-  const cascadeModels = Array.from(new Set([primaryModel, 'claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest']));
+  const cascadeModels =
+    taskTier === 'batch'
+      ? Array.from(new Set([primaryModel, 'claude-3-5-haiku-latest']))
+      : Array.from(new Set([primaryModel, 'claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest']));
   const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
+  const maxTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
   let lastErrorMessage = 'Serveur Anthropic indisponible';
 
   for (let modelIdx = 0; modelIdx < cascadeModels.length; modelIdx++) {
@@ -1074,7 +1128,7 @@ async function runAnthropicProvider(
           },
           body: JSON.stringify({
             model: currentModel,
-            max_tokens: 4096,
+            max_tokens: maxTokens,
             temperature: 0.1,
             ...(systemPrompt ? { system: systemPrompt } : {}),
             messages: [{ role: 'user', content: prompt }]
@@ -1094,7 +1148,7 @@ async function runAnthropicProvider(
         }
 
         const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
+        const errMsg = redactSecretPatterns(errJson?.error?.message || `HTTP ${res.status}`);
         lastErrorMessage = `Anthropic (${res.status}) : ${errMsg}`;
 
         if (res.status === 401 || res.status === 403) {
@@ -1154,10 +1208,12 @@ export async function queryAiModel(
 
   const config = getAiConfig();
   const orderedProviders: CloudProvider[] = [config.provider];
-  const candidateFallbacks: readonly CloudProvider[] = ['gemini', 'openai', 'anthropic'];
-  for (const fallbackProvider of candidateFallbacks) {
-    if (!orderedProviders.includes(fallbackProvider) && hasConfiguredProviderKey(config, fallbackProvider)) {
-      orderedProviders.push(fallbackProvider);
+  if (config.allowCrossProviderFailover === true) {
+    const candidateFallbacks: readonly CloudProvider[] = ['gemini', 'openai', 'anthropic'];
+    for (const fallbackProvider of candidateFallbacks) {
+      if (!orderedProviders.includes(fallbackProvider) && hasConfiguredProviderKey(config, fallbackProvider)) {
+        orderedProviders.push(fallbackProvider);
+      }
     }
   }
 
@@ -1176,9 +1232,9 @@ export async function queryAiModel(
         return await runGeminiProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal, options);
       }
       if (activeProvider === 'openai') {
-        return await runOpenAiProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal);
+        return await runOpenAiProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal, options);
       }
-      return await runAnthropicProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal);
+      return await runAnthropicProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal, options);
     } catch (err: unknown) {
       if (err instanceof AuthFailFastError) {
         throw new Error(err.message);
@@ -1637,6 +1693,19 @@ function sanitizeAxisQualification(
         ? deterministic.coreClinicalConcept
         : rawCore;
 
+  const rawAtomics = sanitizeAtomicConceptList(candidate.atomicConcepts);
+  const atomicConcepts = rawAtomics.filter(
+    (c) =>
+      !(
+        axisType === 'O' &&
+        /\b(?:pharmacovigilance|iatrogen|adverse\s+drug\s+reactions?|side\s+effects?)\b/i.test(c.conceptEn)
+      ) &&
+      !(
+        axisType === 'I' &&
+        /^(?:pharmaceutical\s+preparations?|surgical\s+instruments?|drugs?)$/i.test(c.conceptEn)
+      )
+  );
+
   const filteredEnglishTerms = Array.isArray(candidate.englishCoreTerms)
     ? candidate.englishCoreTerms
         .map((t) => String(t || '').trim())
@@ -1655,13 +1724,18 @@ function sanitizeAxisQualification(
     : [];
 
   const englishCoreTerms =
-    filteredEnglishTerms.length > 0 ? filteredEnglishTerms : deterministic.englishCoreTerms;
+    filteredEnglishTerms.length > 0
+      ? filteredEnglishTerms
+      : atomicConcepts.length > 0
+        ? atomicConcepts.map((c) => c.conceptEn)
+        : deterministic.englishCoreTerms;
 
   return {
     axisRole,
     impliedSubheadings,
     coreClinicalConcept: coreClinicalConcept || fallbackConceptText,
-    englishCoreTerms
+    englishCoreTerms,
+    ...(atomicConcepts.length > 0 ? { atomicConcepts } : {})
   };
 }
 
@@ -1708,7 +1782,7 @@ Règles strictes :
 - Sépare l'exposition (I/E) de l'événement clinique (O) : ne mets jamais "Pharmacovigilance" ou "Effet indésirable" dans O.
 - Pour une pathologie induite par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
 - Mets recommendedActivePico.c=false pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour un comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
-- Fournis 2 à 5 "englishCoreTerms" concis par axe actif pour la résolution NCBI Entrez.
+- Pour chaque axe actif, fournis 2 à 5 "englishCoreTerms" concis et les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn canonique pour NCBI Entrez, broaderMeshRoot optionnel, synonymsTiab }) afin d'éviter une passe de normalisation redondante.
 Réponds EXCLUSIVEMENT en JSON valide.`;
 
   const prompt = `Extrais la structure PICO/PECO au format JSON strict :
@@ -1720,11 +1794,11 @@ Réponds EXCLUSIVEMENT en JSON valide.`;
   "o": "Critère(s) de jugement / pathologie cible (ou chaîne vide)",
   "not": "Critères d'exclusion explicites (ou chaîne vide)",
   "qualifications": {
-    "p": { "axisRole": "clinical_condition | demographic_unrestricted", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "i": { "axisRole": "drug_inn_list | iatrogenic_generic | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "c": { "axisRole": "passive_comparator | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "o": { "axisRole": "induced_syndrome | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "not": { "axisRole": "clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
+    "p": { "axisRole": "clinical_condition | demographic_unrestricted", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [], "atomicConcepts": [{ "conceptFr": "", "conceptEn": "", "broaderMeshRoot": "", "synonymsTiab": [] }] },
+    "i": { "axisRole": "drug_inn_list | iatrogenic_generic | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [], "atomicConcepts": [] },
+    "c": { "axisRole": "passive_comparator | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [], "atomicConcepts": [] },
+    "o": { "axisRole": "induced_syndrome | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [], "atomicConcepts": [] },
+    "not": { "axisRole": "clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [], "atomicConcepts": [] },
     "recommendedActivePico": { "p": true, "i": true, "c": false, "o": true, "not": false }
   },
   "confidence": 95,
@@ -2137,12 +2211,11 @@ export const SCREENING_GEMINI_RESPONSE_SCHEMA: GeminiSchemaProperty = {
       status: { type: 'STRING', enum: ['included', 'maybe', 'excluded'] },
       exclusionCategory: {
         type: 'STRING',
-        enum: [...PRISMA_EXCLUSION_CATEGORY_KEYS],
-        nullable: true
+        enum: [...PRISMA_EXCLUSION_CATEGORY_KEYS]
       },
       evidenceSnippet: { type: 'STRING' }
     },
-    required: ['pmid', 'status', 'evidenceSnippet']
+    required: ['pmid', 'status']
   }
 };
 
@@ -2366,8 +2439,8 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : included, maybe, excluded) :
 1. "excluded" : Uniquement si une cause d'inéligibilité formelle est établie avec certitude dès le titre/résumé (modèle exclusivement animal/in vitro, hors sujet manifeste, critère NOT présent, éditorial ou protocole sans données originales).
 2. "maybe" (À vérifier sur texte intégral) : Principe de précaution Cochrane — si le résumé est absent ou si l'information au stade titre/résumé est insuffisante pour trancher avec certitude sur un sous-groupe ou un critère.
 3. "included" : Si la population, l'intervention/exposition et le critère concordent clairement avec le PICO.
-4. Résume de manière ultra-concise en français (max 10-12 mots) la preuve clinique dans "evidenceSnippet".
-5. UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés PRISMA standardisées :
+4. "evidenceSnippet" est optionnel pour "included" / "maybe" (<= 10 mots si utile) ; renseigne-le brièvement pour "excluded".
+5. UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés PRISMA standardisées (omets-la dans tous les autres cas) :
    - "population" (population ou pathologie hors périmètre)
    - "intervention" (intervention / exposition non conforme)
    - "comparator" (comparateur non conforme)
@@ -2380,28 +2453,19 @@ NOTICES À ÉVALUER (recopie exactement l'index court ID_LOT "1".."${uncachedArt
 ${uncachedArticles.map((a, idx) => {
   const kindTag =
     a.recordKind === 'trial_registry' ? '\nType: Registre d\'essai (protocole sans résultats)' : '';
+  const meshList = (a.meshHeadings || []).slice(0, 8).join(', ');
+  const meshLine = meshList ? `\nMeSH: ${meshList}` : '';
   return `
---- NOTICE [ID_LOT: "${idx + 1}" | ${idx + 1}/${uncachedArticles.length}] ---
-Référence: ${formatPrimaryIdentifierLabel(a)}${kindTag}
+--- NOTICE [ID_LOT: "${idx + 1}" | ${idx + 1}/${uncachedArticles.length}] ---${kindTag}
 Titre: ${a.title}
-Résumé: ${compressAbstractForLlm(a.abstract, 850)}
-Mots-clés / MeSH: ${(a.meshHeadings || []).slice(0, 8).join(', ') || 'Non indexé'}
+Résumé: ${compressAbstractForLlm(a.abstract, 850)}${meshLine}
 `;
 }).join('\n')}
 
 Réponds STRICTEMENT par un tableau JSON valide contenant exactement un objet par notice (avec l'index court ID_LOT dans "pmid") :
 [
-  {
-    "pmid": "1",
-    "status": "included",
-    "evidenceSnippet": "ECR évaluant la population cible avec résultats concordants."
-  },
-  {
-    "pmid": "2",
-    "status": "excluded",
-    "exclusionCategory": "preclinical",
-    "evidenceSnippet": "Étude exclusivement animale sur modèle murin."
-  }
+  { "pmid": "1", "status": "included" },
+  { "pmid": "2", "status": "excluded", "exclusionCategory": "preclinical", "evidenceSnippet": "Modèle murin exclusif." }
 ]`;
 
   const system =
@@ -2776,7 +2840,14 @@ Réponds STRICTEMENT au format JSON avec cette structure :
   "explanation": "Explication claire en 1 ou 2 phrases en français de l'ajustement apporté."
 }`;
 
-  const rawResponse = await queryAiModel(prompt, AUDIT_AGENT_SYSTEM_PROMPT, 'reasoning');
+  const refineSystemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook chargé d'affiner un cadrage PICO/PECO après audit.
+Règles impératives :
+- Rédige refinedPico en français médical naturel sans balises [Mesh]/[TiAb] ni opérateurs booléens.
+- N'active jamais un comparateur passif ni un axe NOT désactivé sauf bruit manifeste signalé.
+- Fournis des atomicConcepts normalisés sans jamais fabriquer de balise [Mesh] non vérifiée.
+- Réponds exclusivement en JSON valide.`;
+
+  const rawResponse = await queryAiModel(prompt, refineSystemPrompt, 'reasoning');
   if (!rawResponse || !rawResponse.trim()) {
     throw new Error("Le modèle IA a renvoyé une réponse vide lors de la suggestion d'affinage PICO.");
   }
@@ -3172,7 +3243,7 @@ Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets (avec l'ind
 ]`;
 
   const system = "Tu es un méthodologiste Cochrane strict. Tout domaine non documenté dans le résumé doit être coté 'moderate'. Réponds exclusivement avec un tableau JSON valide.";
-  const rawResponse = await queryAiModel(prompt, system, 'batch', abortSignal);
+  const rawResponse = await queryAiModel(prompt, system, 'batch', abortSignal, { maxOutputTokens: 4096 });
   if (abortSignal?.aborted) {
     throw createAbortError();
   }
@@ -3265,11 +3336,6 @@ Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets (avec l'ind
 
   if (resultMap.size === 0) {
     throw new Error("La réponse du modèle IA n'a pas pu être interprétée comme un JSON RoB 2 valide.");
-  }
-  if (resultMap.size < articles.length) {
-    throw new Error(
-      `Évaluation du risque de biais incomplète : ${resultMap.size} / ${articles.length} étude(s) couverte(s) par le modèle IA.`
-    );
   }
 
   return resultMap;

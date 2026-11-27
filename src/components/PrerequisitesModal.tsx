@@ -274,6 +274,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="password"
+                autoComplete="off"
+                spellCheck={false}
                 value={activeKey}
                 onChange={(e) => updateActiveKey(e.target.value)}
                 placeholder={activeTabMeta.placeholder}
@@ -347,6 +349,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
 
             <input
               type="password"
+              autoComplete="off"
+              spellCheck={false}
               value={ncbiKey}
               onChange={(e) => setNcbiKeyState(e.target.value)}
               placeholder={t.prerequisitesModal.ncbiPlaceholder}
@@ -394,6 +398,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 </label>
                 <input
                   type="text"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={hetopUser}
                   onChange={(e) => {
                     setHetopUser(e.target.value);
@@ -409,6 +415,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 </label>
                 <input
                   type="password"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={hetopPass}
                   onChange={(e) => {
                     setHetopPass(e.target.value);

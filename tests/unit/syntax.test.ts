@@ -865,13 +865,30 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         expect(rob?.studyDesign).toBe('rct');
         expect(rob?.overall).toBe('moderate');
 
-        // Réponse incomplète (2 études envoyées, 1 seule retournée) -> doit lever une erreur explicite (zéro repli heuristique)
+        // Tolérance partielle RoB 2 (2 études envoyées, 1 seule retournée) -> conserve l'évaluation valide sans gaspiller le lot payé
+        const partialRes = await aiEvaluateBatchRoB2([
+          { pmid: '42413768', title: 'Study 1', abstract: 'Abstract 1' },
+          { pmid: '42413769', title: 'Study 2', abstract: 'Abstract 2' }
+        ]);
+        expect(partialRes.size).toBe(1);
+        expect(partialRes.get('42413768')?.overall).toBe('moderate');
+        expect(partialRes.get('42413769')).toBeUndefined();
+
+        // Réponse totalement vide / invalide (0 étude exploitable) -> doit rejeter explicitement
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () =>
+            new Response(
+              JSON.stringify({ choices: [{ message: { content: '[]' } }] }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          )
+        );
         await expect(
           aiEvaluateBatchRoB2([
-            { pmid: '42413768', title: 'Study 1', abstract: 'Abstract 1' },
-            { pmid: '42413769', title: 'Study 2', abstract: 'Abstract 2' }
+            { pmid: '42413768', title: 'Study 1', abstract: 'Abstract 1' }
           ])
-        ).rejects.toThrow(/incomplète/i);
+        ).rejects.toThrow(/JSON RoB 2 valide/i);
       } finally {
         vi.unstubAllGlobals();
       }
