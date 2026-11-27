@@ -117,6 +117,17 @@ export interface TranslationDictionary {
     readonly refineDeactivatedBadge: string;
     readonly refineNoChangesNotice: string;
     readonly refinedSuccessBanner: string;
+    readonly patchOpsTitle: string;
+    readonly patchAppliedCountLabel: string;
+    readonly patchRejectedCountLabel: string;
+    readonly patchOpAddGroup: string;
+    readonly patchOpAddSynonyms: string;
+    readonly patchOpUpdateBroaderRoot: string;
+    readonly patchOpSetOperator: string;
+    readonly patchOpRemoveGroup: string;
+    readonly patchGuardrailTitle: string;
+    readonly patchIncrementalAppliedNotice: string;
+    readonly patchNoAppliedOpsNotice: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly saveBtn: string;
@@ -536,6 +547,17 @@ export const frDictionary: TranslationDictionary = {
     refineDeactivatedBadge: 'Axe désactivé',
     refineNoChangesNotice: 'Aucun champ textuel modifié : seul le profil de sensibilité ou les axes actifs sont ajustés.',
     refinedSuccessBanner: 'Descripteurs MeSH et équations PubMed, Embase et CENTRAL recalculés selon l\'audit.',
+    patchOpsTitle: 'Opérations atomiques proposées',
+    patchAppliedCountLabel: 'appliquée(s)',
+    patchRejectedCountLabel: 'bloquée(s) par garde-fou',
+    patchOpAddGroup: 'Ajout de concept',
+    patchOpAddSynonyms: 'Ajout de synonymes',
+    patchOpUpdateBroaderRoot: 'Élargissement MeSH',
+    patchOpSetOperator: 'Opérateur inter-groupes',
+    patchOpRemoveGroup: 'Retrait de concept',
+    patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
+    patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
+    patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     saveBtn: 'Sauvegarder',
@@ -963,6 +985,17 @@ export const enDictionary: TranslationDictionary = {
     refineDeactivatedBadge: 'Axis deactivated',
     refineNoChangesNotice: 'No text field changed: only sensitivity profile or active axes are adjusted.',
     refinedSuccessBanner: 'MeSH descriptors and PubMed, Embase, and CENTRAL equations recalculated from audit.',
+    patchOpsTitle: 'Proposed atomic operations',
+    patchAppliedCountLabel: 'applied',
+    patchRejectedCountLabel: 'blocked by guardrail',
+    patchOpAddGroup: 'Add concept',
+    patchOpAddSynonyms: 'Add synonyms',
+    patchOpUpdateBroaderRoot: 'Broader MeSH root',
+    patchOpSetOperator: 'Inter-group operator',
+    patchOpRemoveGroup: 'Remove concept',
+    patchGuardrailTitle: 'Operations blocked by methodological guardrails',
+    patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
+    patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     saveBtn: 'Save',

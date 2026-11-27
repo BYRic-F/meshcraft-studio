@@ -913,7 +913,7 @@ export default function EquationOutput({
                     return beforeVal !== afterVal || beforeAct !== afterAct;
                   });
 
-                  if (changedAxes.length === 0) {
+                  if (changedAxes.length === 0 && !pendingRefinement.patchPreview) {
                     return (
                       <div className="text-xs text-slate-600 italic">
                         {t.step2.refineNoChangesNotice}
@@ -967,6 +967,162 @@ export default function EquationOutput({
                   );
                 })()}
 
+                {pendingRefinement.patchPreview && (() => {
+                  const preview = pendingRefinement.patchPreview;
+                  const formatAxisBadge = (axis: 'P' | 'I' | 'C' | 'O' | 'NOT'): string =>
+                    axis === 'I' ? 'I/E' : axis;
+                  const findGroupMeta = (groupId: string): { axis?: 'P' | 'I' | 'C' | 'O' | 'NOT'; label?: string } => {
+                    const axesSource =
+                      preview.nextAxes.length > 0 ? preview.nextAxes : resultData.structuredAxes || [];
+                    for (const ax of axesSource) {
+                      const found = ax.groups.find((g) => g.id === groupId);
+                      if (found) {
+                        return { axis: ax.picoType, label: found.conceptEn || found.labelFr };
+                      }
+                    }
+                    return {};
+                  };
+                  const getOpLabel = (opType: typeof preview.appliedOps[number]['op']): string => {
+                    switch (opType) {
+                      case 'add_group':
+                        return t.step2.patchOpAddGroup;
+                      case 'add_synonyms':
+                        return t.step2.patchOpAddSynonyms;
+                      case 'update_broader_root':
+                        return t.step2.patchOpUpdateBroaderRoot;
+                      case 'set_axis_operator':
+                        return t.step2.patchOpSetOperator;
+                      case 'remove_group':
+                        return t.step2.patchOpRemoveGroup;
+                    }
+                  };
+                  const describeOp = (opItem: typeof preview.appliedOps[number]): { axisBadge?: string; detail: string } => {
+                    switch (opItem.op) {
+                      case 'add_group': {
+                        const syns = opItem.freeTermsEn.length > 0 ? ` (${opItem.freeTermsEn.join(', ')})` : '';
+                        return {
+                          axisBadge: formatAxisBadge(opItem.axis),
+                          detail: `${opItem.conceptEn}${syns}`
+                        };
+                      }
+                      case 'add_synonyms': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: `${meta.label ? `${meta.label}: ` : ''}${opItem.freeTermsEn.join(', ')}`
+                        };
+                      }
+                      case 'update_broader_root': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: `${meta.label ? `${meta.label} -> ` : ''}${opItem.broaderMeshRoot}`
+                        };
+                      }
+                      case 'set_axis_operator':
+                        return {
+                          axisBadge: formatAxisBadge(opItem.axis),
+                          detail: opItem.operator
+                        };
+                      case 'remove_group': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: meta.label || opItem.groupId
+                        };
+                      }
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded-lg bg-white border border-indigo-100 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            {t.step2.patchOpsTitle}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                              {preview.appliedOps.length} {t.step2.patchAppliedCountLabel}
+                            </span>
+                            {preview.rejectedOps.length > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                {preview.rejectedOps.length} {t.step2.patchRejectedCountLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {preview.appliedOps.length === 0 ? (
+                          <div className="text-xs text-slate-500 italic">
+                            {t.step2.patchNoAppliedOpsNotice}
+                          </div>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {preview.appliedOps.map((opItem, idx) => {
+                              const { axisBadge, detail } = describeOp(opItem);
+                              return (
+                                <li
+                                  key={`${opItem.op}-${idx}`}
+                                  className="flex flex-wrap items-center gap-1.5 text-xs text-slate-800"
+                                >
+                                  {axisBadge && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
+                                      {axisBadge}
+                                    </span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
+                                    {getOpLabel(opItem.op)}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-slate-700 break-all">
+                                    {detail}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+
+                      {preview.rejectedOps.length > 0 && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+                          <div className="text-[11px] font-bold text-amber-900">
+                            {t.step2.patchGuardrailTitle}
+                          </div>
+                          <ul className="space-y-1">
+                            {preview.rejectedOps.map((rej, idx) => {
+                              const { axisBadge, detail } = describeOp(rej.op);
+                              return (
+                                <li
+                                  key={`rej-${rej.op.op}-${idx}`}
+                                  className="text-xs text-amber-900 space-y-0.5"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {axisBadge && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono font-bold text-[10px]">
+                                        {axisBadge}
+                                      </span>
+                                    )}
+                                    <span className="font-semibold text-[11px]">
+                                      {getOpLabel(rej.op.op)}
+                                    </span>
+                                    <span className="font-mono text-[11px] break-all">
+                                      {detail}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-amber-800 pl-1">
+                                    {rej.reason}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
@@ -977,7 +1133,13 @@ export default function EquationOutput({
                   </button>
                   <button
                     type="button"
-                    disabled={isRefiningAudit}
+                    disabled={
+                      isRefiningAudit ||
+                      Boolean(
+                        pendingRefinement.patchPreview &&
+                          pendingRefinement.patchPreview.appliedOps.length === 0
+                      )
+                    }
                     onClick={() => void handleConfirmRefinement()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
                   >

@@ -11,12 +11,17 @@ import { LanguageProvider, useTranslation } from './i18n';
 
 import {
   runMultiAgentPipeline,
+  applyIncrementalPatchPipeline,
   PicoInputs,
   PipelineSettings,
   MappedBlock,
   CritiqueReport,
   normalizeAuditObservation
 } from './services/multiAgentWorkflow';
+import {
+  applyQueryPatchTransaction,
+  buildPicoPreviewFromAxes
+} from './services/queryPatchEngine';
 import { generatePrismaSummaryData } from './services/prismaReport';
 import { isHetopConfigured } from './services/hetopService';
 import { hasNcbiApiKey } from './services/pubmedApi';
@@ -24,6 +29,7 @@ import {
   checkLocalAiStatus,
   LocalModelStatus,
   aiRefinePicoFromAudit,
+  aiProposeQueryPatch,
   AuditRefinementResult,
   getAiConfig,
   resolveActiveModelForTask,
@@ -179,6 +185,36 @@ function MeSHcraftStudioShell() {
     setIsRefiningAudit(true);
     setErrorBanner(null);
     try {
+      if (resultData.structuredAxes && resultData.structuredAxes.length > 0) {
+        const proposal = await aiProposeQueryPatch(
+          resultData.structuredAxes,
+          currentReport,
+          picoInputs,
+          settings.activePico
+        );
+        const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
+        const patchPreview = applyQueryPatchTransaction(resultData.structuredAxes, proposal, {
+          initialComparatorActive
+        });
+        const refinedPico = buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs);
+        const nextActivePico = {
+          p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
+          i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
+          c: initialComparatorActive
+            ? true
+            : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
+          o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
+          not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
+        };
+        return {
+          refinedPico,
+          activePico: nextActivePico,
+          explanation: proposal.rationaleFr,
+          patchProposal: proposal,
+          patchPreview
+        };
+      }
+
       const refined = await aiRefinePicoFromAudit(
         picoInputs,
         settings.activePico || { p: true, i: true, c: false, o: true, not: false },
@@ -240,6 +276,50 @@ function MeSHcraftStudioShell() {
         changesSummary: diffParts.length > 0 ? diffParts.join(' ; ') : 'Ajustement des paramètres/axes actifs'
       }
     };
+
+    if (preview.patchProposal && resultData?.structuredAxes && resultData.structuredAxes.length > 0) {
+      setIsRefiningAudit(true);
+      try {
+        const patchOutcome = await applyIncrementalPatchPipeline({
+          currentResult: resultData,
+          picoInputs: preview.refinedPico,
+          settings: newSettings,
+          proposal: preview.patchProposal,
+          onStepProgress: (stepId: number, status: string, message: string) => {
+            setCurrentStep(stepId);
+            setStepLogs(prev => ({
+              ...prev,
+              [stepId]: { status, message }
+            }));
+          }
+        });
+        setPicoInputs(preview.refinedPico);
+        setSettings(newSettings);
+        setResultData(patchOutcome.result);
+        setScreenedArticles([]);
+        setRobEvaluations({});
+        setHydratedQuery('');
+        setCurrentStep(6);
+        setStepLogs(prev => ({
+          ...prev,
+          2: {
+            status: 'completed',
+            message: t.step2.patchIncrementalAppliedNotice
+              .replace('{applied}', String(patchOutcome.patchResult.appliedOps.length))
+              .replace('{dirty}', String(patchOutcome.patchResult.dirtyGroupIds.length))
+          }
+        }));
+        if (patchOutcome.result.critiqueReport?.auditError) {
+          setErrorBanner(patchOutcome.result.critiqueReport.auditError);
+        }
+        return true;
+      } catch (err: unknown) {
+        setErrorBanner(mapErrorToUserMessage(err));
+        return false;
+      } finally {
+        setIsRefiningAudit(false);
+      }
+    }
 
     setPicoInputs(preview.refinedPico);
     setSettings(newSettings);

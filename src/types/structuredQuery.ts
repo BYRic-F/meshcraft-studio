@@ -41,6 +41,49 @@ export interface CompiledAxisInventory {
   readonly tiabTermsEmitted: readonly string[];
 }
 
+export type QueryPatchOp =
+  | {
+      op: 'add_group';
+      axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+      labelFr: string;
+      conceptEn: string;
+      broaderMeshRoot: string | null;
+      kind: ConceptKind;
+      freeTermsEn: string[];
+    }
+  | {
+      op: 'add_synonyms';
+      groupId: string;
+      freeTermsEn: string[];
+    }
+  | {
+      op: 'update_broader_root';
+      groupId: string;
+      broaderMeshRoot: string;
+    }
+  | {
+      op: 'set_axis_operator';
+      axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+      operator: 'AND' | 'OR';
+    }
+  | {
+      op: 'remove_group';
+      groupId: string;
+      reason: string;
+    };
+
+export interface QueryPatchProposal {
+  rationaleFr: string;
+  operations: QueryPatchOp[];
+}
+
+export interface PatchApplicationResult {
+  nextAxes: StructuredAxis[];
+  appliedOps: QueryPatchOp[];
+  rejectedOps: Array<{ op: QueryPatchOp; reason: string }>;
+  dirtyGroupIds: string[];
+}
+
 const FRENCH_DIACRITICS_RE = /[àâäæçéèêëîïôöœùûüÿ]/i;
 const PRINTABLE_ASCII_RE = /^[\x20-\x7E]+$/;
 const FORBIDDEN_SEARCH_SYNTAX_CHARS_RE = /[,[\]"*]/;

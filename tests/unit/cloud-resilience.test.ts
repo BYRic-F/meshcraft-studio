@@ -17,6 +17,7 @@ import {
   aiScreenBatchArticles,
   aiEvaluateBatchRoB2,
   aiRefinePicoFromAudit,
+  aiProposeQueryPatch,
   saveAiConfig,
   clearAiScreeningCache,
   mapErrorToUserMessage
@@ -1378,6 +1379,111 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
       });
       expect(unauthRes.status).toBe(401);
+    });
+  });
+
+  // ===========================================================================
+  // BLOC 7 : Patch Atomique LLM (aiProposeQueryPatch) & Strict JSON Schema
+  // ===========================================================================
+  describe('7. aiProposeQueryPatch · Strict JSON Schema OpenAI & parsing défensif', () => {
+    it('envoie response_format.type === json_schema, strict: true, additionalProperties: false sur tous les objets et toutes les propriétés dans required, puis parse un patch valide', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-patch-schema',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+
+      const assertAllObjectsStrict = (node: unknown): void => {
+        if (!node || typeof node !== 'object') return;
+        const obj = node as Record<string, unknown>;
+        if (obj.type === 'object' && obj.properties && typeof obj.properties === 'object') {
+          expect(obj.additionalProperties).toBe(false);
+          const propKeys = Object.keys(obj.properties as Record<string, unknown>);
+          expect(Array.isArray(obj.required)).toBe(true);
+          const reqSet = new Set(obj.required as string[]);
+          for (const key of propKeys) {
+            expect(reqSet.has(key)).toBe(true);
+            assertAllObjectsStrict((obj.properties as Record<string, unknown>)[key]);
+          }
+        }
+        if (obj.items) {
+          assertAllObjectsStrict(obj.items);
+        }
+      };
+
+      let capturedBody: Record<string, unknown> = {};
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        capturedBody = parseBodyJson(init);
+        return makeOpenAiOk(
+          {
+            rationaleFr: 'Ajout de synonymes anglais manquants sur les inhibiteurs SGLT2.',
+            operations: [
+              {
+                op: 'add_synonyms',
+                axis: null,
+                groupId: 'i-1',
+                labelFr: null,
+                conceptEn: null,
+                broaderMeshRoot: null,
+                kind: null,
+                freeTermsEn: ['gliflozins', 'SGLT2i'],
+                operator: null,
+                reason: null
+              }
+            ]
+          },
+          { prompt_tokens: 210, completion_tokens: 65, total_tokens: 275 },
+          'gpt-4.1'
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const proposal = await aiProposeQueryPatch(
+        [
+          {
+            picoType: 'I',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              {
+                id: 'i-1',
+                labelFr: 'inhibiteurs SGLT2',
+                conceptEn: 'SGLT2 inhibitors',
+                broaderMeshRoot: 'Sodium-Glucose Transporter 2 Inhibitors',
+                kind: 'drug_class',
+                meshDescriptors: ['"Sodium-Glucose Transporter 2 Inhibitors"[Mesh]'],
+                scrTerms: [],
+                freeTermsEn: ['sglt2 inhibitors'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        ],
+        {
+          score: 82,
+          status: 'needs_refinement',
+          observations: [{ severity: 'warning', text: 'Ajouter les synonymes gliflozins et SGLT2i.' }],
+          recommendations: ['Ajouter gliflozins et SGLT2i dans l axe I.']
+        },
+        { p: 'Diabète type 2', i: 'inhibiteurs SGLT2', c: '', o: 'Mortalité' },
+        { p: true, i: true, c: false, o: true, not: false }
+      );
+
+      assertStrictJsonSchemaPayload(capturedBody);
+      const rf = capturedBody.response_format as Record<string, unknown>;
+      const js = rf.json_schema as Record<string, unknown>;
+      expect(rf.type).toBe('json_schema');
+      expect(js.strict).toBe(true);
+      assertAllObjectsStrict(js.schema);
+
+      expect(proposal.rationaleFr).toContain('synonymes anglais');
+      expect(proposal.operations).toHaveLength(1);
+      expect(proposal.operations[0]).toEqual({
+        op: 'add_synonyms',
+        groupId: 'i-1',
+        freeTermsEn: ['gliflozins', 'SGLT2i']
+      });
     });
   });
 });

@@ -17,7 +17,17 @@ import {
   PicoAxisRoleRust
 } from './rustEngineService';
 import { resolveStructuredAxisMesh } from './meshDatabase';
-import { StructuredAxis, CompiledAxisInventory } from '../types/structuredQuery';
+import {
+  StructuredAxis,
+  CompiledAxisInventory,
+  ConceptGroup,
+  QueryPatchProposal,
+  PatchApplicationResult
+} from '../types/structuredQuery';
+import {
+  applyQueryPatchTransaction,
+  resolveDirtyGroupsIncrementalWithMetadata
+} from './queryPatchEngine';
 import {
   aiExtractClinicalPico,
   aiNormalizePicoConcepts,
@@ -479,7 +489,89 @@ export async function runMultiAgentPipeline(
     `${liveResult.count.toLocaleString('fr-FR')} article(s) trouvé(s) sur PubMed${sampleNote}.`
   );
 
-  onStepProgress?.(5, 'running', 'Calcul de l\'indice PRESS déterministe & revue qualitative...');
+  const critiqueReport = await evaluateQueryPressAndAudit({
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks,
+    compiledInventory,
+    activeCoreAxesCount: coreConcepts.length,
+    liveResult,
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes: filteredConcepts.map((c) => ({ picoType: c.type, text: c.text })),
+    onStepProgress
+  });
+
+  const structuredAxes = mappedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  return {
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks,
+    structuredAxes,
+    compiledInventory,
+    droppedComparatorReason,
+    liveResult,
+    usedFallback: false,
+    critiqueReport
+  };
+}
+
+export type PipelineResultData = Awaited<ReturnType<typeof runMultiAgentPipeline>>;
+
+export interface ApplyIncrementalPatchPipelineInput {
+  readonly currentResult: PipelineResultData;
+  readonly picoInputs: PicoInputs;
+  readonly settings: PipelineSettings;
+  readonly proposal: QueryPatchProposal;
+  readonly onStepProgress?: (stepId: number, status: string, message: string) => void;
+  readonly resolverOverride?: (group: ConceptGroup) => Promise<ConceptGroup>;
+}
+
+export interface ApplyIncrementalPatchPipelineOutput {
+  readonly result: PipelineResultData;
+  readonly patchResult: PatchApplicationResult;
+  readonly rolledBackGroupIds: string[];
+}
+
+async function evaluateQueryPressAndAudit(params: {
+  pubmedQuery: string;
+  embaseQuery: string;
+  cochraneQuery: string;
+  mappedBlocks: MappedBlock[];
+  compiledInventory: readonly CompiledAxisInventory[];
+  activeCoreAxesCount: number;
+  liveResult: Awaited<ReturnType<typeof queryPubMedLive>>;
+  totalSynonyms: number;
+  picoInputs: PicoInputs;
+  activeBlocks: { p: boolean; i: boolean; c: boolean; o: boolean; not: boolean };
+  settings: PipelineSettings;
+  activeUserAxes: Array<{ picoType: 'P' | 'I' | 'C' | 'O' | 'NOT'; text: string }>;
+  onStepProgress?: (stepId: number, status: string, message: string) => void;
+}): Promise<CritiqueReport> {
+  const {
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks,
+    compiledInventory,
+    activeCoreAxesCount,
+    liveResult,
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes,
+    onStepProgress
+  } = params;
+
+  onStepProgress?.(5, 'running', "Calcul de l'indice PRESS déterministe & revue qualitative...");
   await new Promise((r) => setTimeout(r, 100));
 
   const sampleTitles = (liveResult.articles || []).map((a) => a.title).filter(Boolean);
@@ -498,13 +590,13 @@ export async function runMultiAgentPipeline(
     embaseQuery,
     cochraneQuery,
     blocks: mappedBlocks,
-    activeCoreAxesCount: coreConcepts.length,
+    activeCoreAxesCount,
     articleCount: liveResult.count,
     totalSynonyms,
     hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
     hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
     hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
-    activeUserAxes: filteredConcepts.map((c) => ({ picoType: c.type, text: c.text }))
+    activeUserAxes
   });
 
   const aiConfig = getAiConfig();
@@ -545,7 +637,8 @@ export async function runMultiAgentPipeline(
         sampleTitles,
         settings.previousAudit,
         liveResult.stratifiedSample,
-        meshResolutionByAxis
+        meshResolutionByAxis,
+        compiledInventory
       );
       if (aiCritique) {
         const finalized = finalizePressStatus(
@@ -605,22 +698,214 @@ export async function runMultiAgentPipeline(
         : 'Stratégie conforme';
 
   onStepProgress?.(5, 'completed', `Analyse terminée (${sourceLabel}). Statut PRESS : ${statusText}.`);
+  return critiqueReport;
+}
 
-  const structuredAxes = mappedBlocks
-    .map((b) => b.structuredAxis)
-    .filter((axis): axis is StructuredAxis => Boolean(axis));
+function buildUpdatedMappedBlocksFromAxes(
+  resolvedAxes: readonly StructuredAxis[],
+  previousBlocks: readonly MappedBlock[],
+  descriptorMetadataByAxis: ReadonlyMap<'P' | 'I' | 'C' | 'O' | 'NOT', ReadonlyMap<string, MeshDescriptorItem>>,
+  settings: PipelineSettings
+): MappedBlock[] {
+  const updatedBlocks: MappedBlock[] = [];
 
-  return {
+  for (const axis of resolvedAxes) {
+    if (!axis.active || axis.groups.length === 0) {
+      continue;
+    }
+
+    const existingBlock = previousBlocks.find((b) => b.picoType === axis.picoType);
+    const mergedMetaMap = new Map<string, MeshDescriptorItem>();
+
+    if (existingBlock?.descriptorMetadata) {
+      const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+        existingBlock.descriptorMetadata instanceof Map
+          ? existingBlock.descriptorMetadata.entries()
+          : Object.entries(existingBlock.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+      for (const [key, item] of rawEntries) {
+        if (item && typeof item === 'object') {
+          mergedMetaMap.set(key, item);
+        }
+      }
+    }
+
+    for (const item of existingBlock?.descriptors || []) {
+      if (item.descriptor && !mergedMetaMap.has(item.descriptor)) {
+        mergedMetaMap.set(item.descriptor, item);
+      }
+    }
+
+    const newlyResolvedMeta = descriptorMetadataByAxis.get(axis.picoType);
+    if (newlyResolvedMeta) {
+      for (const [key, item] of newlyResolvedMeta.entries()) {
+        mergedMetaMap.set(key, item);
+      }
+    }
+
+    const activeGroups = axis.groups.filter((g) => !g.excludedByCochraneDefault);
+    const groupsForSummary = activeGroups.length > 0 ? activeGroups : axis.groups;
+
+    const descriptors: MeshDescriptorItem[] = [];
+    const seenDesc = new Set<string>();
+    for (const group of groupsForSummary) {
+      for (const descName of group.meshDescriptors) {
+        if (seenDesc.has(descName)) continue;
+        seenDesc.add(descName);
+        const meta = mergedMetaMap.get(descName);
+        if (meta) {
+          descriptors.push(meta);
+        } else {
+          descriptors.push({
+            descriptor: descName,
+            meshId: 'D-MeSH',
+            noExp: false,
+            isMajor: false
+          });
+        }
+      }
+    }
+
+    const entryTerms = Array.from(
+      new Set(groupsForSummary.flatMap((g) => [...g.freeTermsEn, ...g.scrTerms]))
+    );
+    const originalText = groupsForSummary
+      .map((g) => (g.labelFr || g.conceptEn).trim())
+      .filter(Boolean)
+      .join(', ');
+
+    const inferred = inferDeterministicAxisQualification(axis.picoType, originalText);
+    const isNotAxis = axis.picoType === 'NOT';
+    const explicitQualifiers =
+      !isNotAxis && axis.picoType !== 'C' ? [...(settings.qualifiers || [])] : [];
+    const mergedQualifiers = existingBlock?.selectedQualifiers
+      ? [...existingBlock.selectedQualifiers]
+      : Array.from(new Set([...explicitQualifiers, ...inferred.impliedSubheadings]));
+
+    const primaryDescriptor =
+      descriptors[0]?.descriptor ||
+      groupsForSummary[0]?.conceptEn ||
+      existingBlock?.descriptor ||
+      originalText;
+    const primaryMeshId =
+      descriptors[0]?.meshId ||
+      (groupsForSummary.some((g) => g.scrTerms.length > 0) ? 'Concept-SCR' : 'Concept-Libre');
+
+    updatedBlocks.push({
+      picoType: axis.picoType,
+      originalText: originalText || existingBlock?.originalText || primaryDescriptor,
+      descriptor: primaryDescriptor,
+      meshId: primaryMeshId,
+      descriptors,
+      entryTerms,
+      truncationTerms: existingBlock?.truncationTerms || [],
+      selectedQualifiers: mergedQualifiers,
+      allowedSubheadings: existingBlock?.allowedSubheadings || [],
+      axisRole: existingBlock?.axisRole ?? normalizeToRustAxisRole(axis.picoType, inferred.axisRole),
+      impliedSubheadings: existingBlock?.impliedSubheadings ?? inferred.impliedSubheadings,
+      isPharmacologicalSubstance:
+        existingBlock?.isPharmacologicalSubstance ??
+        groupsForSummary.every((g) => g.kind === 'drug_inn'),
+      structuredAxis: axis,
+      descriptorMetadata: Object.fromEntries(mergedMetaMap.entries())
+    });
+  }
+
+  return updatedBlocks;
+}
+
+/**
+ * Applique un patch atomique sur les axes existants, résout uniquement les groupes dirty
+ * (avec cliquet anti-régression MeSH), recompile les équations et relance PubMed + PRESS + Audit.
+ */
+export async function applyIncrementalPatchPipeline(
+  input: ApplyIncrementalPatchPipelineInput
+): Promise<ApplyIncrementalPatchPipelineOutput> {
+  const { currentResult, picoInputs, settings, proposal, onStepProgress, resolverOverride } = input;
+
+  const previousAxes: StructuredAxis[] =
+    currentResult.structuredAxes && currentResult.structuredAxes.length > 0
+      ? currentResult.structuredAxes
+      : currentResult.mappedBlocks
+          .map((b) => b.structuredAxis)
+          .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  onStepProgress?.(2, 'running', 'Application du patch atomique & résolution incrémentale NLM...');
+
+  const patchResult = applyQueryPatchTransaction(previousAxes, proposal, {
+    initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim())
+  });
+
+  const {
+    resolvedAxes,
+    rolledBackGroupIds,
+    resolvedCount,
+    descriptorMetadataByAxis
+  } = await resolveDirtyGroupsIncrementalWithMetadata(previousAxes, patchResult, resolverOverride);
+
+  const updatedBlocks = buildUpdatedMappedBlocksFromAxes(
+    resolvedAxes,
+    currentResult.mappedBlocks,
+    descriptorMetadataByAxis,
+    settings
+  );
+
+  const totalDescriptors = updatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
+  const totalSynonyms = updatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
+  onStepProgress?.(
+    2,
+    'completed',
+    `${resolvedCount} groupe(s) résolu(s) de manière incrémentale (${totalDescriptors} descripteur(s) MeSH, ${totalSynonyms} termes).`
+  );
+
+  onStepProgress?.(3, 'running', 'Recompilation algébrique Rust/WASM...');
+  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(
+    updatedBlocks,
+    settings
+  );
+  onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases recompilées.');
+
+  onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match)...");
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  onStepProgress?.(
+    4,
+    'completed',
+    `${liveResult.count.toLocaleString('fr-FR')} article(s) trouvé(s) sur PubMed.`
+  );
+
+  const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
+  const activeCoreAxesCount = updatedBlocks.filter((b) => b.picoType !== 'NOT').length;
+
+  const critiqueReport = await evaluateQueryPressAndAudit({
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
-    mappedBlocks,
-    structuredAxes,
+    mappedBlocks: updatedBlocks,
     compiledInventory,
-    droppedComparatorReason,
+    activeCoreAxesCount,
     liveResult,
-    usedFallback: false,
-    critiqueReport
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes: updatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
+    onStepProgress
+  });
+
+  return {
+    result: {
+      pubmedQuery,
+      embaseQuery,
+      cochraneQuery,
+      mappedBlocks: updatedBlocks,
+      structuredAxes: resolvedAxes,
+      compiledInventory,
+      droppedComparatorReason: currentResult.droppedComparatorReason,
+      liveResult,
+      usedFallback: false,
+      critiqueReport
+    },
+    patchResult,
+    rolledBackGroupIds
   };
 }
 

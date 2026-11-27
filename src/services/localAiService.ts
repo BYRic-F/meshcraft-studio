@@ -16,7 +16,15 @@ import {
   normalizeAuditObservations,
   stripLeadingObservationEmojis
 } from './rustEngineService';
-import { ConceptKind, isValidEnglishSearchTerm } from '../types/structuredQuery';
+import {
+  CompiledAxisInventory,
+  ConceptKind,
+  PatchApplicationResult,
+  QueryPatchOp,
+  QueryPatchProposal,
+  StructuredAxis,
+  isValidEnglishSearchTerm
+} from '../types/structuredQuery';
 import {
   BibliographicSource,
   StudyIdentifiers,
@@ -731,6 +739,78 @@ const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   }
 };
 
+export const QUERY_PATCH_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'query_patch_proposal',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      rationaleFr: { type: 'string' },
+      operations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            op: {
+              type: 'string',
+              enum: [
+                'add_group',
+                'add_synonyms',
+                'update_broader_root',
+                'set_axis_operator',
+                'remove_group'
+              ]
+            },
+            axis: {
+              type: ['string', 'null'],
+              enum: ['P', 'I', 'C', 'O', 'NOT', null]
+            },
+            groupId: { type: ['string', 'null'] },
+            labelFr: { type: ['string', 'null'] },
+            conceptEn: { type: ['string', 'null'] },
+            broaderMeshRoot: { type: ['string', 'null'] },
+            kind: {
+              type: ['string', 'null'],
+              enum: [
+                'condition',
+                'demographic',
+                'drug_class',
+                'drug_inn',
+                'procedure',
+                'outcome',
+                null
+              ]
+            },
+            freeTermsEn: {
+              type: ['array', 'null'],
+              items: { type: 'string' }
+            },
+            operator: {
+              type: ['string', 'null'],
+              enum: ['AND', 'OR', null]
+            },
+            reason: { type: ['string', 'null'] }
+          },
+          required: [
+            'op',
+            'axis',
+            'groupId',
+            'labelFr',
+            'conceptEn',
+            'broaderMeshRoot',
+            'kind',
+            'freeTermsEn',
+            'operator',
+            'reason'
+          ]
+        }
+      }
+    },
+    required: ['rationaleFr', 'operations']
+  }
+};
+
 const REFINE_PICO_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   name: 'pico_audit_refinement',
   schema: {
@@ -1268,6 +1348,233 @@ export interface AxisMeshResolutionSummary {
   readonly unresolvedTerms: readonly string[];
 }
 
+const ADD_SUGGESTION_VERB_RE =
+  /\b(ajouter|ajoutez|ajout\s+d['e]|inclure|incluez|inclusion\s+d['e]|manquant[es]?|absent[es]?|add|adding|consider\s+adding|include|including|missing)\b/i;
+
+const ADD_GENERIC_STOPWORDS = new Set<string>([
+  'terme',
+  'termes',
+  'synonyme',
+  'synonymes',
+  'descripteur',
+  'descripteurs',
+  'troncature',
+  'troncatures',
+  'balise',
+  'balises',
+  'requete',
+  'equation',
+  'pubmed',
+  'mesh',
+  'tiab',
+  'pour',
+  'dans',
+  'avec',
+  'sans',
+  'comme',
+  'autres',
+  'autre',
+  'aussi',
+  'egalement',
+  'plus',
+  'term',
+  'terms',
+  'synonym',
+  'synonyms',
+  'descriptor',
+  'descriptors',
+  'truncation',
+  'query',
+  'axis',
+  'axes',
+  'from',
+  'with',
+  'into',
+  'also',
+  'such'
+]);
+
+function normalizeAuditTerm(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/["'«»`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function extractAddCandidatesFromText(text: string): string[] {
+  const rawCandidates: string[] = [];
+  const patterns: RegExp[] = [
+    /"([^"\n]{2,80})"/g,
+    /`([^`\n]{2,80})`/g,
+    /«([^»\n]{2,80})»/g,
+    /(?:^|[\s(])'([^'\n]{3,80})'(?=[\s.,;:)!?]|$)/g,
+    /([A-Za-z0-9_*-]{2,60})\s*\[(?:Mesh|mh|nm|TiAb|tiab|tw)(?::[^\]]+)?\]/gi,
+    /\b([A-Za-z0-9-]{4,}\*)/g
+  ];
+
+  for (const re of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const candidate = (match[1] ?? '').trim();
+      if (candidate.length >= 2) {
+        rawCandidates.push(candidate);
+      }
+    }
+  }
+
+  if (rawCandidates.length === 0) {
+    const afterVerbMatch =
+      /(?:ajouter|ajoutez|ajout\s+d['e]|inclure|incluez|inclusion\s+d['e]|manquant[es]?|absent[es]?|add|adding|consider\s+adding|include|including|missing)\s+([^.;!\n]+)/i.exec(
+        text
+      );
+    if (afterVerbMatch) {
+      const words = afterVerbMatch[1].match(/\b[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9-]{3,}\b/g) ?? [];
+      for (const word of words) {
+        const folded = word
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        if (!ADD_GENERIC_STOPWORDS.has(folded)) {
+          rawCandidates.push(word);
+        }
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of rawCandidates) {
+    const norm = normalizeAuditTerm(candidate);
+    if (norm.length >= 2 && !seen.has(norm)) {
+      seen.add(norm);
+      unique.push(norm);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Réconcilie les observations et recommandations d'audit avec les termes réellement émis
+ * dans l'équation PubMed et l'inventaire compilé, afin d'éliminer les suggestions d'ajout redondantes.
+ */
+export function reconcileAuditWithQuery(
+  audit: { observations: AuditObservationEntry[]; recommendations: string[] },
+  pubmedQuery: string,
+  compiledInventory?: readonly CompiledAxisInventory[]
+): { observations: AuditObservationEntry[]; recommendations: string[] } {
+  const coveredTerms = new Set<string>();
+  const coveredStems = new Set<string>();
+
+  const registerCoveredTerm = (raw: string): void => {
+    const norm = normalizeAuditTerm(raw);
+    if (!norm) return;
+    coveredTerms.add(norm);
+    if (norm.includes('/')) {
+      const rootPart = norm.split('/')[0]?.trim();
+      if (rootPart) coveredTerms.add(rootPart);
+    }
+    if (norm.endsWith('*')) {
+      const stem = norm.slice(0, -1).trim();
+      if (stem.length >= 5) {
+        coveredStems.add(stem);
+      }
+      if (stem) {
+        coveredTerms.add(stem);
+      }
+    }
+  };
+
+  let quotedMatch: RegExpExecArray | null;
+  const quotedRe = /"([^"]+)"/g;
+  while ((quotedMatch = quotedRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(quotedMatch[1]);
+  }
+
+  let taggedMatch: RegExpExecArray | null;
+  const taggedRe = /([A-Za-z0-9_*\/-]+)\s*\[[^\]]+\]/g;
+  while ((taggedMatch = taggedRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(taggedMatch[1]);
+  }
+
+  let truncMatch: RegExpExecArray | null;
+  const truncRe = /\b([A-Za-z0-9-]{5,}\*)/g;
+  while ((truncMatch = truncRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(truncMatch[1]);
+  }
+
+  for (const token of pubmedQuery.split(/[\s()[\]"]+/)) {
+    if (token.length >= 3 && !/^(?:AND|OR|NOT)$/i.test(token)) {
+      registerCoveredTerm(token);
+    }
+  }
+
+  for (const axisEntry of compiledInventory ?? []) {
+    for (const term of axisEntry.meshTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.scrTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.twTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.tiabTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.truncationsEmitted) registerCoveredTerm(term);
+  }
+
+  const isCandidateCovered = (candidateNorm: string): boolean => {
+    if (!candidateNorm) return false;
+    if (candidateNorm.endsWith('*')) {
+      const stem = candidateNorm.slice(0, -1).trim();
+      if (coveredTerms.has(candidateNorm) || coveredTerms.has(stem) || coveredStems.has(stem)) {
+        return true;
+      }
+      if (stem.length >= 5) {
+        for (const existing of coveredTerms) {
+          if (existing.startsWith(stem)) return true;
+        }
+      }
+      return false;
+    }
+
+    if (coveredTerms.has(candidateNorm)) {
+      return true;
+    }
+    for (const stem of coveredStems) {
+      if (stem.length >= 5 && candidateNorm.startsWith(stem)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const shouldDropRedundantAddText = (text: string): boolean => {
+    if (!ADD_SUGGESTION_VERB_RE.test(text)) {
+      return false;
+    }
+    const candidates = extractAddCandidatesFromText(text);
+    if (candidates.length === 0) {
+      return false;
+    }
+    return candidates.every(isCandidateCovered);
+  };
+
+  const filteredObservations = audit.observations.filter((obs) => {
+    if (typeof obs === 'string') {
+      return !shouldDropRedundantAddText(obs);
+    }
+    if (obs.severity === 'warning') {
+      return !shouldDropRedundantAddText(obs.text);
+    }
+    return true;
+  });
+
+  const filteredRecommendations = audit.recommendations.filter(
+    (rec) => !shouldDropRedundantAddText(rec)
+  );
+
+  return {
+    observations: filteredObservations,
+    recommendations: filteredRecommendations
+  };
+}
+
 /**
  * AGENT D'AUDIT MÉTHODOLOGIQUE : Évaluation qualitative selon PRESS 2015, PRISMA-S et Cochrane Handbook
  */
@@ -1279,7 +1586,8 @@ export async function aiAuditAndCritiqueQuery(
   sampleArticleTitles: string[],
   previousAudit?: PreviousAuditContext,
   stratifiedTitles?: StratifiedTitleSample,
-  meshResolutionByAxis?: readonly AxisMeshResolutionSummary[]
+  meshResolutionByAxis?: readonly AxisMeshResolutionSummary[],
+  compiledInventory?: readonly CompiledAxisInventory[]
 ): Promise<(CritiqueReport & { observations: AuditObservationItem[] }) | null> {
   const hasStratified =
     Boolean(stratifiedTitles) &&
@@ -1347,6 +1655,27 @@ ${
         ].join('\n')
       : '';
 
+  const compiledInventorySection =
+    compiledInventory && compiledInventory.length > 0
+      ? [
+          `INVENTAIRE COMPILÉ EXACT PAR AXE (TERMES DÉJÀ ÉMIS DANS L'ÉQUATION) :`,
+          ...compiledInventory.map((entry) => {
+            const unresolved =
+              meshResolutionByAxis?.find((m) => m.axis === entry.axis)?.unresolvedTerms ?? [];
+            return [
+              `- Axe ${entry.axis} :`,
+              `  * meshTermsEmitted: [${entry.meshTermsEmitted.join(', ')}]`,
+              `  * scrTermsEmitted: [${entry.scrTermsEmitted.join(', ')}]`,
+              `  * twTermsEmitted: [${entry.twTermsEmitted.join(', ')}]`,
+              `  * truncationsEmitted: [${entry.truncationsEmitted.join(', ')}]`,
+              `  * tiabTermsEmitted: [${entry.tiabTermsEmitted.join(', ')}]`,
+              `  * unresolvedTerms: [${unresolved.join(', ')}]`
+            ].join('\n');
+          }),
+          `INTERDICTION FORMELLE : Ne recommande JAMAIS d'ajouter un terme, descripteur [Mesh], [nm], [tw], [tiab] ou troncature déjà émis dans l'inventaire compilé ci-dessus.`
+        ].join('\n')
+      : '';
+
   const prompt = `Audite la stratégie de recherche PubMed ci-dessous selon la grille PRESS 2015, les recommandations PRISMA-S et le Cochrane Handbook.
 
 CADRAGE CLINIQUE PICO/PECO :
@@ -1362,7 +1691,7 @@ ${pubmedQuery}
 """
 
 DESCRIPTEURS MeSH ACTIFS : [${mappedDescriptors.join(', ')}]
-${meshResolutionSection ? `${meshResolutionSection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
+${meshResolutionSection ? `${meshResolutionSection}\n` : ''}${compiledInventorySection ? `${compiledInventorySection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
 ${formattedSampleSection}
 ${deltaSection}
 GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
@@ -1428,12 +1757,265 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
         .filter((r) => r.length > 0)
     : [];
 
+  const reconciled = reconcileAuditWithQuery(
+    {
+      observations: normalizedObservations,
+      recommendations: cleanRecommendations
+    },
+    pubmedQuery,
+    compiledInventory
+  );
+
+  const reconciledObservations: AuditObservationItem[] = reconciled.observations.map((obs) =>
+    typeof obs === 'string' ? { severity: 'info', text: obs } : obs
+  );
+
   return {
     score: typeof parsed.score === 'number' ? Math.min(100, Math.max(0, parsed.score)) : 0,
-    observations: normalizedObservations,
-    recommendations: cleanRecommendations,
+    observations: reconciledObservations,
+    recommendations: reconciled.recommendations,
     source: 'openai',
     evaluatorModel: structuredResult.modelUsed
+  };
+}
+
+const VALID_PATCH_AXES = new Set<'P' | 'I' | 'C' | 'O' | 'NOT'>(['P', 'I', 'C', 'O', 'NOT']);
+const VALID_PATCH_CONCEPT_KINDS = new Set<ConceptKind>([
+  'condition',
+  'demographic',
+  'drug_class',
+  'drug_inn',
+  'procedure',
+  'outcome'
+]);
+
+function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
+  if (!Array.isArray(rawOps)) return [];
+  const ops: QueryPatchOp[] = [];
+
+  for (const item of rawOps) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const op = raw.op;
+
+    if (op === 'add_group') {
+      const axis = raw.axis;
+      const labelFr = typeof raw.labelFr === 'string' ? raw.labelFr.trim() : '';
+      const conceptEn = typeof raw.conceptEn === 'string' ? raw.conceptEn.trim() : '';
+      const kind = raw.kind;
+      const broaderMeshRoot =
+        typeof raw.broaderMeshRoot === 'string' && raw.broaderMeshRoot.trim().length > 0
+          ? raw.broaderMeshRoot.trim()
+          : null;
+      const freeTermsEn = Array.isArray(raw.freeTermsEn)
+        ? raw.freeTermsEn
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter((t) => t.length > 0 && isValidEnglishSearchTerm(t))
+        : [];
+
+      if (
+        typeof axis === 'string' &&
+        VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT') &&
+        labelFr.length > 0 &&
+        conceptEn.length > 0 &&
+        isValidEnglishSearchTerm(conceptEn) &&
+        typeof kind === 'string' &&
+        VALID_PATCH_CONCEPT_KINDS.has(kind as ConceptKind)
+      ) {
+        ops.push({
+          op: 'add_group',
+          axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
+          labelFr,
+          conceptEn,
+          broaderMeshRoot,
+          kind: kind as ConceptKind,
+          freeTermsEn
+        });
+      }
+      continue;
+    }
+
+    if (op === 'add_synonyms') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const freeTermsEn = Array.isArray(raw.freeTermsEn)
+        ? raw.freeTermsEn
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter((t) => t.length > 0 && isValidEnglishSearchTerm(t))
+        : [];
+      if (groupId.length > 0 && freeTermsEn.length > 0) {
+        ops.push({
+          op: 'add_synonyms',
+          groupId,
+          freeTermsEn
+        });
+      }
+      continue;
+    }
+
+    if (op === 'update_broader_root') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const broaderMeshRoot =
+        typeof raw.broaderMeshRoot === 'string' ? raw.broaderMeshRoot.trim() : '';
+      if (groupId.length > 0 && broaderMeshRoot.length > 0) {
+        ops.push({
+          op: 'update_broader_root',
+          groupId,
+          broaderMeshRoot
+        });
+      }
+      continue;
+    }
+
+    if (op === 'set_axis_operator') {
+      const axis = raw.axis;
+      const operator = raw.operator;
+      if (
+        typeof axis === 'string' &&
+        VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT') &&
+        (operator === 'AND' || operator === 'OR')
+      ) {
+        ops.push({
+          op: 'set_axis_operator',
+          axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
+          operator
+        });
+      }
+      continue;
+    }
+
+    if (op === 'remove_group') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+      if (groupId.length > 0 && reason.length > 0) {
+        ops.push({
+          op: 'remove_group',
+          groupId,
+          reason
+        });
+      }
+    }
+  }
+
+  return ops;
+}
+
+/**
+ * AGENT DE PATCH ATOMIQUE : Propose des opérations atomiques typées sur l'AST structuré (PICO/PECO)
+ * à partir d'un rapport d'audit PRESS 2015, sans réécrire ni perdre les groupes existants.
+ */
+export async function aiProposeQueryPatch(
+  structuredAxes: readonly StructuredAxis[],
+  auditReport: CritiqueReport,
+  picoContext: { p: string; i: string; c: string; o: string; not?: string },
+  activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean }
+): Promise<QueryPatchProposal> {
+  const formattedObservations = normalizeAuditObservations(auditReport.observations)
+    .map((o) => `- [${o.severity.toUpperCase()}] ${o.text}`)
+    .join('\n');
+
+  const serializedAxes = structuredAxes
+    .map((axis) => {
+      const groupsDesc =
+        axis.groups.length > 0
+          ? axis.groups
+              .map(
+                (g) =>
+                  `    - id="${g.id}" | labelFr="${g.labelFr}" | conceptEn="${g.conceptEn}" | kind="${g.kind}" | lockedByUser=${Boolean(g.lockedByUser)} | broaderMeshRoot=${g.broaderMeshRoot ? `"${g.broaderMeshRoot}"` : 'null'} | meshDescriptors=[${g.meshDescriptors.join(', ')}] | scrDescriptors=[${g.scrTerms.join(', ')}] | freeTermsEn=[${g.freeTermsEn.join(', ')}]`
+              )
+              .join('\n')
+          : '    (aucun groupe)';
+      return `- Axe ${axis.picoType} (actif=${axis.active}, operator="${axis.interGroupOperator}") :\n${groupsDesc}`;
+    })
+    .join('\n');
+
+  const activeSummary = activePico
+    ? `P=${activePico.p !== false}, I=${activePico.i !== false}, C=${Boolean(activePico.c)}, O=${activePico.o !== false}, NOT=${Boolean(activePico.not)}`
+    : 'Déterminé par les axes structurés';
+
+  const prompt = `Propose un patch atomique ciblé sur les axes structurés ci-dessous pour corriger les défauts identifiés par l'audit PRESS 2015.
+
+CADRAGE CLINIQUE PICO/PECO :
+- P : "${picoContext.p}"
+- I : "${picoContext.i}"
+- C : "${picoContext.c}"
+- O : "${picoContext.o}"
+- NOT : "${picoContext.not || ''}"
+- Axes actifs : ${activeSummary}
+
+AXES STRUCTURÉS ACTUELS (avec IDs stables) :
+${serializedAxes}
+
+OBSERVATIONS DE L'AUDIT (${auditReport.score}/100) :
+${formattedObservations || '(aucune)'}
+
+RECOMMANDATIONS DE L'AUDIT :
+${auditReport.recommendations.map((r) => `- ${r}`).join('\n') || '(aucune)'}
+
+RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
+1. N'émets QUE des opérations nécessaires et ciblées ; renvoie \`operations: []\` si aucune modification structurelle n'est requise.
+2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou un groupe du comparateur actif \`C\`.
+3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
+4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
+5. Pour les champs non applicables à une opération, passe \`null\`.`;
+
+  const systemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook générant des patches atomiques typés sur un AST de requête médicale.
+Réponds exclusivement en JSON valide conforme au schéma strict.`;
+
+  const config = getAiConfig();
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
+  }
+
+  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  let structuredResult: OpenAiStructuredResult<{
+    rationaleFr?: unknown;
+    operations?: unknown;
+  }>;
+
+  try {
+    structuredResult = await callOpenAiStructured(
+      {
+        apiKey: cleanKey,
+        model: primaryModel,
+        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        systemPrompt,
+        prompt,
+        jsonSchema: QUERY_PATCH_JSON_SCHEMA,
+        maxCompletionTokens: 2048,
+        timeoutMs: 35000
+      },
+      (raw) =>
+        extractJsonFromLlmResponse<{
+          rationaleFr?: unknown;
+          operations?: unknown;
+        }>(raw)
+    );
+  } catch (err: unknown) {
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error('Le modèle IA a renvoyé une réponse vide lors de la génération du patch.');
+      }
+      throw new Error("Le patch JSON renvoyé par l'IA n'a pas pu être interprété.");
+    }
+    throw new Error(mapErrorToUserMessage(err));
+  }
+
+  const parsed = structuredResult.data;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error("Le patch JSON renvoyé par l'IA n'a pas pu être interprété.");
+  }
+
+  const rationaleFr =
+    typeof parsed.rationaleFr === 'string' && parsed.rationaleFr.trim().length > 0
+      ? parsed.rationaleFr.trim()
+      : 'Ajustement structurel ciblé selon les observations PRESS.';
+
+  return {
+    rationaleFr,
+    operations: parseQueryPatchOperations(parsed.operations)
   };
 }
 
@@ -1922,6 +2504,8 @@ export interface AuditRefinementResult {
   qualifications?: PicoSemanticQualifications;
   strategy?: 'sensitive' | 'balanced' | 'specific';
   explanation: string;
+  readonly patchProposal?: QueryPatchProposal;
+  readonly patchPreview?: PatchApplicationResult;
 }
 
 function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
