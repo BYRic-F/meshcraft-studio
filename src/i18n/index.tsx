@@ -111,6 +111,7 @@ export interface TranslationDictionary {
     readonly refinePreviewTitle: string;
     readonly refineApplyBtn: string;
     readonly refineCancelBtn: string;
+    readonly refineCloseBtn: string;
     readonly refineBeforeLabel: string;
     readonly refineAfterLabel: string;
     readonly refineActivatedBadge: string;
@@ -128,6 +129,7 @@ export interface TranslationDictionary {
     readonly patchGuardrailTitle: string;
     readonly patchIncrementalAppliedNotice: string;
     readonly patchNoAppliedOpsNotice: string;
+    readonly patchNoChangesCompliantNotice: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly saveBtn: string;
@@ -541,6 +543,7 @@ export const frDictionary: TranslationDictionary = {
     refinePreviewTitle: 'Aperçu des ajustements proposés (Avant / Après)',
     refineApplyBtn: 'Appliquer et recalculer',
     refineCancelBtn: 'Annuler',
+    refineCloseBtn: 'Fermer',
     refineBeforeLabel: 'Avant',
     refineAfterLabel: 'Après',
     refineActivatedBadge: 'Axe activé',
@@ -558,6 +561,7 @@ export const frDictionary: TranslationDictionary = {
     patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
     patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
+    patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     saveBtn: 'Sauvegarder',
@@ -979,6 +983,7 @@ export const enDictionary: TranslationDictionary = {
     refinePreviewTitle: 'Proposed PICO adjustments preview (Before / After)',
     refineApplyBtn: 'Apply and recalculate',
     refineCancelBtn: 'Cancel',
+    refineCloseBtn: 'Close',
     refineBeforeLabel: 'Before',
     refineAfterLabel: 'After',
     refineActivatedBadge: 'Axis activated',
@@ -996,6 +1001,7 @@ export const enDictionary: TranslationDictionary = {
     patchGuardrailTitle: 'Operations blocked by methodological guardrails',
     patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
+    patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     saveBtn: 'Save',

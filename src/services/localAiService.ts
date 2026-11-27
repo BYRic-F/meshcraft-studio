@@ -1493,7 +1493,7 @@ export function reconcileAuditWithQuery(
   }
 
   let taggedMatch: RegExpExecArray | null;
-  const taggedRe = /([A-Za-z0-9_*\/-]+)\s*\[[^\]]+\]/g;
+  const taggedRe = /([A-Za-z0-9_*/-]+)\s*\[[^\]]+\]/g;
   while ((taggedMatch = taggedRe.exec(pubmedQuery)) !== null) {
     registerCoveredTerm(taggedMatch[1]);
   }
@@ -1587,7 +1587,8 @@ export async function aiAuditAndCritiqueQuery(
   previousAudit?: PreviousAuditContext,
   stratifiedTitles?: StratifiedTitleSample,
   meshResolutionByAxis?: readonly AxisMeshResolutionSummary[],
-  compiledInventory?: readonly CompiledAxisInventory[]
+  compiledInventory?: readonly CompiledAxisInventory[],
+  deterministicPressAlerts?: readonly string[]
 ): Promise<(CritiqueReport & { observations: AuditObservationItem[] }) | null> {
   const hasStratified =
     Boolean(stratifiedTitles) &&
@@ -1676,6 +1677,14 @@ ${
         ].join('\n')
       : '';
 
+  const deterministicPressSection =
+    deterministicPressAlerts && deterministicPressAlerts.length > 0
+      ? [
+          `ALERTES DÉTERMINISTES PRESS ACTIVES (POINTS PRIORITAIRES À TRAITER DANS L'AUDIT) :`,
+          ...deterministicPressAlerts.map((alert) => `- ${alert}`)
+        ].join('\n')
+      : '';
+
   const prompt = `Audite la stratégie de recherche PubMed ci-dessous selon la grille PRESS 2015, les recommandations PRISMA-S et le Cochrane Handbook.
 
 CADRAGE CLINIQUE PICO/PECO :
@@ -1691,7 +1700,7 @@ ${pubmedQuery}
 """
 
 DESCRIPTEURS MeSH ACTIFS : [${mappedDescriptors.join(', ')}]
-${meshResolutionSection ? `${meshResolutionSection}\n` : ''}${compiledInventorySection ? `${compiledInventorySection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
+${meshResolutionSection ? `${meshResolutionSection}\n` : ''}${compiledInventorySection ? `${compiledInventorySection}\n` : ''}${deterministicPressSection ? `${deterministicPressSection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
 ${formattedSampleSection}
 ${deltaSection}
 GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
@@ -1934,6 +1943,14 @@ export async function aiProposeQueryPatch(
     ? `P=${activePico.p !== false}, I=${activePico.i !== false}, C=${Boolean(activePico.c)}, O=${activePico.o !== false}, NOT=${Boolean(activePico.not)}`
     : 'Déterminé par les axes structurés';
 
+  const deterministicPressAlerts = (auditReport.pressBreakdown || [])
+    .filter((item) => item.status === 'warning' || item.status === 'penalty')
+    .map((item) => `- [${item.status.toUpperCase()}] ${item.label} : ${item.detail}`);
+  const deterministicAlertsSection =
+    deterministicPressAlerts.length > 0
+      ? `\nALERTES DÉTERMINISTES PRESS ACTIVES (À TRAITER PRIORITAIREMENT SI UNE OPÉRATION ATOMIQUE PEUT LES CORRIGER) :\n${deterministicPressAlerts.join('\n')}\n`
+      : '';
+
   const prompt = `Propose un patch atomique ciblé sur les axes structurés ci-dessous pour corriger les défauts identifiés par l'audit PRESS 2015.
 
 CADRAGE CLINIQUE PICO/PECO :
@@ -1946,7 +1963,7 @@ CADRAGE CLINIQUE PICO/PECO :
 
 AXES STRUCTURÉS ACTUELS (avec IDs stables) :
 ${serializedAxes}
-
+${deterministicAlertsSection}
 OBSERVATIONS DE L'AUDIT (${auditReport.score}/100) :
 ${formattedObservations || '(aucune)'}
 

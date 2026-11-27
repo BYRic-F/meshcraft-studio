@@ -7,6 +7,10 @@ import {
   MappedBlock,
   runMultiAgentPipeline
 } from '../../src/services/multiAgentWorkflow';
+import {
+  evaluatePressIndexDeterministic,
+  findMissingUserTermsInQuery
+} from '../../src/services/rustEngineService';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -751,6 +755,249 @@ describe('StructuredAxis, Garde-Fou Anglais, SCR NLM & Démographie Cochrane', (
         expect((q.match(/\(/g) || []).length).toBe((q.match(/\)/g) || []).length);
         expect((q.match(/"/g) || []).length % 2).toBe(0);
       }
+    });
+
+    it('n\'émet jamais "Anticoagulants"[Mesh] ni anticoagulant*[tiab] en double sur I et C (collision AOD vs AVK) et ne signale pas "antivitamines" comme manquant', () => {
+      const blocksWithSharedBroader: MappedBlock[] = [
+        {
+          picoType: 'P',
+          originalText: 'Fibrillation auriculaire',
+          descriptor: 'Atrial Fibrillation',
+          meshId: 'D001281',
+          descriptors: [{ descriptor: 'Atrial Fibrillation', meshId: 'D001281', noExp: false, isMajor: false }],
+          entryTerms: ['atrial fibrillation'],
+          axisRole: 'population',
+          structuredAxis: {
+            picoType: 'P',
+            active: true,
+            interGroupOperator: 'AND',
+            groups: [
+              {
+                id: 'p-1',
+                labelFr: 'fibrillation auriculaire',
+                conceptEn: 'Atrial Fibrillation',
+                kind: 'condition',
+                meshDescriptors: ['Atrial Fibrillation'],
+                scrTerms: [],
+                freeTermsEn: ['atrial fibrillation'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        },
+        {
+          picoType: 'I',
+          originalText: 'Anticoagulants oraux directs (apixaban, rivaroxaban)',
+          descriptor: 'Anticoagulants',
+          meshId: 'D000925',
+          descriptors: [
+            { descriptor: 'Anticoagulants', meshId: 'D000925', noExp: false, isMajor: false },
+            { descriptor: 'Rivaroxaban', meshId: 'D000068899', noExp: false, isMajor: false }
+          ],
+          entryTerms: ['direct oral anticoagulants', 'doac', 'anticoagulants', 'apixaban', 'rivaroxaban'],
+          axisRole: 'drug_inn_list',
+          structuredAxis: {
+            picoType: 'I',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              {
+                id: 'i-1',
+                labelFr: 'anticoagulants oraux directs',
+                conceptEn: 'direct oral anticoagulants',
+                broaderMeshRoot: 'Anticoagulants',
+                kind: 'drug_class',
+                meshDescriptors: ['Anticoagulants'],
+                scrTerms: [],
+                freeTermsEn: ['direct oral anticoagulants', 'doac', 'anticoagulants'],
+                resolutionState: 'mesh'
+              },
+              {
+                id: 'i-2',
+                labelFr: 'apixaban',
+                conceptEn: 'Apixaban',
+                kind: 'drug_inn',
+                lockedByUser: true,
+                meshDescriptors: [],
+                scrTerms: ['apixaban'],
+                freeTermsEn: ['apixaban'],
+                resolutionState: 'supplementary_concept'
+              },
+              {
+                id: 'i-3',
+                labelFr: 'rivaroxaban',
+                conceptEn: 'Rivaroxaban',
+                kind: 'drug_inn',
+                lockedByUser: true,
+                meshDescriptors: ['Rivaroxaban'],
+                scrTerms: [],
+                freeTermsEn: ['rivaroxaban'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        },
+        {
+          picoType: 'C',
+          originalText: 'Antivitamines K (warfarine)',
+          descriptor: 'Anticoagulants',
+          meshId: 'D000925',
+          descriptors: [
+            { descriptor: 'Anticoagulants', meshId: 'D000925', noExp: false, isMajor: false },
+            { descriptor: 'Warfarin', meshId: 'D014859', noExp: false, isMajor: false }
+          ],
+          entryTerms: ['vitamin k antagonists', 'vka', 'anticoagulants', 'warfarin'],
+          axisRole: 'comparator',
+          structuredAxis: {
+            picoType: 'C',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              {
+                id: 'c-1',
+                labelFr: 'antivitamines K',
+                conceptEn: 'vitamin k antagonists',
+                broaderMeshRoot: 'Anticoagulants',
+                kind: 'drug_class',
+                meshDescriptors: ['Anticoagulants'],
+                scrTerms: [],
+                freeTermsEn: ['vitamin k antagonists', 'vka', 'anticoagulants'],
+                resolutionState: 'mesh'
+              },
+              {
+                id: 'c-2',
+                labelFr: 'warfarine',
+                conceptEn: 'Warfarin',
+                kind: 'drug_inn',
+                lockedByUser: true,
+                meshDescriptors: ['Warfarin'],
+                scrTerms: [],
+                freeTermsEn: ['warfarin'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        },
+        {
+          picoType: 'O',
+          originalText: 'AVC ischémique',
+          descriptor: 'Stroke',
+          meshId: 'D020521',
+          descriptors: [{ descriptor: 'Stroke', meshId: 'D020521', noExp: false, isMajor: false }],
+          entryTerms: ['ischemic stroke'],
+          axisRole: 'pathology_outcome',
+          structuredAxis: {
+            picoType: 'O',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              {
+                id: 'o-1',
+                labelFr: 'AVC ischémique',
+                conceptEn: 'Ischemic Stroke',
+                kind: 'outcome',
+                meshDescriptors: ['Stroke'],
+                scrTerms: [],
+                freeTermsEn: ['ischemic stroke'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        }
+      ];
+
+      const compiled = buildQuerySyntax(blocksWithSharedBroader, {
+        strategy: 'balanced',
+        useTruncation: true
+      });
+
+      // 1. Aucune émission de "Anticoagulants"[Mesh] ni anticoagulant*[tiab] sur I ou C
+      expect(compiled.pubmedQuery).not.toContain('"Anticoagulants"[Mesh]');
+      expect(compiled.pubmedQuery.toLowerCase()).not.toContain('anticoagulant*[tiab]');
+
+      // 2. Les termes spécifiques et DCI de I et C sont intégralement préservés
+      expect(compiled.pubmedQuery).toContain('"direct oral anticoagulants"[tiab]');
+      expect(compiled.pubmedQuery).toContain('"doac"[tiab]');
+      expect(compiled.pubmedQuery).toContain('"apixaban"[nm]');
+      expect(compiled.pubmedQuery).toContain('"Rivaroxaban"[Mesh]');
+      expect(compiled.pubmedQuery).toContain('"vitamin k antagonists"[tiab]');
+      expect(compiled.pubmedQuery).toContain('"vka"[tiab]');
+      expect(compiled.pubmedQuery).toContain('"Warfarin"[Mesh]');
+
+      // 3. L'inventaire compilé ne partage aucun [Mesh] entre I et C
+      const iInv = compiled.compiledInventory.find((inv) => inv.axis === 'I');
+      const cInv = compiled.compiledInventory.find((inv) => inv.axis === 'C');
+      expect(iInv?.meshTermsEmitted).not.toContain('"Anticoagulants"[Mesh]');
+      expect(cInv?.meshTermsEmitted).not.toContain('"Anticoagulants"[Mesh]');
+
+      // 4. Contrôle couverture des termes saisis : zéro faux positif sur "antivitamines"
+      const missingTerms = findMissingUserTermsInQuery(
+        [
+          { picoType: 'P', text: 'Fibrillation auriculaire' },
+          { picoType: 'I', text: 'Anticoagulants oraux directs (apixaban, rivaroxaban)' },
+          { picoType: 'C', text: 'Antivitamines K (warfarine)' },
+          { picoType: 'O', text: 'AVC ischémique' }
+        ],
+        blocksWithSharedBroader,
+        compiled.pubmedQuery
+      );
+      expect(missingTerms.map((t) => t.toLowerCase())).not.toContain('antivitamines');
+      expect(missingTerms).toEqual([]);
+
+      // 5. PRESS déterministe : pas d'alerte de collision I ∩ C une fois dédupliqué,
+      // mais remonte bien une alerte si une collision subsiste dans l'inventaire.
+      const cleanPress = evaluatePressIndexDeterministic({
+        pubmedQuery: compiled.pubmedQuery,
+        embaseQuery: compiled.embaseQuery,
+        cochraneQuery: compiled.cochraneQuery,
+        blocks: blocksWithSharedBroader,
+        activeCoreAxesCount: 4,
+        articleCount: 420,
+        totalSynonyms: 10,
+        hasActiveComparator: true,
+        hasActiveNot: false,
+        compiledInventory: compiled.compiledInventory
+      });
+      expect(
+        cleanPress.observations.some((o) =>
+          (typeof o === 'string' ? o : o.text).includes('Collision booléenne I ∩ C')
+        )
+      ).toBe(false);
+
+      const collidingPress = evaluatePressIndexDeterministic({
+        pubmedQuery: compiled.pubmedQuery,
+        embaseQuery: compiled.embaseQuery,
+        cochraneQuery: compiled.cochraneQuery,
+        blocks: blocksWithSharedBroader,
+        activeCoreAxesCount: 4,
+        articleCount: 13828,
+        totalSynonyms: 10,
+        hasActiveComparator: true,
+        hasActiveNot: false,
+        compiledInventory: [
+          {
+            axis: 'I',
+            meshTermsEmitted: ['"Anticoagulants"[Mesh]'],
+            scrTermsEmitted: [],
+            twTermsEmitted: [],
+            truncationsEmitted: [],
+            tiabTermsEmitted: []
+          },
+          {
+            axis: 'C',
+            meshTermsEmitted: ['"Anticoagulants"[Mesh]'],
+            scrTermsEmitted: [],
+            twTermsEmitted: [],
+            truncationsEmitted: [],
+            tiabTermsEmitted: []
+          }
+        ]
+      });
+      expect(
+        collidingPress.observations.some((o) =>
+          (typeof o === 'string' ? o : o.text).includes('Collision booléenne I ∩ C')
+        )
+      ).toBe(true);
     });
   });
 });

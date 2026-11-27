@@ -898,6 +898,14 @@ export default function EquationOutput({
                 </div>
 
                 {(() => {
+                  const isZeroAppliedPatch = Boolean(
+                    pendingRefinement.patchPreview &&
+                      pendingRefinement.patchPreview.appliedOps.length === 0
+                  );
+                  if (isZeroAppliedPatch) {
+                    return null;
+                  }
+
                   const axesList: ReadonlyArray<{ readonly key: 'p' | 'i' | 'c' | 'o' | 'not'; readonly badge: string }> = [
                     { key: 'p', badge: 'P' },
                     { key: 'i', badge: 'I/E' },
@@ -1054,8 +1062,13 @@ export default function EquationOutput({
                         </div>
 
                         {preview.appliedOps.length === 0 ? (
-                          <div className="text-xs text-slate-500 italic">
-                            {t.step2.patchNoAppliedOpsNotice}
+                          <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>
+                              {preview.rejectedOps.length > 0
+                                ? t.step2.patchNoAppliedOpsNotice
+                                : t.step2.patchNoChangesCompliantNotice}
+                            </span>
                           </div>
                         ) : (
                           <ul className="space-y-1.5">
@@ -1124,28 +1137,35 @@ export default function EquationOutput({
                 })()}
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPendingRefinement(null)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
-                  >
-                    {t.step2.refineCancelBtn}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      isRefiningAudit ||
-                      Boolean(
-                        pendingRefinement.patchPreview &&
-                          pendingRefinement.patchPreview.appliedOps.length === 0
-                      )
-                    }
-                    onClick={() => void handleConfirmRefinement()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{t.step2.refineApplyBtn}</span>
-                  </button>
+                  {pendingRefinement.patchPreview &&
+                  pendingRefinement.patchPreview.appliedOps.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPendingRefinement(null)}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {t.step2.refineCloseBtn}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRefinement(null)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                      >
+                        {t.step2.refineCancelBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRefiningAudit}
+                        onClick={() => void handleConfirmRefinement()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t.step2.refineApplyBtn}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

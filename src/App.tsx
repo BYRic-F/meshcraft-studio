@@ -196,16 +196,21 @@ function MeSHcraftStudioShell() {
         const patchPreview = applyQueryPatchTransaction(resultData.structuredAxes, proposal, {
           initialComparatorActive
         });
-        const refinedPico = buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs);
-        const nextActivePico = {
-          p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
-          i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
-          c: initialComparatorActive
-            ? true
-            : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
-          o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
-          not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
-        };
+        const hasApplicableOps = patchPreview.appliedOps.length > 0;
+        const refinedPico = hasApplicableOps
+          ? buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs)
+          : { ...picoInputs };
+        const nextActivePico = hasApplicableOps
+          ? {
+              p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
+              i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
+              c: initialComparatorActive
+                ? true
+                : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
+              o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
+              not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
+            }
+          : settings.activePico;
         return {
           refinedPico,
           activePico: nextActivePico,

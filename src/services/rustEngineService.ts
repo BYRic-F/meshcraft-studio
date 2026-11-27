@@ -6,6 +6,8 @@
 import { queryPubMedLive } from './pubmedApi';
 import { searchNcbiMesh, AtomicConceptInput } from './meshDatabase';
 import {
+  CompiledAxisInventory,
+  ConceptGroup,
   ConceptKind,
   StructuredAxis,
   isValidEnglishSearchTerm,
@@ -1124,7 +1126,8 @@ export interface PressCriterionScore {
 export interface PressAuditBlockInput {
   readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
   readonly originalText?: string;
-  readonly descriptors: ReadonlyArray<{ readonly meshId: string }>;
+  readonly descriptors: ReadonlyArray<{ readonly meshId: string; readonly descriptor?: string }>;
+  readonly structuredAxis?: StructuredAxis;
 }
 
 export interface PressAuditInput {
@@ -1138,6 +1141,7 @@ export interface PressAuditInput {
   readonly hasActiveComparator: boolean;
   readonly hasActiveNot: boolean;
   readonly hasStrictHumansFilter?: boolean;
+  readonly compiledInventory?: readonly CompiledAxisInventory[];
   readonly activeUserAxes?: ReadonlyArray<{
     readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
     readonly text: string;
@@ -1397,6 +1401,49 @@ function normalizeAsciiLower(value: string): string {
     .trim();
 }
 
+function isConceptGroupCoveredInQuery(group: ConceptGroup, normalizedQuery: string): boolean {
+  const candidates = [
+    ...group.meshDescriptors,
+    ...group.scrTerms,
+    ...group.freeTermsEn,
+    group.conceptEn
+  ];
+  for (const raw of candidates) {
+    const norm = normalizeAsciiLower(raw);
+    if (!norm) continue;
+    if (normalizedQuery.includes(norm)) return true;
+    const words = norm.split(/[\s/'’"-]+/).filter((w) => w.length >= 5);
+    if (words.length > 0 && words.every((w) => normalizedQuery.includes(w.slice(0, 5)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTokenCoveredByResolvedGroups(
+  normToken: string,
+  groups: readonly ConceptGroup[],
+  normalizedQuery: string
+): boolean {
+  for (const group of groups) {
+    if (group.excludedByCochraneDefault) continue;
+    if (!isConceptGroupCoveredInQuery(group, normalizedQuery)) continue;
+    const labelTokens = normalizeAsciiLower(group.labelFr)
+      .split(/[\s,;()/'’"-]+/)
+      .filter((t) => t.length >= 4);
+    if (
+      labelTokens.some(
+        (lt) =>
+          lt === normToken ||
+          (lt.length >= 5 && normToken.length >= 5 && (lt.startsWith(normToken.slice(0, 5)) || normToken.startsWith(lt.slice(0, 5))))
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Détecte de façon algorithmique (zéro dictionnaire médical en dur) les termes significatifs
  * saisis par l'utilisateur (notamment les molécules DCI en `-ine`, `-ol`, etc. ou clauses non couvertes)
@@ -1419,6 +1466,7 @@ export function findMissingUserTermsInQuery(
 
     const blockForAxis = blocks.find((b) => b.picoType === axis.picoType);
     const resolvedDescriptorsCount = blockForAxis ? blockForAxis.descriptors.length : 0;
+    const axisGroups = blockForAxis?.structuredAxis?.groups ?? [];
 
     for (const clause of rawClauses) {
       const tokens = clause
@@ -1434,8 +1482,12 @@ export function findMissingUserTermsInQuery(
       if (meaningfulTokens.length === 0) continue;
 
       const clauseMatchedInQuery = meaningfulTokens.some((tok) => {
-        const stem = normalizeAsciiLower(tok).slice(0, 5);
-        return stem.length >= 5 && normalizedQuery.includes(stem);
+        const norm = normalizeAsciiLower(tok);
+        const stem = norm.slice(0, 5);
+        return (
+          (stem.length >= 5 && normalizedQuery.includes(stem)) ||
+          isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+        );
       });
 
       for (const tok of meaningfulTokens) {
@@ -1443,7 +1495,11 @@ export function findMissingUserTermsInQuery(
         const stem = norm.slice(0, 5);
         const isInnLike = INN_OR_COGNATE_SUFFIX_RE.test(norm);
 
-        if (isInnLike && !normalizedQuery.includes(stem)) {
+        if (
+          isInnLike &&
+          !normalizedQuery.includes(stem) &&
+          !isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+        ) {
           if (!missing.some((m) => normalizeAsciiLower(m) === norm)) {
             missing.push(tok);
           }
@@ -1453,7 +1509,10 @@ export function findMissingUserTermsInQuery(
       if (!clauseMatchedInQuery && resolvedDescriptorsCount < rawClauses.length) {
         const fallbackTok = meaningfulTokens.find((tok) => {
           const norm = normalizeAsciiLower(tok);
-          return !normalizedQuery.includes(norm.slice(0, 5));
+          return (
+            !normalizedQuery.includes(norm.slice(0, 5)) &&
+            !isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+          );
         });
         if (fallbackTok && !missing.some((m) => normalizeAsciiLower(m) === normalizeAsciiLower(fallbackTok))) {
           missing.push(fallbackTok);
@@ -1463,6 +1522,71 @@ export function findMissingUserTermsInQuery(
   }
 
   return missing;
+}
+
+function normalizeMeshTagToBaseDescriptor(rawTag: string): string {
+  return rawTag
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/"/g, '')
+    .split('/')[0]
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Détecte une collision booléenne I ∩ C (descripteur MeSH identique émis simultanément
+ * sur l'axe Intervention I et sur l'axe Comparateur C actif).
+ */
+export function detectInterventionComparatorCollision(
+  blocks: readonly PressAuditBlockInput[],
+  compiledInventory?: readonly CompiledAxisInventory[]
+): string[] {
+  const iInv = compiledInventory?.find((inv) => inv.axis === 'I');
+  const cInv = compiledInventory?.find((inv) => inv.axis === 'C');
+
+  if (iInv && cInv) {
+    const iMeshMap = new Map<string, string>();
+    for (const tag of iInv.meshTermsEmitted) {
+      const base = normalizeMeshTagToBaseDescriptor(tag);
+      if (base) {
+        const display = tag.replace(/\[[^\]]+\]/g, '').replace(/"/g, '').split('/')[0].trim();
+        iMeshMap.set(base, display);
+      }
+    }
+    const collisions: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of cInv.meshTermsEmitted) {
+      const base = normalizeMeshTagToBaseDescriptor(tag);
+      if (base && iMeshMap.has(base) && !seen.has(base)) {
+        seen.add(base);
+        collisions.push(iMeshMap.get(base) || base);
+      }
+    }
+    return collisions;
+  }
+
+  const iBlock = blocks.find((b) => b.picoType === 'I');
+  const cBlock = blocks.find((b) => b.picoType === 'C');
+  if (!iBlock || !cBlock) return [];
+
+  const iSet = new Map<string, string>();
+  for (const d of iBlock.descriptors) {
+    if (d.descriptor && d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+      iSet.set(d.descriptor.trim().toLowerCase(), d.descriptor.trim());
+    }
+  }
+  const collisions: string[] = [];
+  const seen = new Set<string>();
+  for (const d of cBlock.descriptors) {
+    if (d.descriptor && d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+      const norm = d.descriptor.trim().toLowerCase();
+      if (iSet.has(norm) && !seen.has(norm)) {
+        seen.add(norm);
+        collisions.push(iSet.get(norm) || d.descriptor.trim());
+      }
+    }
+  }
+  return collisions;
 }
 
 /**
@@ -1683,6 +1807,17 @@ export function evaluatePressIndexDeterministic(input: PressAuditInput): Critiqu
   if (hasStrictHumansInQuery) {
     cochranePenalty += 5;
     cochraneNotes.push('Filtre "Humans"[mh] strict : privilégier l\'exclusion animale non destructive Cochrane.');
+  }
+
+  const icCollisions =
+    input.hasActiveComparator && hasCompiledC
+      ? detectInterventionComparatorCollision(input.blocks, input.compiledInventory)
+      : [];
+  if (icCollisions.length > 0) {
+    cochranePenalty += 10;
+    const collisionMsg = `Collision booléenne I ∩ C : descripteur(s) MeSH générique(s) partagé(s) entre Intervention et Comparateur (${icCollisions.join(', ')}), ce qui neutralise l'axe C.`;
+    cochraneNotes.push(collisionMsg);
+    observations.push({ severity: 'warning', text: collisionMsg });
   }
 
   const cochraneScore = Math.max(0, 15 - cochranePenalty);

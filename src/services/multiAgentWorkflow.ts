@@ -596,8 +596,13 @@ async function evaluateQueryPressAndAudit(params: {
     hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
     hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
     hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
+    compiledInventory,
     activeUserAxes
   });
+
+  const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
+    .filter((item) => item.status === 'warning' || item.status === 'penalty')
+    .map((item) => `${item.label} : ${item.detail}`);
 
   const aiConfig = getAiConfig();
   const providerLabel = getActiveProviderLabel(aiConfig, 'reasoning');
@@ -638,7 +643,8 @@ async function evaluateQueryPressAndAudit(params: {
         settings.previousAudit,
         liveResult.stratifiedSample,
         meshResolutionByAxis,
-        compiledInventory
+        compiledInventory,
+        deterministicPressAlerts
       );
       if (aiCritique) {
         const finalized = finalizePressStatus(
@@ -960,6 +966,191 @@ function toEmbaseDate(isoOrSlashDate: string): string {
   return isoOrSlashDate;
 }
 
+function extractGenericCollisionStem(descriptorNorm: string): string {
+  const words = descriptorNorm.split(/\s+/).filter(Boolean);
+  if (words.length !== 1) return '';
+  const word = words[0];
+  if (word.length < 6) return '';
+  return word.endsWith('s') ? word.slice(0, -1) : word;
+}
+
+function isBareGenericTermOfDescriptor(term: string, sharedNorm: string, sharedStem: string): boolean {
+  const clean = term.trim().toLowerCase();
+  if (!clean) return false;
+  if (clean === sharedNorm) return true;
+  if (sharedStem && !clean.includes(' ')) {
+    if (clean === sharedStem || clean === `${sharedStem}s` || clean.startsWith(sharedStem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function axisHasSpecificTermsBeyondDescriptor(
+  block: MappedBlock,
+  sharedNorm: string,
+  sharedStem: string
+): boolean {
+  if (block.structuredAxis) {
+    const activeGroups = block.structuredAxis.groups.filter((g) => !g.excludedByCochraneDefault);
+    for (const g of activeGroups) {
+      if (g.kind === 'drug_inn') return true;
+      if (g.scrTerms.length > 0) return true;
+      if (g.meshDescriptors.some((d) => d.trim().toLowerCase() !== sharedNorm)) return true;
+      if (g.freeTermsEn.some((t) => !isBareGenericTermOfDescriptor(t, sharedNorm, sharedStem))) return true;
+    }
+    return false;
+  }
+
+  if (block.descriptors.some((d) => d.descriptor.trim().toLowerCase() !== sharedNorm)) return true;
+  if (block.entryTerms.some((t) => !isBareGenericTermOfDescriptor(t, sharedNorm, sharedStem))) return true;
+  return false;
+}
+
+function axisUsesDescriptorAsGenericFallback(block: MappedBlock, sharedNorm: string): boolean {
+  if (!block.structuredAxis) return true;
+  return block.structuredAxis.groups.some((g) => {
+    if (g.excludedByCochraneDefault) return false;
+    const hasDesc = g.meshDescriptors.some((d) => d.trim().toLowerCase() === sharedNorm);
+    if (!hasDesc) return false;
+    const broaderMatches = (g.broaderMeshRoot || '').trim().toLowerCase() === sharedNorm;
+    const conceptDiffers = g.conceptEn.trim().toLowerCase() !== sharedNorm;
+    return broaderMatches || conceptDiffers;
+  });
+}
+
+function stripCollidingDescriptorsFromBlock(
+  block: MappedBlock,
+  collidingNorms: ReadonlyMap<string, string>
+): MappedBlock {
+  if (collidingNorms.size === 0) return block;
+
+  const isBareColliding = (term: string): boolean => {
+    for (const [sharedNorm, sharedStem] of collidingNorms.entries()) {
+      if (isBareGenericTermOfDescriptor(term, sharedNorm, sharedStem)) return true;
+    }
+    return false;
+  };
+
+  const nextDescriptors = block.descriptors.filter(
+    (d) => !collidingNorms.has(d.descriptor.trim().toLowerCase())
+  );
+  const nextEntryTerms = block.entryTerms.filter((t) => !isBareColliding(t));
+
+  if (!block.structuredAxis) {
+    return {
+      ...block,
+      descriptors: nextDescriptors,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const nextGroups = block.structuredAxis.groups.map((g) => {
+    const filteredMesh = g.meshDescriptors.filter(
+      (d) => !collidingNorms.has(d.trim().toLowerCase())
+    );
+    const meshRemoved = filteredMesh.length !== g.meshDescriptors.length;
+    const filteredFree = g.freeTermsEn.filter((t) => !isBareColliding(t));
+    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length) {
+      return g;
+    }
+    const nextState: 'mesh' | 'supplementary_concept' | 'free_text' =
+      filteredMesh.length > 0
+        ? 'mesh'
+        : g.scrTerms.length > 0
+          ? 'supplementary_concept'
+          : 'free_text';
+    return {
+      ...g,
+      meshDescriptors: filteredMesh,
+      freeTermsEn: filteredFree,
+      resolutionState: nextState
+    };
+  });
+
+  return {
+    ...block,
+    descriptors: nextDescriptors,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Résout de manière déterministe les collisions booléennes I ∩ C :
+ * lorsqu'un axe I et un axe C actifs partagent le même descripteur MeSH générique
+ * issu d'un fallback broaderMeshRoot alors que chaque axe possède ses propres DCI/termes spécifiques,
+ * ce descripteur dupliqué (et son radical générique nu) est retiré des deux axes en conflit.
+ */
+export function deduplicateInterventionComparatorCollisions(
+  mappedBlocks: readonly MappedBlock[]
+): MappedBlock[] {
+  const iBlock = mappedBlocks.find((b) => b.picoType === 'I');
+  const cBlock = mappedBlocks.find((b) => b.picoType === 'C');
+  if (!iBlock || !cBlock) return [...mappedBlocks];
+
+  const cInferred = inferDeterministicAxisQualification(
+    cBlock.picoType,
+    cBlock.originalText || cBlock.descriptor
+  );
+  const cRole = cBlock.axisRole ?? (cInferred.axisRole as PicoAxisRoleRust);
+  if (cRole === ('passive_comparator' as PicoAxisRoleRust)) {
+    return [...mappedBlocks];
+  }
+
+  const collectMeshNorms = (block: MappedBlock): Set<string> => {
+    const norms = new Set<string>();
+    if (block.structuredAxis) {
+      for (const g of block.structuredAxis.groups) {
+        if (g.excludedByCochraneDefault) continue;
+        for (const d of g.meshDescriptors) {
+          const norm = d.trim().toLowerCase();
+          if (norm) norms.add(norm);
+        }
+      }
+    } else {
+      for (const d of block.descriptors) {
+        if (d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+          const norm = d.descriptor.trim().toLowerCase();
+          if (norm) norms.add(norm);
+        }
+      }
+    }
+    return norms;
+  };
+
+  const iMeshes = collectMeshNorms(iBlock);
+  const cMeshes = collectMeshNorms(cBlock);
+
+  const collidingToStrip = new Map<string, string>();
+  for (const sharedNorm of iMeshes) {
+    if (!cMeshes.has(sharedNorm)) continue;
+    const sharedStem = extractGenericCollisionStem(sharedNorm);
+    const isGenericFallback =
+      axisUsesDescriptorAsGenericFallback(iBlock, sharedNorm) ||
+      axisUsesDescriptorAsGenericFallback(cBlock, sharedNorm);
+    const bothHaveSpecificTerms =
+      axisHasSpecificTermsBeyondDescriptor(iBlock, sharedNorm, sharedStem) &&
+      axisHasSpecificTermsBeyondDescriptor(cBlock, sharedNorm, sharedStem);
+    if (isGenericFallback && bothHaveSpecificTerms) {
+      collidingToStrip.set(sharedNorm, sharedStem);
+    }
+  }
+
+  if (collidingToStrip.size === 0) {
+    return [...mappedBlocks];
+  }
+
+  return mappedBlocks.map((block) =>
+    block.picoType === 'I' || block.picoType === 'C'
+      ? stripCollidingDescriptorsFromBlock(block, collidingToStrip)
+      : block
+  );
+}
+
 /**
  * GÉNÉRATEUR D'ÉQUATIONS BOOLÉENNES MÉDICALES DE HAUT NIVEAU (PRISMA-S / PRESS)
  * Délègue la compilation algébrique de chaque axe PICO au moteur pur `compileAxisBlockRust` :
@@ -971,6 +1162,7 @@ function toEmbaseDate(isoOrSlashDate: string): string {
 export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: PipelineSettings) {
   const mode = settings.strategy || 'balanced';
   const useTrunc = settings.useTruncation !== false;
+  const sanitizedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
 
   const pubmedPositiveParts: string[] = [];
   const corePositiveParts: string[] = [];
@@ -983,7 +1175,7 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
   const cochraneNotParts: string[] = [];
   const compiledInventory: CompiledAxisInventory[] = [];
 
-  mappedBlocks.forEach((block) => {
+  sanitizedBlocks.forEach((block) => {
     const inferred = inferDeterministicAxisQualification(
       block.picoType,
       block.originalText || block.descriptor
