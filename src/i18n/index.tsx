@@ -130,6 +130,7 @@ export interface TranslationDictionary {
     readonly patchIncrementalAppliedNotice: string;
     readonly patchNoAppliedOpsNotice: string;
     readonly patchNoChangesCompliantNotice: string;
+    readonly patchStabilizedBadge: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly saveBtn: string;
@@ -562,6 +563,7 @@ export const frDictionary: TranslationDictionary = {
     patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
     patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
+    patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     saveBtn: 'Sauvegarder',
@@ -1002,6 +1004,7 @@ export const enDictionary: TranslationDictionary = {
     patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
     patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
+    patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     saveBtn: 'Save',

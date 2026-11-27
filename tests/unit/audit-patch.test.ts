@@ -4,6 +4,7 @@ import {
   applyQueryPatchTransaction,
   resolveDirtyGroupsIncremental
 } from '../../src/services/queryPatchEngine';
+import { computeRefinementStateFingerprint } from '../../src/services/multiAgentWorkflow';
 import type {
   CompiledAxisInventory,
   ConceptGroup,
@@ -397,5 +398,70 @@ describe('Lot 3 · Audit vérifié & Patch atomique (6 invariants)', () => {
     expect(result.dirtyGroupIds).toEqual([]);
     expect(result.nextAxes[0].groups[0].broaderMeshRoot).toBe('Factor Xa Inhibitors');
     expect(result.nextAxes[0].groups[1].broaderMeshRoot).toBe('Anticoagulants');
+  });
+
+  it('8. reconcileAuditWithQuery préserve les recommandations de filtres, plages de dates ou opérateurs booléens (AND/OR/NOT) même si un terme de l équation est cité', () => {
+    const pubmedQuery =
+      '(("Atrial Fibrillation"[Mesh] OR "atrial fibrillation"[tiab]) AND ("apixaban"[nm] OR "apixaban"[tiab]))';
+
+    const reconciled = reconcileAuditWithQuery(
+      {
+        observations: [
+          {
+            severity: 'warning',
+            text: 'Ajouter un filtre Essais randomisés [pt] pour réduire le volume autour de "apixaban"[tiab].'
+          },
+          {
+            severity: 'warning',
+            text: 'Ajouter apixaban[tiab] à la stratégie.'
+          }
+        ],
+        recommendations: [
+          'Ajouter un filtre ECR [pt] ou limiter la période [dp] pour les essais sur "apixaban"[tiab].',
+          'Ajouter un opérateur NOT pour exclure les résumés de congrès sur "atrial fibrillation"[tiab].',
+          'Ajouter "apixaban"[tiab]'
+        ]
+      },
+      pubmedQuery
+    );
+
+    const obsTexts = reconciled.observations.map((o) => (typeof o === 'string' ? o : o.text));
+    expect(obsTexts).toContain(
+      'Ajouter un filtre Essais randomisés [pt] pour réduire le volume autour de "apixaban"[tiab].'
+    );
+    expect(obsTexts).not.toContain('Ajouter apixaban[tiab] à la stratégie.');
+
+    expect(reconciled.recommendations).toEqual([
+      'Ajouter un filtre ECR [pt] ou limiter la période [dp] pour les essais sur "apixaban"[tiab].',
+      'Ajouter un opérateur NOT pour exclure les résumés de congrès sur "atrial fibrillation"[tiab].'
+    ]);
+  });
+
+  it('9. computeRefinementStateFingerprint reste stable sur état identique (arrêt des tours à vide) et s invalide si l équation ou un filtre change', () => {
+    const baseQuery = '("Arthritis, Rheumatoid"[Mesh]) AND ("Tumor Necrosis Factor Inhibitors"[Mesh])';
+    const fp1 = computeRefinementStateFingerprint(baseQuery, {
+      strategy: 'balanced',
+      filters: ['humans_cochrane', 'rct'],
+      activePico: { p: true, i: true, c: false, o: true, not: false }
+    });
+    const fpSame = computeRefinementStateFingerprint(`  ${baseQuery}  `, {
+      strategy: 'balanced',
+      filters: ['rct', 'humans_cochrane'],
+      activePico: { p: true, i: true, c: false, o: true, not: false }
+    });
+    const fpFilterChanged = computeRefinementStateFingerprint(baseQuery, {
+      strategy: 'balanced',
+      filters: ['humans_cochrane'],
+      activePico: { p: true, i: true, c: false, o: true, not: false }
+    });
+    const fpQueryChanged = computeRefinementStateFingerprint(`${baseQuery} AND ("Janus Kinase Inhibitors"[Mesh])`, {
+      strategy: 'balanced',
+      filters: ['humans_cochrane', 'rct'],
+      activePico: { p: true, i: true, c: false, o: true, not: false }
+    });
+
+    expect(fp1).toBe(fpSame);
+    expect(fp1).not.toBe(fpFilterChanged);
+    expect(fp1).not.toBe(fpQueryChanged);
   });
 });

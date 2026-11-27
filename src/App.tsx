@@ -12,6 +12,7 @@ import { LanguageProvider, useTranslation } from './i18n';
 import {
   runMultiAgentPipeline,
   applyIncrementalPatchPipeline,
+  computeRefinementStateFingerprint,
   PicoInputs,
   PipelineSettings,
   MappedBlock,
@@ -136,6 +137,7 @@ function MeSHcraftStudioShell() {
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
+  const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
@@ -145,6 +147,7 @@ function MeSHcraftStudioShell() {
 
     setIsGenerating(true);
     setErrorBanner(null);
+    setLastNoOpPatchFingerprint(null);
     if (!settingsToUse.previousAudit) {
       setRefinementCount(0);
     }
@@ -185,6 +188,10 @@ function MeSHcraftStudioShell() {
 
   const handlePreviewAuditRefinement = async (): Promise<AuditRefinementResult | null> => {
     if (!resultData?.critiqueReport || isRefiningAudit || isGenerating) return null;
+    const currentFingerprint = computeRefinementStateFingerprint(resultData.pubmedQuery, settings);
+    if (lastNoOpPatchFingerprint === currentFingerprint) {
+      return null;
+    }
     const currentReport = resultData.critiqueReport;
     setIsRefiningAudit(true);
     setErrorBanner(null);
@@ -194,13 +201,20 @@ function MeSHcraftStudioShell() {
           resultData.structuredAxes,
           currentReport,
           picoInputs,
-          settings.activePico
+          settings.activePico,
+          {
+            articleCount: resultData.liveResult?.count,
+            pubmedQuery: resultData.pubmedQuery
+          }
         );
         const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
         const patchPreview = applyQueryPatchTransaction(resultData.structuredAxes, proposal, {
           initialComparatorActive
         });
         const hasApplicableOps = patchPreview.appliedOps.length > 0;
+        if (!hasApplicableOps) {
+          setLastNoOpPatchFingerprint(currentFingerprint);
+        }
         const refinedPico = hasApplicableOps
           ? buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs)
           : { ...picoInputs };
@@ -302,6 +316,7 @@ function MeSHcraftStudioShell() {
           }
         });
         setRefinementCount(nextCount);
+        setLastNoOpPatchFingerprint(null);
         setPicoInputs(preview.refinedPico);
         setSettings(newSettings);
         setResultData(patchOutcome.result);
@@ -556,6 +571,7 @@ function MeSHcraftStudioShell() {
     setSettings(sanitizeSearchSettings(snapshot.searchSettings));
     setResultData(snapshot.resultData);
     setRefinementCount(snapshot.refinementCount || 0);
+    setLastNoOpPatchFingerprint(null);
     setScreenedArticles([...snapshot.screenedArticles]);
     setRobEvaluations({ ...snapshot.robEvaluations });
     setImportBatches(snapshot.importBatches ? [...snapshot.importBatches] : []);
@@ -669,6 +685,7 @@ function MeSHcraftStudioShell() {
     setDeduplicationStats(undefined);
     setHydratedQuery('');
     setRefinementCount(0);
+    setLastNoOpPatchFingerprint(null);
     setActiveReviewId(null);
     setActiveReviewTitle('');
     setCurrentStep(0);
@@ -688,6 +705,11 @@ function MeSHcraftStudioShell() {
         deduplicationStats
       )
     : null;
+
+  const isPatchStabilized = Boolean(
+    resultData &&
+      lastNoOpPatchFingerprint === computeRefinementStateFingerprint(resultData.pubmedQuery, settings)
+  );
 
   return (
     <div className="min-h-screen flex flex-col font-sans bg-slate-50 text-slate-900">
@@ -761,6 +783,7 @@ function MeSHcraftStudioShell() {
               onPreviewAuditRefinement={() => handlePreviewAuditRefinement()}
               onCommitAuditRefinement={(preview) => handleCommitAuditRefinement(preview)}
               isRefiningAudit={isRefiningAudit}
+              isPatchStabilized={isPatchStabilized}
               refinementCount={refinementCount}
               onUpdatePubMedQuery={(q, syncPayload) => handleUpdatePubMedQuery(q, syncPayload)}
               isUpdatingQuery={isUpdatingQuery}

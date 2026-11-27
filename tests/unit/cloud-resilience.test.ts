@@ -1467,10 +1467,19 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
           recommendations: ['Ajouter gliflozins et SGLT2i dans l axe I.']
         },
         { p: 'Diabète type 2', i: 'inhibiteurs SGLT2', c: '', o: 'Mortalité' },
-        { p: true, i: true, c: false, o: true, not: false }
+        { p: true, i: true, c: false, o: true, not: false },
+        {
+          articleCount: 4120,
+          pubmedQuery: '("Diabetes Mellitus, Type 2"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh])'
+        }
       );
 
       assertStrictJsonSchemaPayload(capturedBody);
+      const messages = capturedBody.messages as Array<{ role: string; content: string }>;
+      const userPrompt = messages.find((m) => m.role === 'user')?.content || '';
+      expect(userPrompt).toContain('VOLUMÉTRIE PUBMED ACTUELLE : 4120 notice(s)');
+      expect(userPrompt).toContain('ÉQUATION PUBMED ACTUELLE');
+      expect(userPrompt).toContain('Sodium-Glucose Transporter 2 Inhibitors');
       const rf = capturedBody.response_format as Record<string, unknown>;
       const js = rf.json_schema as Record<string, unknown>;
       expect(rf.type).toBe('json_schema');

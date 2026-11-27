@@ -1542,8 +1542,15 @@ export function reconcileAuditWithQuery(
     return false;
   };
 
+  const STRUCTURAL_ADVICE_PROTECT_RE =
+    /\b(?:filtre[sr]?|filters?|essais?|ecr|rct|randomi[sz]\w*|revues?\s+syst[ée]matiques?|systematic\s+reviews?|m[ée]ta[\s-]?analy\w*|meta[\s-]?analy\w*|publication\s+type|humans|animals|cohortes?|sensibilit[ée]|sp[ée]cificit[ée]|sensitivity|specificity|dates?|p[ée]riode|period|ann[ée]es?|years?|temporel\w*|last\s+\d+\s+years|op[ée]rateurs?|operators?|exclusions?|parenth[èe]ses?|parenthes\w*|sous[\s-]rubriques?|subheadings?|qualifiers?|noexp|explode)\b|\[(?:pt|dp)\]/i;
+  const BOOLEAN_OPERATOR_PROTECT_RE = /\b(?:AND|OR|NOT)\b/;
+
   const shouldDropRedundantAddText = (text: string): boolean => {
     if (!ADD_SUGGESTION_VERB_RE.test(text)) {
+      return false;
+    }
+    if (STRUCTURAL_ADVICE_PROTECT_RE.test(text) || BOOLEAN_OPERATOR_PROTECT_RE.test(text)) {
       return false;
     }
     const candidates = extractAddCandidatesFromText(text);
@@ -1916,7 +1923,11 @@ export async function aiProposeQueryPatch(
   structuredAxes: readonly StructuredAxis[],
   auditReport: CritiqueReport,
   picoContext: { p: string; i: string; c: string; o: string; not?: string },
-  activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean }
+  activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean },
+  queryContext?: {
+    readonly articleCount?: number;
+    readonly pubmedQuery?: string;
+  }
 ): Promise<QueryPatchProposal> {
   const formattedObservations = normalizeAuditObservations(auditReport.observations)
     .map((o) => `- [${o.severity.toUpperCase()}] ${o.text}`)
@@ -1949,6 +1960,16 @@ export async function aiProposeQueryPatch(
       ? `\nALERTES DÉTERMINISTES PRESS ACTIVES (À TRAITER PRIORITAIREMENT SI UNE OPÉRATION ATOMIQUE PEUT LES CORRIGER) :\n${deterministicPressAlerts.join('\n')}\n`
       : '';
 
+  const queryContextLines: string[] = [];
+  if (typeof queryContext?.articleCount === 'number' && Number.isFinite(queryContext.articleCount)) {
+    queryContextLines.push(`VOLUMÉTRIE PUBMED ACTUELLE : ${queryContext.articleCount} notice(s)`);
+  }
+  if (queryContext?.pubmedQuery && queryContext.pubmedQuery.trim().length > 0) {
+    queryContextLines.push(`ÉQUATION PUBMED ACTUELLE :\n"""\n${queryContext.pubmedQuery.trim()}\n"""`);
+  }
+  const queryContextSection =
+    queryContextLines.length > 0 ? `\n${queryContextLines.join('\n')}\n` : '';
+
   const prompt = `Propose un patch atomique ciblé sur les axes structurés ci-dessous pour corriger les défauts identifiés par l'audit PRESS 2015.
 
 CADRAGE CLINIQUE PICO/PECO :
@@ -1958,7 +1979,7 @@ CADRAGE CLINIQUE PICO/PECO :
 - O : "${picoContext.o}"
 - NOT : "${picoContext.not || ''}"
 - Axes actifs : ${activeSummary}
-
+${queryContextSection}
 AXES STRUCTURÉS ACTUELS (avec IDs stables) :
 ${serializedAxes}
 ${deterministicAlertsSection}
@@ -1973,7 +1994,8 @@ RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
 2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou un groupe du comparateur actif \`C\`. En revanche, \`remove_group\` sur les groupes de l'axe \`NOT\` est autorisé et recommandé pour désactiver une exclusion signalée comme injustifiée ou trop restrictive par l'audit.
 3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
 4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
-5. Pour les champs non applicables à une opération, passe \`null\`.`;
+5. Pour les champs non applicables à une opération, passe \`null\`.
+6. Tiens compte de la volumétrie PubMed : si le volume est très bas (< 15 notices), ne resserre pas davantage l'équation ; si le volume est élevé (> 2 500 notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une suppression bloquée.`;
 
   const systemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook générant des patches atomiques typés sur un AST de requête médicale.
 Réponds exclusivement en JSON valide conforme au schéma strict.`;

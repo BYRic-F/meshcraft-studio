@@ -75,6 +75,7 @@ export interface EquationOutputProps {
   readonly onPreviewAuditRefinement?: () => Promise<AuditRefinementResult | null>;
   readonly onCommitAuditRefinement?: (preview: AuditRefinementResult) => Promise<boolean | void>;
   readonly isRefiningAudit?: boolean;
+  readonly isPatchStabilized?: boolean;
   readonly refinementCount?: number;
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly isUpdatingQuery?: boolean;
@@ -91,6 +92,7 @@ export default function EquationOutput({
   onPreviewAuditRefinement,
   onCommitAuditRefinement,
   isRefiningAudit,
+  isPatchStabilized = false,
   refinementCount = 0,
   onUpdatePubMedQuery,
   isUpdatingQuery,
@@ -832,6 +834,11 @@ export default function EquationOutput({
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>{t.step2.strategyConvergedBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && isPatchStabilized && !isPubMedQueryModified ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
+                      <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>{t.step2.patchStabilizedBadge}</span>
                     </span>
                   ) : (
                     onPreviewAuditRefinement && (

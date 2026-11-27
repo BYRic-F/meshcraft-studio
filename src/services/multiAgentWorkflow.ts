@@ -964,6 +964,43 @@ function buildDescriptorNodeMetadataMap(
   return map;
 }
 
+/**
+ * Calcule une empreinte déterministe de l'équation PubMed courante et des paramètres
+ * d'axes/filtres afin d'éviter de relancer en boucle `aiProposeQueryPatch` après un patch nul.
+ */
+export function computeRefinementStateFingerprint(
+  pubmedQuery: string,
+  settings: PipelineSettings
+): string {
+  const normalizedQuery = (pubmedQuery || '').trim().replace(/\s+/g, ' ');
+  const activePico = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
+  const dateRange = settings.dateRange;
+  return JSON.stringify({
+    pubmedQuery: normalizedQuery,
+    strategy: settings.strategy || 'balanced',
+    useTruncation: settings.useTruncation !== false,
+    noExplode: Boolean(settings.noExplode),
+    filters: [...(settings.filters || [])].sort(),
+    qualifiers: [...(settings.qualifiers || [])].sort(),
+    activePico: {
+      p: Boolean(activePico.p),
+      i: Boolean(activePico.i),
+      c: Boolean(activePico.c),
+      o: Boolean(activePico.o),
+      not: Boolean(activePico.not)
+    },
+    dateRange: dateRange?.enabled
+      ? {
+          enabled: true,
+          startYear: String(dateRange.startYear ?? ''),
+          endYear: String(dateRange.endYear ?? ''),
+          startDate: dateRange.startDate || '',
+          endDate: dateRange.endDate || ''
+        }
+      : { enabled: false }
+  });
+}
+
 function toEmbaseDate(isoOrSlashDate: string): string {
   const parts = isoOrSlashDate.trim().split(/[/-]/);
   if (parts.length === 3 && parts[0].length === 4) {
