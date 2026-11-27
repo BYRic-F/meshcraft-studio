@@ -12,7 +12,6 @@ import {
   AuditObservationItem,
   CritiqueReport,
   StratifiedTitleSample,
-  extractInnLikeTokens,
   normalizeAuditObservations,
   stripLeadingObservationEmojis
 } from './rustEngineService';
@@ -642,14 +641,12 @@ function buildAxisQualificationSchema(allowedRoles: readonly string[]): Record<s
       axisRole: { type: 'string', enum: [...allowedRoles] },
       impliedSubheadings: { type: 'array', items: { type: 'string' } },
       coreClinicalConcept: { type: 'string' },
-      englishCoreTerms: { type: 'array', items: { type: 'string' } },
       atomicConcepts: { type: 'array', items: ATOMIC_CONCEPT_JSON_SCHEMA }
     },
     required: [
       'axisRole',
       'impliedSubheadings',
       'coreClinicalConcept',
-      'englishCoreTerms',
       'atomicConcepts'
     ]
   };
@@ -720,7 +717,6 @@ const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
     type: 'object',
     additionalProperties: false,
     properties: {
-      score: { type: ['number', 'null'] },
       observations: {
         type: 'array',
         items: {
@@ -735,7 +731,7 @@ const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
       },
       recommendations: { type: 'array', items: { type: 'string' } }
     },
-    required: ['score', 'observations', 'recommendations']
+    required: ['observations', 'recommendations']
   }
 };
 
@@ -808,74 +804,6 @@ export const QUERY_PATCH_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
       }
     },
     required: ['rationaleFr', 'operations']
-  }
-};
-
-const REFINE_PICO_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
-  name: 'pico_audit_refinement',
-  schema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      refinedPico: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          p: { type: 'string' },
-          i: { type: 'string' },
-          c: { type: 'string' },
-          o: { type: 'string' },
-          not: { type: 'string' }
-        },
-        required: ['p', 'i', 'c', 'o', 'not']
-      },
-      activePico: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          p: { type: 'boolean' },
-          i: { type: 'boolean' },
-          c: { type: 'boolean' },
-          o: { type: 'boolean' },
-          not: { type: 'boolean' }
-        },
-        required: ['p', 'i', 'c', 'o', 'not']
-      },
-      atomicConcepts: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          p: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
-          i: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
-          c: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
-          o: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
-          not: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA }
-        },
-        required: ['p', 'i', 'c', 'o', 'not']
-      },
-      englishCoreTerms: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          p: { type: ['array', 'null'], items: { type: 'string' } },
-          i: { type: ['array', 'null'], items: { type: 'string' } },
-          c: { type: ['array', 'null'], items: { type: 'string' } },
-          o: { type: ['array', 'null'], items: { type: 'string' } },
-          not: { type: ['array', 'null'], items: { type: 'string' } }
-        },
-        required: ['p', 'i', 'c', 'o', 'not']
-      },
-      strategy: { type: 'string', enum: ['sensitive', 'balanced', 'specific'] },
-      explanation: { type: 'string' }
-    },
-    required: [
-      'refinedPico',
-      'activePico',
-      'atomicConcepts',
-      'englishCoreTerms',
-      'strategy',
-      'explanation'
-    ]
   }
 };
 
@@ -1169,7 +1097,7 @@ Règles strictes :
 - Pour une pathologie ou un syndrome induit par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
 - Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
 - Mets recommendedActivePico.c=false uniquement pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour tout comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
-- Pour chaque axe actif, fournis 2 à 5 "englishCoreTerms" exclusivement en anglais et les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+- Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
   * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
   * "demographic" : critère démographique ou d'âge explicite (ex. tranche d'âge -> conceptEn "Aged")
@@ -1725,7 +1653,6 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
 
   const primaryModel = resolveActiveModelForTask(config, 'reasoning');
   let structuredResult: OpenAiStructuredResult<{
-    score?: number | null;
     observations?: unknown[];
     recommendations?: unknown[];
   }>;
@@ -1744,7 +1671,6 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
       },
       (raw) =>
         extractJsonFromLlmResponse<{
-          score?: number | null;
           observations?: unknown[];
           recommendations?: unknown[];
         }>(raw)
@@ -1785,7 +1711,7 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
   );
 
   return {
-    score: typeof parsed.score === 'number' ? Math.min(100, Math.max(0, parsed.score)) : 0,
+    score: 0,
     observations: reconciledObservations,
     recommendations: reconciled.recommendations,
     source: 'openai',
@@ -2790,235 +2716,6 @@ export function sanitizePicoConcept(text: string): string {
   }
 
   return cleanedChunks.join(', ');
-}
-
-/**
- * Optimisation itérative du cadrage PICO suite à un audit PRESS 2015
- */
-export async function aiRefinePicoFromAudit(
-  pico: { p: string; i: string; c: string; o: string; not?: string },
-  activePico: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean },
-  critiqueReport: { score: number; observations: readonly AuditObservationEntry[]; recommendations: readonly string[] },
-  currentQualifications?: PicoSemanticQualifications
-): Promise<AuditRefinementResult | null> {
-  const formattedObservations = normalizeAuditObservations(critiqueReport.observations)
-    .map(o => `- [${o.severity.toUpperCase()}] ${o.text}`)
-    .join('\n');
-  const prompt = `Tu es un médecin méthodologiste expert en recherche clinique et revues systématiques.
-Un audit critique vient d'évaluer la stratégie documentaire actuelle (Indice PRESS : ${critiqueReport.score}/100).
-
-OBSERVATIONS DE L'AUDIT :
-${formattedObservations}
-
-RECOMMANDATIONS DE L'AUDIT :
-${critiqueReport.recommendations.map(r => `- ${r}`).join('\n')}
-
-PICO ACTUEL :
-- P : "${pico.p}" (Actif: ${activePico.p !== false})
-- I : "${pico.i}" (Actif: ${activePico.i !== false})
-- C : "${pico.c}" (Actif: ${Boolean(activePico.c)})
-- O : "${pico.o}" (Actif: ${activePico.o !== false})
-- NOT : "${pico.not || ''}" (Actif: ${Boolean(activePico.not)})
-
-MISSION D'OPTIMISATION DU CADRAGE CLINIQUE (PICO) :
-Propose une version optimisée du PICO et de l'activation des axes pour répondre rigoureusement aux recommandations de l'audit, SANS dégrader le rappel ni ajouter de termes redondants si un axe est déjà bien ciblé.
-
-RÈGLES STRICTES :
-1. Rédige les champs 'refinedPico' UNIQUEMENT en langage médical naturel français (sigles développés, SANS balises [Mesh]/[TiAb]/[pt], SANS opérateurs AND/OR/NOT).
-2. INTERDICTION STRICTE d'activer un axe C (comparateur passif) ou un axe NOT que l'utilisateur a laissé désactivé (Actif: false), SAUF en cas de bruit bibliographique manifeste explicitement signalé dans les recommandations d'audit.
-3. Pour chaque axe actif modifié ou conservé, fournis dans "atomicConcepts" les concepts biomédicaux atomiques normalisés ({ conceptFr court 1-4 mots, conceptEn strictement en anglais, broaderMeshRoot en anglais ou null, kind parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'], synonymsTiab strictement en anglais }) et dans "englishCoreTerms" les concepts anglais correspondants. Ne fabrique jamais de balise [Mesh] non vérifiée.`;
-
-  const refineSystemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook chargé d'affiner un cadrage PICO/PECO après audit.
-Règles impératives :
-- Rédige refinedPico en français médical naturel sans balises [Mesh]/[TiAb] ni opérateurs booléens.
-- N'active jamais un comparateur passif ni un axe NOT désactivé sauf bruit manifeste signalé.
-- Fournis des atomicConcepts normalisés sans jamais fabriquer de balise [Mesh] non vérifiée.
-- Réponds exclusivement en JSON valide conforme au schéma.`;
-
-  const config = getAiConfig();
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
-    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
-  }
-
-  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
-  let structuredResult: OpenAiStructuredResult<{
-    refinedPico?: { p?: string; i?: string; c?: string; o?: string; not?: string };
-    activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean };
-    atomicConcepts?: Record<string, unknown>;
-    englishCoreTerms?: Record<string, unknown>;
-    strategy?: 'sensitive' | 'balanced' | 'specific';
-    explanation?: string;
-  }>;
-
-  try {
-    structuredResult = await callOpenAiStructured(
-      {
-        apiKey: cleanKey,
-        model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
-        systemPrompt: refineSystemPrompt,
-        prompt,
-        jsonSchema: REFINE_PICO_JSON_SCHEMA,
-        maxCompletionTokens: 4096,
-        timeoutMs: 35000
-      },
-      (raw) => extractJsonFromLlmResponse(raw)
-    );
-  } catch (err: unknown) {
-    if (err instanceof OpenAiParseError) {
-      if (!err.rawText || !err.rawText.trim()) {
-        throw new Error("Le modèle IA a renvoyé une réponse vide lors de la suggestion d'affinage PICO.");
-      }
-      throw new Error("La suggestion d'affinage PICO renvoyée par l'IA n'est pas un JSON valide.");
-    }
-    throw new Error(mapErrorToUserMessage(err));
-  }
-
-  const parsed = structuredResult.data;
-  if (!parsed || !parsed.refinedPico) {
-    throw new Error("La suggestion d'affinage PICO renvoyée par l'IA n'est pas un JSON valide.");
-  }
-
-  const pRefined = sanitizePicoConcept(parsed.refinedPico.p || pico.p);
-  let iRefined = sanitizePicoConcept(parsed.refinedPico.i || pico.i);
-  const cRefined = sanitizePicoConcept(parsed.refinedPico.c ?? pico.c);
-  const oRefined = stripIatrogenicTermsFromOutcome(
-    sanitizePicoConcept(parsed.refinedPico.o || pico.o)
-  );
-  const notRefined = sanitizePicoConcept(parsed.refinedPico.not ?? pico.not ?? '');
-
-  if (iRefined && pico.i) {
-    const originalInns = extractInnLikeTokens(pico.i);
-    const normIRefined = iRefined
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-    const missingInns = originalInns.filter((inn) => {
-      const normInn = inn
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-      return !normIRefined.includes(normInn.slice(0, Math.min(6, normInn.length)));
-    });
-    if (missingInns.length > 0) {
-      iRefined = iRefined.includes(')')
-        ? iRefined.replace(/\)\s*$/, `, ${missingInns.join(', ')})`)
-        : `${iRefined}, ${missingInns.join(', ')}`;
-    }
-  }
-
-  const recsJoined = critiqueReport.recommendations.join(' ');
-  const auditExplicitlyRequestsNot = /\b(?:bruit|exclu|exclusion|not\b|noise|exclude)\b/i.test(recsJoined);
-  const auditExplicitlyRequestsC = /\b(?:comparateur\s+actif|comparaison\s+directe|active\s+comparator)\b/i.test(recsJoined);
-
-  const rawActive = parsed.activePico || activePico;
-  const cRequested = Boolean(rawActive?.c && cRefined);
-  const notRequested = Boolean(rawActive?.not && notRefined);
-
-  const safeActivePico = {
-    p: isUnrestrictedDemographicConcept(pRefined)
-      ? false
-      : Boolean(rawActive?.p ?? activePico.p !== false),
-    i: Boolean(iRefined),
-    c: isPassiveComparatorConcept(cRefined)
-      ? false
-      : activePico.c
-        ? cRequested
-        : auditExplicitlyRequestsC && cRequested,
-    o: Boolean(oRefined),
-    not: activePico.not
-      ? notRequested
-      : auditExplicitlyRequestsNot && notRequested
-  };
-
-  const buildAxisQual = (
-    axisKey: 'p' | 'i' | 'c' | 'o' | 'not',
-    axisType: 'P' | 'I' | 'C' | 'O' | 'NOT',
-    originalText: string,
-    refinedText: string
-  ): AxisSemanticQualification => {
-    const deterministic = inferDeterministicAxisQualification(axisType, refinedText);
-    const rawHintList = parsed.englishCoreTerms?.[axisKey];
-    const parsedHints = Array.isArray(rawHintList)
-      ? rawHintList
-          .map((h) => String(h || '').replace(/[()[\]"]/g, '').trim())
-          .filter((h) => h.length > 2 && !h.includes('*') && !h.includes('_') && isValidEnglishConceptLabel(h))
-          .slice(0, 6)
-      : [];
-
-    const isUnchanged =
-      originalText.trim().toLowerCase() === refinedText.trim().toLowerCase();
-    const preservedHints = currentQualifications?.[axisKey]?.englishCoreTerms ?? [];
-    const unionHints: string[] = [];
-    const seenLower = new Set<string>();
-    const pushUnique = (term: string) => {
-      const low = term.trim().toLowerCase();
-      if (low && !seenLower.has(low)) {
-        seenLower.add(low);
-        unionHints.push(term.trim());
-      }
-    };
-    for (const h of parsedHints) pushUnique(h);
-    for (const h of preservedHints) pushUnique(h);
-
-    const parsedAtomics = sanitizeAtomicConceptList(parsed.atomicConcepts?.[axisKey]);
-    const preservedAtomics = currentQualifications?.[axisKey]?.atomicConcepts;
-    const atomicConcepts =
-      parsedAtomics.length > 0
-        ? parsedAtomics
-        : isUnchanged && preservedAtomics && preservedAtomics.length > 0
-          ? preservedAtomics
-          : undefined;
-
-    const englishCoreTerms =
-      unionHints.length > 0
-        ? unionHints.slice(0, 8)
-        : atomicConcepts && atomicConcepts.length > 0
-          ? atomicConcepts.map((c) => c.conceptEn)
-          : deterministic.englishCoreTerms;
-
-    return {
-      axisRole: deterministic.axisRole,
-      impliedSubheadings:
-        currentQualifications?.[axisKey]?.impliedSubheadings && isUnchanged
-          ? currentQualifications[axisKey]!.impliedSubheadings
-          : deterministic.impliedSubheadings,
-      coreClinicalConcept: deterministic.coreClinicalConcept,
-      englishCoreTerms,
-      ...(atomicConcepts ? { atomicConcepts } : {})
-    };
-  };
-
-  const qualifications: PicoSemanticQualifications = {
-    p: buildAxisQual('p', 'P', pico.p, pRefined),
-    i: buildAxisQual('i', 'I', pico.i, iRefined),
-    c: buildAxisQual('c', 'C', pico.c, cRefined),
-    o: buildAxisQual('o', 'O', pico.o, oRefined),
-    not: buildAxisQual('not', 'NOT', pico.not || '', notRefined),
-    recommendedActivePico: {
-      p: safeActivePico.p,
-      i: safeActivePico.i,
-      c: safeActivePico.c,
-      o: safeActivePico.o,
-      not: safeActivePico.not
-    }
-  };
-
-  return {
-    refinedPico: {
-      p: pRefined,
-      i: iRefined,
-      c: cRefined,
-      o: oRefined,
-      not: notRefined
-    },
-    activePico: safeActivePico,
-    qualifications,
-    strategy: parsed.strategy || 'balanced',
-    explanation:
-      parsed.explanation || "Stratégie optimisée selon les recommandations de l'audit qualité."
-  };
 }
 
 export type StudyDesignType = 'rct' | 'observational' | 'review' | 'other';

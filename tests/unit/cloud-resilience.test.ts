@@ -16,7 +16,6 @@ import {
   aiExtractClinicalPico,
   aiScreenBatchArticles,
   aiEvaluateBatchRoB2,
-  aiRefinePicoFromAudit,
   aiProposeQueryPatch,
   saveAiConfig,
   clearAiScreeningCache,
@@ -527,6 +526,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       expect(capturedBody.model).toBe('gpt-4.1-mini');
       assertStrictJsonSchemaPayload(capturedBody);
+      const rfSchema = (capturedBody.response_format as { json_schema: { schema: { properties: { qualifications: { properties: Record<string, { properties: Record<string, unknown> }> } } } } }).json_schema.schema;
+      expect(rfSchema.properties.qualifications.properties.p.properties).not.toHaveProperty('englishCoreTerms');
       expect(extracted.source).toBe('openai');
       expect(extracted.approach).toBe('peco');
       expect(extracted.qualifications?.recommendedActivePico?.p).toBe(false);
@@ -1138,179 +1139,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
   });
 
   // ===========================================================================
-  // BLOC 6 : Affinage PICO (aiRefinePicoFromAudit) — Conservation englishCoreTerms & garde C/NOT
+  // BLOC 6 : Relais Cloudflare Pages HeTOP
   // ===========================================================================
-  describe('6. Affinage PICO depuis audit (englishCoreTerms & garde-fou C/NOT)', () => {
-    it('doit préserver englishCoreTerms sur les axes inchangés et empêcher la réactivation non justifiée de C (passif) / NOT', async () => {
-      saveAiConfig({
-        provider: 'openai',
-        apiKey: 'sk-test-refine-1',
-        fastModel: 'gpt-4.1-mini',
-        reasoningModel: 'gpt-4.1'
-      });
-
-      let capturedBody: Record<string, unknown> = {};
-      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        capturedBody = parseBodyJson(init);
-        return makeOpenAiOk({
-          refinedPico: {
-            p: 'Adultes en excès pondéral ou obésité',
-            i: 'Jeûne intermittent et alimentation en temps restreint',
-            c: 'Alimentation habituelle',
-            o: 'Variation du poids corporel',
-            not: 'Diabète de type 2'
-          },
-          activePico: {
-            p: true,
-            i: true,
-            c: true,
-            o: true,
-            not: true
-          },
-          atomicConcepts: {
-            p: [],
-            i: [],
-            c: [],
-            o: [],
-            not: []
-          },
-          englishCoreTerms: {
-            p: [],
-            i: ['Intermittent Fasting', 'Time Restricted Eating'],
-            c: [],
-            o: [],
-            not: []
-          },
-          strategy: 'balanced',
-          explanation: 'Précision de l’intervention.'
-        });
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const refined = await aiRefinePicoFromAudit(
-        {
-          p: 'Adultes en excès pondéral ou obésité',
-          i: 'Jeûne intermittent',
-          c: 'Alimentation habituelle',
-          o: 'Variation du poids corporel',
-          not: 'Diabète de type 2'
-        },
-        { p: true, i: true, c: false, o: true, not: false },
-        {
-          score: 95,
-          observations: ['Bonne structure PICO.'],
-          recommendations: ['Vérifier les synonymes en colonne gauche.']
-        },
-        {
-          p: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Adultes en excès pondéral ou obésité',
-            englishCoreTerms: ['Overweight', 'Obesity']
-          },
-          o: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Variation du poids corporel',
-            englishCoreTerms: ['Body Weight']
-          }
-        }
-      );
-
-      assertStrictJsonSchemaPayload(capturedBody);
-      expect(capturedBody.model).toBe('gpt-4.1');
-      expect(refined).not.toBeNull();
-      expect(refined?.activePico?.c).toBe(false);
-      expect(refined?.activePico?.not).toBe(false);
-      expect(refined?.qualifications?.p?.englishCoreTerms).toEqual(['Overweight', 'Obesity']);
-      expect(refined?.qualifications?.o?.englishCoreTerms).toEqual(['Body Weight']);
-      expect(refined?.qualifications?.i?.englishCoreTerms).toEqual([
-        'Intermittent Fasting',
-        'Time Restricted Eating'
-      ]);
-    });
-
-    it('préserve par union les DCI explicites et les englishCoreTerms de V1 lorsque le raffinement V2 en omet une partie', async () => {
-      saveAiConfig({
-        provider: 'openai',
-        apiKey: 'sk-test-refine-union',
-        fastModel: 'gpt-4.1-mini',
-        reasoningModel: 'gpt-4.1'
-      });
-
-      const fetchMock = vi.fn(async (): Promise<Response> => {
-        return makeOpenAiOk({
-          refinedPico: {
-            p: 'Diabète de type 2 et maladie rénale chronique',
-            i: 'Inhibiteurs du SGLT2 (dapagliflozine, canagliflozine)',
-            c: 'Placebo',
-            o: 'Insuffisance rénale terminale',
-            not: ''
-          },
-          activePico: { p: true, i: true, c: false, o: true, not: false },
-          atomicConcepts: { p: [], i: [], c: [], o: [], not: [] },
-          englishCoreTerms: {
-            p: ['Diabetes Mellitus, Type 2'],
-            i: ['Sodium-Glucose Transporter 2 Inhibitors', 'dapagliflozin'],
-            c: [],
-            o: ['Kidney Failure, Chronic'],
-            not: []
-          },
-          strategy: 'balanced',
-          explanation: 'Raffinement ciblé.'
-        });
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const refined = await aiRefinePicoFromAudit(
-        {
-          p: 'Diabète de type 2 et maladie rénale chronique',
-          i: 'Inhibiteurs du SGLT2 (empagliflozine, dapagliflozine, canagliflozine)',
-          c: 'Placebo',
-          o: 'Insuffisance rénale terminale'
-        },
-        { p: true, i: true, c: false, o: true, not: false },
-        {
-          score: 90,
-          observations: [{ severity: 'warning', text: 'Préciser le critère rénal.' }],
-          recommendations: []
-        },
-        {
-          p: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Diabète de type 2',
-            englishCoreTerms: ['Diabetes Mellitus, Type 2', 'Renal Insufficiency, Chronic']
-          },
-          i: {
-            axisRole: 'therapeutic_class',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Inhibiteurs du SGLT2',
-            englishCoreTerms: ['Sodium-Glucose Transporter 2 Inhibitors', 'empagliflozin', 'canagliflozin']
-          },
-          o: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Insuffisance rénale terminale',
-            englishCoreTerms: ['Kidney Failure, Chronic']
-          }
-        }
-      );
-
-      expect(refined).not.toBeNull();
-      expect(refined?.refinedPico.i.toLowerCase()).toContain('empagliflozine');
-      expect(refined?.qualifications?.i?.englishCoreTerms).toContain('empagliflozin');
-      expect(refined?.qualifications?.i?.englishCoreTerms).toContain('dapagliflozin');
-      expect(refined?.qualifications?.p?.englishCoreTerms).toContain('Renal Insufficiency, Chronic');
-    });
-  });
-
-  // ===========================================================================
-  // BLOC 7 : Relais Cloudflare Pages HeTOP
-  // ===========================================================================
-  describe('7. Relais Cloudflare Pages HeTOP (functions/api/hetop/[[path]].ts)', () => {
+  describe('6. Relais Cloudflare Pages HeTOP (functions/api/hetop/[[path]].ts)', () => {
     it('doit relayer GET vers https://www.hetop.eu/CISMeFhetopservice/REST/... avec query params, Authorization et CORS', async () => {
       let capturedUrl = '';
       let capturedAuth = '';

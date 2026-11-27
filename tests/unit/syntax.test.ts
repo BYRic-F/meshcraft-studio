@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseClinicalAbstractNLP, buildQuerySyntax, MappedBlock, serializeAxisCompilationPayload } from '../../src/services/multiAgentWorkflow';
+import { parseClinicalAbstractNLP, buildQuerySyntax, MappedBlock, buildAxisCompilationPayload } from '../../src/services/multiAgentWorkflow';
 import {
   evaluateCritiqueRust,
   evaluatePressIndexDeterministic,
@@ -1130,8 +1130,8 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         ]
       };
 
-      const serializedPayload = serializeAxisCompilationPayload(parkinsonBlock, { strategy: 'balanced', useTruncation: true });
-      const compiledOutcome = compileAxisBlockRust(JSON.parse(serializedPayload));
+      const payload = buildAxisCompilationPayload(parkinsonBlock, { strategy: 'balanced', useTruncation: true });
+      const compiledOutcome = compileAxisBlockRust(payload);
 
       expect(compiledOutcome.pubmedClause).toBe(
         '("Parkinson Disease, Secondary/chemically induced"[Mesh] OR "Parkinsonian Disorders/chemically induced"[Mesh] OR parkinsonis*[tiab] OR parkinsonian*[tiab])'

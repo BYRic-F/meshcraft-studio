@@ -248,16 +248,6 @@ export function buildAxisCompilationPayload(
   };
 }
 
-/**
- * Sérialise en JSON strict (`camelCase`) le payload `AxisCompilationInput` pour `compileAxisBlockWasm`.
- */
-export function serializeAxisCompilationPayload(
-  block: MappedBlock,
-  settings: PipelineSettings
-): string {
-  return JSON.stringify(buildAxisCompilationPayload(block, settings));
-}
-
 export async function runMultiAgentPipeline(
   picoInputs: PicoInputs,
   settings: PipelineSettings,

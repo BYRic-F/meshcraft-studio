@@ -29,7 +29,6 @@ import { hasNcbiApiKey } from './services/pubmedApi';
 import {
   checkLocalAiStatus,
   LocalModelStatus,
-  aiRefinePicoFromAudit,
   aiProposeQueryPatch,
   AuditRefinementResult,
   getAiConfig,
@@ -196,55 +195,56 @@ function MeSHcraftStudioShell() {
     setIsRefiningAudit(true);
     setErrorBanner(null);
     try {
-      if (resultData.structuredAxes && resultData.structuredAxes.length > 0) {
-        const proposal = await aiProposeQueryPatch(
-          resultData.structuredAxes,
-          currentReport,
-          picoInputs,
-          settings.activePico,
-          {
-            articleCount: resultData.liveResult?.count,
-            pubmedQuery: resultData.pubmedQuery
-          }
-        );
-        const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
-        const patchPreview = applyQueryPatchTransaction(resultData.structuredAxes, proposal, {
-          initialComparatorActive
-        });
-        const hasApplicableOps = patchPreview.appliedOps.length > 0;
-        if (!hasApplicableOps) {
-          setLastNoOpPatchFingerprint(currentFingerprint);
-        }
-        const refinedPico = hasApplicableOps
-          ? buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs)
-          : { ...picoInputs };
-        const nextActivePico = hasApplicableOps
-          ? {
-              p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
-              i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
-              c: initialComparatorActive
-                ? true
-                : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
-              o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
-              not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
-            }
-          : settings.activePico;
-        return {
-          refinedPico,
-          activePico: nextActivePico,
-          explanation: proposal.rationaleFr,
-          patchProposal: proposal,
-          patchPreview
-        };
+      const effectiveAxes: StructuredAxis[] =
+        resultData.structuredAxes && resultData.structuredAxes.length > 0
+          ? resultData.structuredAxes
+          : resultData.mappedBlocks
+              .map((b) => b.structuredAxis)
+              .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+      if (effectiveAxes.length === 0) {
+        return null;
       }
 
-      const refined = await aiRefinePicoFromAudit(
-        picoInputs,
-        settings.activePico || { p: true, i: true, c: false, o: true, not: false },
+      const proposal = await aiProposeQueryPatch(
+        effectiveAxes,
         currentReport,
-        settings.qualifications
+        picoInputs,
+        settings.activePico,
+        {
+          articleCount: resultData.liveResult?.count,
+          pubmedQuery: resultData.pubmedQuery
+        }
       );
-      return refined;
+      const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
+      const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
+        initialComparatorActive
+      });
+      const hasApplicableOps = patchPreview.appliedOps.length > 0;
+      if (!hasApplicableOps) {
+        setLastNoOpPatchFingerprint(currentFingerprint);
+      }
+      const refinedPico = hasApplicableOps
+        ? buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs)
+        : { ...picoInputs };
+      const nextActivePico = hasApplicableOps
+        ? {
+            p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
+            i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
+            c: initialComparatorActive
+              ? true
+              : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
+            o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
+            not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
+          }
+        : settings.activePico;
+      return {
+        refinedPico,
+        activePico: nextActivePico,
+        explanation: proposal.rationaleFr,
+        patchProposal: proposal,
+        patchPreview
+      };
     } catch (err: unknown) {
       setErrorBanner(mapErrorToUserMessage(err));
       return null;
