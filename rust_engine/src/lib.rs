@@ -50,6 +50,11 @@ static RE_LAB_CODE_SHORT: Lazy<Regex> = Lazy::new(|| {
         .expect("Invalid RE_LAB_CODE_SHORT")
 });
 
+static RE_LAB_CODE_DECIMAL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$")
+        .expect("Invalid RE_LAB_CODE_DECIMAL")
+});
+
 /// Stopwords structurels et racines génériques non-cliniques (`NON_CLINICAL_STEMS`)
 /// qui ne doivent jamais générer de troncature unitaire `stem*[tiab]` isolée,
 /// afin de préserver intactes les locutions composées (ex: `"problem-based learning"[tiab]`).
@@ -573,7 +578,7 @@ pub fn compute_derivational_stems(
             continue;
         }
         let stem = normalize_monolexical_base_stem(mono);
-        if stem.len() >= 5 && !is_non_clinical_stem(&stem) && !base_stems.contains(&stem) {
+        if stem.len() >= 6 && !is_non_clinical_stem(&stem) && !base_stems.contains(&stem) {
             base_stems.push(stem);
         }
     }
@@ -686,17 +691,18 @@ pub fn is_iupac_or_lab_code_term(phrase: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let open_parens = trimmed.matches('(').count();
-    let close_parens = trimmed.matches(')').count();
-    if open_parens != close_parens || trimmed.contains('[') || trimmed.contains(']') {
+    if trimmed.contains('(') || trimmed.contains(')') || trimmed.contains('[') || trimmed.contains(']') {
         return true;
     }
-    if RE_IUPAC_LOCANT.is_match(trimmed) || RE_LAB_CODE_SHORT.is_match(trimmed) {
+    if RE_IUPAC_LOCANT.is_match(trimmed)
+        || RE_LAB_CODE_SHORT.is_match(trimmed)
+        || RE_LAB_CODE_DECIMAL.is_match(trimmed)
+    {
         return true;
     }
     let digit_count = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
     let hyphen_count = trimmed.matches('-').count();
-    if (digit_count >= 2 && hyphen_count >= 2) || (open_parens > 0 && digit_count >= 1) {
+    if digit_count >= 2 && hyphen_count >= 2 {
         return true;
     }
     if trimmed.len() > 60 && (digit_count >= 1 || hyphen_count >= 3) {
@@ -971,7 +977,8 @@ fn compile_structured_group_rust(
         }
     }
 
-    let active_stems = if disable_truncation {
+    let effective_disable_truncation = disable_truncation || group.kind == ConceptKind::DrugInn;
+    let active_stems = if effective_disable_truncation {
         Vec::new()
     } else {
         compute_derivational_stems(&group.descriptors, &candidate_free_terms, &[])

@@ -2,17 +2,62 @@
  * Client OpenAI Cloud officiel pour MeSHcraft Studio
  *
  * Centralise :
- * - la liste blanche des modèles autorisés (`gpt-4.1-mini`, `gpt-4.1`, `gpt-4o-mini`, `gpt-4o`) ;
+ * - la liste blanche des modèles autorisés (`gpt-5-mini`, `gpt-5.4`, `gpt-5-nano`) et leur table de capacités ;
  * - les appels structurés (`response_format: { type: 'json_schema', strict: true }`) ;
  * - la résilience réseau (fail-fast 401/403, backoff + jitter sur 429/5xx, fallback modèles, AbortSignal) ;
  * - le masquage des secrets (`sk-...`) et le suivi d'utilisation (`usage`).
  */
 
-export const OPENAI_ALLOWED_MODELS = ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4o'] as const;
+export const OPENAI_ALLOWED_MODELS = ['gpt-5-mini', 'gpt-5.4', 'gpt-5-nano'] as const;
 export type OpenAiAllowedModel = (typeof OPENAI_ALLOWED_MODELS)[number];
 
-export const DEFAULT_FAST_MODEL = 'gpt-4.1-mini';
-export const DEFAULT_REASONING_MODEL = 'gpt-4.1';
+export const DEFAULT_FAST_MODEL: OpenAiAllowedModel = 'gpt-5-mini';
+export const DEFAULT_REASONING_MODEL: OpenAiAllowedModel = 'gpt-5.4';
+
+export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface OpenAiModelCapabilities {
+  readonly supportsTemperature: boolean;
+  readonly supportedEfforts: readonly OpenAiReasoningEffort[];
+  readonly minimalEffortToken: 'minimal' | 'none';
+}
+
+export const OPENAI_MODEL_CAPABILITIES: Readonly<Record<OpenAiAllowedModel, OpenAiModelCapabilities>> = {
+  'gpt-5-mini': {
+    supportsTemperature: false,
+    supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+    minimalEffortToken: 'minimal'
+  },
+  'gpt-5-nano': {
+    supportsTemperature: false,
+    supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+    minimalEffortToken: 'minimal'
+  },
+  'gpt-5.4': {
+    supportsTemperature: false,
+    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    minimalEffortToken: 'none'
+  }
+};
+
+export function resolveReasoningEffortForModel(
+  model: string,
+  requestedEffort?: OpenAiReasoningEffort
+): OpenAiReasoningEffort | undefined {
+  if (!requestedEffort) return undefined;
+  const caps = OPENAI_MODEL_CAPABILITIES[model as OpenAiAllowedModel];
+  if (!caps) return requestedEffort;
+  if (caps.supportedEfforts.includes(requestedEffort)) {
+    return requestedEffort;
+  }
+  if (requestedEffort === 'minimal' || requestedEffort === 'none') {
+    return caps.minimalEffortToken;
+  }
+  if (requestedEffort === 'xhigh' && caps.supportedEfforts.includes('high')) {
+    return 'high';
+  }
+  return caps.supportedEfforts[0];
+}
 
 export interface OpenAiUsage {
   prompt_tokens: number;
@@ -32,6 +77,7 @@ export interface OpenAiStructuredCallParams {
   readonly systemPrompt?: string;
   readonly prompt: string;
   readonly jsonSchema: OpenAiJsonSchemaSpec;
+  readonly reasoningEffort?: OpenAiReasoningEffort;
   readonly maxCompletionTokens?: number;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
@@ -155,6 +201,7 @@ export async function callOpenAiChatRaw(params: {
   readonly systemPrompt?: string;
   readonly prompt: string;
   readonly jsonSchema?: OpenAiJsonSchemaSpec;
+  readonly reasoningEffort?: OpenAiReasoningEffort;
   readonly maxCompletionTokens?: number;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
@@ -169,7 +216,7 @@ export async function callOpenAiChatRaw(params: {
   const cascade = Array.from(
     new Set([primary, ...(params.fallbackModels ?? []).map((m) => validateOpenAiModel(m, primary))])
   );
-  const timeoutMs = params.timeoutMs ?? 45000;
+  const timeoutMs = Math.min(90000, Math.max(5000, params.timeoutMs ?? 45000));
   const maxCompletionTokens = params.maxCompletionTokens ?? 4096;
   const responseFormat = params.jsonSchema
     ? {
@@ -188,6 +235,24 @@ export async function callOpenAiChatRaw(params: {
     const currentModel = cascade[modelIdx];
     const hasFallback = modelIdx + 1 < cascade.length;
     const maxAttempts = 2;
+    const modelCaps = OPENAI_MODEL_CAPABILITIES[currentModel as OpenAiAllowedModel];
+    const resolvedEffort = resolveReasoningEffortForModel(currentModel, params.reasoningEffort);
+
+    const requestBody: Record<string, unknown> = {
+      model: currentModel,
+      messages: [
+        ...(params.systemPrompt ? [{ role: 'system', content: params.systemPrompt }] : []),
+        { role: 'user', content: params.prompt }
+      ],
+      max_completion_tokens: maxCompletionTokens,
+      response_format: responseFormat
+    };
+    if (modelCaps?.supportsTemperature) {
+      requestBody.temperature = 0.1;
+    }
+    if (resolvedEffort) {
+      requestBody.reasoning_effort = resolvedEffort;
+    }
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (params.abortSignal?.aborted) throw createAbortError();
@@ -198,16 +263,7 @@ export async function callOpenAiChatRaw(params: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${cleanKey}`
           },
-          body: JSON.stringify({
-            model: currentModel,
-            messages: [
-              ...(params.systemPrompt ? [{ role: 'system', content: params.systemPrompt }] : []),
-              { role: 'user', content: params.prompt }
-            ],
-            temperature: 0.1,
-            max_completion_tokens: maxCompletionTokens,
-            response_format: responseFormat
-          }),
+          body: JSON.stringify(requestBody),
           signal: combineAbortSignals(timeoutMs, params.abortSignal)
         });
 

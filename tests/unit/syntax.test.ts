@@ -371,7 +371,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const extracted = await parseClinicalAbstractNLP(sleepApneaQuestion);
         expect(extracted.approach).toBe('pico');
         expect(extracted.source).toBe('openai');
-        expect(extracted.modelUsed).toBe('gpt-4.1-mini');
+        expect(extracted.modelUsed).toBe('gpt-5-mini');
         expect(extracted.p.toLowerCase()).toContain('apnée obstructive du sommeil');
         expect(extracted.i.toLowerCase()).toContain('orthèses');
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
@@ -415,7 +415,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-valid-key-1234567890',
-        fastModel: 'gpt-4o-mini'
+        fastModel: 'gpt-5-nano'
       });
 
       let capturedBody = '';
@@ -438,7 +438,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
           model?: string;
           response_format?: { type?: string; json_schema?: { strict?: boolean } };
         };
-        expect(payload.model).toBe('gpt-4o-mini');
+        expect(payload.model).toBe('gpt-5-nano');
         expect(payload.response_format?.type).toBe('json_schema');
         expect(payload.response_format?.json_schema?.strict).toBe(true);
       } finally {
@@ -1394,28 +1394,36 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   });
 
   describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
-    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-4.1) et le modèle Fast/Batch (gpt-4.1-mini)', () => {
+    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-5.4) et le modèle Fast/Batch (gpt-5-mini)', () => {
       const baseConf = getAiConfig();
       expect(baseConf.provider).toBe('openai');
-      expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe('gpt-4.1');
-      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-4.1-mini');
-      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-4.1-mini');
+      expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe('gpt-5.4');
+      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-5-mini');
+      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-5-mini');
 
       const customConf = {
         ...baseConf,
-        fastModel: 'gpt-4o-mini',
-        reasoningModel: 'gpt-4o'
+        fastModel: 'gpt-5-nano',
+        reasoningModel: 'gpt-5-mini'
       };
-      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-4o');
-      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-4o-mini');
-      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-4o-mini');
+      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-5-mini');
+      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-5-nano');
+      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-5-nano');
+
+      const legacyConf = {
+        ...baseConf,
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      };
+      expect(resolveActiveModelForTask(legacyConf, 'reasoning')).toBe('gpt-5.4');
+      expect(resolveActiveModelForTask(legacyConf, 'fast')).toBe('gpt-5-mini');
     });
 
     it('doit migrer automatiquement toute ancienne configuration (ollama / gemini / anthropic) vers OpenAI', () => {
       const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'openai' });
       expect(migrated.provider).toBe('openai');
-      expect(migrated.fastModel).toBe('gpt-4.1-mini');
-      expect(migrated.reasoningModel).toBe('gpt-4.1');
+      expect(migrated.fastModel).toBe('gpt-5-mini');
+      expect(migrated.reasoningModel).toBe('gpt-5.4');
     });
 
     it('doit compresser les résumés PubMed en supprimant les déclarations de conflits d\'intérêts et droits d\'auteur (FinOps)', () => {
@@ -2153,7 +2161,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   describe('17. Paramètres & API — Test de connexion IA réel (testAiConnectionLive)', () => {
     it('doit retourner online: true avec le modèle et la latence en cas de succès HTTP 200', async () => {
       const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ id: 'gpt-4.1', object: 'model' }), {
+        new Response(JSON.stringify({ id: 'gpt-5.4', object: 'model' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -2164,12 +2172,12 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const res = await testAiConnectionLive({
           provider: 'openai',
           apiKey: 'sk-test-valid-key-1234567890',
-          reasoningModel: 'gpt-4.1'
+          reasoningModel: 'gpt-5.4'
         });
         expect(res.online).toBe(true);
         expect(res.httpStatus).toBe(200);
         expect(typeof res.latencyMs).toBe('number');
-        expect(res.message).toContain('gpt-4.1');
+        expect(res.message).toContain('gpt-5.4');
         expect(res.message).toContain('ms');
       } finally {
         globalThis.fetch = originalFetch;
@@ -2189,7 +2197,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const res403 = await testAiConnectionLive({
           provider: 'openai',
           apiKey: 'sk-proj-invalid123456',
-          reasoningModel: 'gpt-4.1'
+          reasoningModel: 'gpt-5.4'
         });
         expect(res403.online).toBe(false);
         expect(res403.httpStatus).toBe(403);
@@ -2198,7 +2206,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const resMissing = await testAiConnectionLive({
           provider: 'openai',
           apiKey: '',
-          reasoningModel: 'gpt-4.1'
+          reasoningModel: 'gpt-5.4'
         });
         expect(resMissing.online).toBe(false);
         expect(resMissing.message).toContain('manquante');
@@ -2218,7 +2226,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
             online: false,
             provider: 'OpenAI',
             models: [],
-            activeModel: 'gpt-4.1',
+            activeModel: 'gpt-5.4',
             httpStatus: 403,
             message: 'Clé API OpenAI invalide (HTTP 403).'
           }
@@ -2231,10 +2239,10 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
             online: true,
             provider: 'OpenAI',
             models: [],
-            activeModel: 'gpt-4.1',
+            activeModel: 'gpt-5.4',
             httpStatus: 200,
             latencyMs: 120,
-            message: 'Connecté · gpt-4.1 (120 ms)'
+            message: 'Connecté · gpt-5.4 (120 ms)'
           }
         })
       ).toBe(true);

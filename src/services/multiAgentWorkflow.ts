@@ -830,7 +830,8 @@ export async function applyIncrementalPatchPipeline(
   onStepProgress?.(2, 'running', 'Application du patch atomique & résolution incrémentale NLM...');
 
   const patchResult = applyQueryPatchTransaction(previousAxes, proposal, {
-    initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim())
+    initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim()),
+    articleCount: currentResult.liveResult?.count
   });
 
   const {

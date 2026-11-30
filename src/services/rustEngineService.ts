@@ -289,7 +289,7 @@ export function computeDerivationalStemsRust(
       continue;
     }
     const stem = normalizeMonolexicalBaseStem(mono);
-    if (stem.length >= 5 && !NON_CLINICAL_STEMS.has(stem) && !baseStems.includes(stem)) {
+    if (stem.length >= 6 && !NON_CLINICAL_STEMS.has(stem) && !baseStems.includes(stem)) {
       baseStems.push(stem);
     }
   }
@@ -374,20 +374,20 @@ export function normalizeNlmEntryForTiabRust(raw: string): string {
 
 const RE_IUPAC_LOCANT = /\d+[a-z]?-[a-z]|[a-z]-\d+-|\(\d+[a-z]?\)|-\(\(/i;
 const RE_LAB_CODE_SHORT = /^[a-z]{2,5}[-\s]?(?:\d{3,}|\d{2,}[-\s]\d{2,})[a-z0-9-\s]*$/i;
+const RE_LAB_CODE_DECIMAL = /^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$/i;
 
 export function isIupacOrLabCodeTerm(phrase: string): boolean {
   const trimmed = phrase.trim();
   if (!trimmed) return false;
-  const openParens = (trimmed.match(/\(/g) || []).length;
-  const closeParens = (trimmed.match(/\)/g) || []).length;
-  if (openParens !== closeParens || trimmed.includes('[') || trimmed.includes(']')) {
+  if (trimmed.includes('(') || trimmed.includes(')') || trimmed.includes('[') || trimmed.includes(']')) {
     return true;
   }
   if (RE_IUPAC_LOCANT.test(trimmed)) return true;
   if (RE_LAB_CODE_SHORT.test(trimmed)) return true;
+  if (RE_LAB_CODE_DECIMAL.test(trimmed)) return true;
   const digitCount = (trimmed.match(/\d/g) || []).length;
   const hyphenCount = (trimmed.match(/-/g) || []).length;
-  if ((digitCount >= 2 && hyphenCount >= 2) || (openParens > 0 && digitCount >= 1)) {
+  if (digitCount >= 2 && hyphenCount >= 2) {
     return true;
   }
   if (trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
@@ -649,7 +649,8 @@ function compileStructuredGroupRust(
     }
   }
 
-  const activeStems = disableTruncation
+  const effectiveDisableTruncation = disableTruncation || group.kind === 'drug_inn';
+  const activeStems = effectiveDisableTruncation
     ? []
     : computeDerivationalStemsRust(group.descriptors, candidateFreeTerms, []);
 

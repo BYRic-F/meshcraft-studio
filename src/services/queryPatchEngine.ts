@@ -7,9 +7,11 @@ import {
 } from '../types/structuredQuery';
 import { resolveConceptGroupOfficial } from './meshDatabase';
 import { MeshDescriptorItem } from './rustEngineService';
+import { isPassiveComparatorConcept } from './localAiService';
 
 export interface ApplyQueryPatchOptions {
   readonly initialComparatorActive?: boolean;
+  readonly articleCount?: number;
 }
 
 export interface IncrementalResolutionResult {
@@ -280,6 +282,23 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
+      if (op.operator === 'AND' && targetAxis.picoType !== 'P') {
+        const natureCounts = new Map<string, number>();
+        for (const group of targetAxis.groups) {
+          const nature =
+            group.kind === 'drug_inn' || group.kind === 'drug_class' ? 'pharma' : group.kind;
+          natureCounts.set(nature, (natureCounts.get(nature) ?? 0) + 1);
+        }
+        const hasSubstitutiveDuplicates = Array.from(natureCounts.values()).some((count) => count >= 2);
+        if (hasSubstitutiveDuplicates) {
+          rejectedOps.push({
+            op,
+            reason: `Opérateur AND refusé sur l'axe "${targetAxis.picoType}" : l'axe contient au moins 2 groupes alternatifs de même nature (doivent rester en OR).`
+          });
+          continue;
+        }
+      }
+
       targetAxis.interGroupOperator = op.operator;
       appliedOps.push(op);
       continue;
@@ -307,11 +326,20 @@ export function applyQueryPatchTransaction(
       }
 
       if (targetAxis.picoType === 'C' && wasComparatorActive && targetAxis.groups.length <= 1) {
-        rejectedOps.push({
-          op,
-          reason: `Suppression refusée : impossible de supprimer le dernier groupe actif de l'axe Comparateur (C).`
-        });
-        continue;
+        const isPassiveGroup =
+          isPassiveComparatorConcept(targetGroup.labelFr) ||
+          isPassiveComparatorConcept(targetGroup.conceptEn);
+        const isCochraneSilence =
+          typeof options?.articleCount === 'number' &&
+          Number.isFinite(options.articleCount) &&
+          options.articleCount < 25;
+        if (!isPassiveGroup && !isCochraneSilence) {
+          rejectedOps.push({
+            op,
+            reason: `Suppression refusée : impossible de supprimer le dernier groupe actif de l'axe Comparateur (C).`
+          });
+          continue;
+        }
       }
 
       targetAxis.groups.splice(loc.groupIndex, 1);

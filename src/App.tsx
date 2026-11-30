@@ -218,7 +218,8 @@ function MeSHcraftStudioShell() {
       );
       const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
       const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
-        initialComparatorActive
+        initialComparatorActive,
+        articleCount: resultData.liveResult?.count
       });
       const hasApplicableOps = patchPreview.appliedOps.length > 0;
       if (!hasApplicableOps) {
@@ -231,9 +232,7 @@ function MeSHcraftStudioShell() {
         ? {
             p: patchPreview.nextAxes.find((a) => a.picoType === 'P')?.active ?? settings.activePico?.p ?? true,
             i: patchPreview.nextAxes.find((a) => a.picoType === 'I')?.active ?? settings.activePico?.i ?? true,
-            c: initialComparatorActive
-              ? true
-              : patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
+            c: patchPreview.nextAxes.find((a) => a.picoType === 'C')?.active ?? Boolean(settings.activePico?.c),
             o: patchPreview.nextAxes.find((a) => a.picoType === 'O')?.active ?? settings.activePico?.o ?? true,
             not: patchPreview.nextAxes.find((a) => a.picoType === 'NOT')?.active ?? Boolean(settings.activePico?.not)
           }

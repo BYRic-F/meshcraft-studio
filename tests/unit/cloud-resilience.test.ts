@@ -14,6 +14,7 @@ import {
   extractJsonFromLlmResponse,
   parseScreeningResponse,
   aiExtractClinicalPico,
+  aiAuditAndCritiqueQuery,
   aiScreenBatchArticles,
   aiEvaluateBatchRoB2,
   aiProposeQueryPatch,
@@ -77,7 +78,7 @@ function makeJsonResponse(
 function makeOpenAiOk(
   content: string | Record<string, unknown>,
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number },
-  model = 'gpt-4.1-mini'
+  model = 'gpt-5-mini'
 ): Response {
   const text = typeof content === 'string' ? content : JSON.stringify(content);
   return makeJsonResponse(200, {
@@ -166,12 +167,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
   // ===========================================================================
   describe('1. Client OpenAI (openAiClient.ts) & Cascade HTTP 404 / 429 / 503', () => {
     it('exporte la liste blanche officielle et les modèles par défaut OpenAI', () => {
-      expect(OPENAI_ALLOWED_MODELS).toEqual(['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4o']);
-      expect(DEFAULT_FAST_MODEL).toBe('gpt-4.1-mini');
-      expect(DEFAULT_REASONING_MODEL).toBe('gpt-4.1');
+      expect(OPENAI_ALLOWED_MODELS).toEqual(['gpt-5-mini', 'gpt-5.4', 'gpt-5-nano']);
+      expect(DEFAULT_FAST_MODEL).toBe('gpt-5-mini');
+      expect(DEFAULT_REASONING_MODEL).toBe('gpt-5.4');
     });
 
-    it('callOpenAiStructured envoie response_format json_schema strict et remonte usage (prompt_tokens, completion_tokens, total_tokens)', async () => {
+    it('callOpenAiStructured envoie response_format json_schema strict sans temperature sur GPT-5 et remonte usage', async () => {
       const schemaSpec: OpenAiJsonSchemaSpec = {
         name: 'pico_probe',
         schema: {
@@ -193,26 +194,28 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         return makeOpenAiOk(
           { ok: true, label: 'validated' },
           { prompt_tokens: 142, completion_tokens: 38, total_tokens: 180 },
-          'gpt-4.1-mini'
+          'gpt-5-mini'
         );
       });
       vi.stubGlobal('fetch', fetchMock);
 
       const res = await callOpenAiStructured<{ ok: boolean; label: string }>({
         apiKey: 'sk-test-usage-0001',
-        model: 'gpt-4.1-mini',
+        model: 'gpt-5-mini',
         systemPrompt: 'System strict',
         prompt: 'User probe',
         jsonSchema: schemaSpec,
+        reasoningEffort: 'minimal',
         maxCompletionTokens: 1024
       });
 
       assertStrictJsonSchemaPayload(capturedBody);
-      expect(capturedBody.model).toBe('gpt-4.1-mini');
-      expect(capturedBody.temperature).toBe(0.1);
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody).not.toHaveProperty('temperature');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
       expect(capturedBody.max_completion_tokens).toBe(1024);
       expect(res.data).toEqual({ ok: true, label: 'validated' });
-      expect(res.modelUsed).toBe('gpt-4.1-mini');
+      expect(res.modelUsed).toBe('gpt-5-mini');
       expect(res.usage).toEqual({
         prompt_tokens: 142,
         completion_tokens: 38,
@@ -220,17 +223,17 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
     });
 
-    it('OpenAI reasoning (404 / 429 + 503 -> 200) : cascade de fallback gpt-4.1 -> gpt-4o avec retries 503', async () => {
+    it('OpenAI reasoning (429 + 503 -> 200) : cascade de fallback gpt-5.4 -> gpt-5-mini avec retries 503 et zéro temperature', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-openai-reasoning',
-        fastModel: 'gpt-4.1-mini',
-        reasoningModel: 'gpt-4.1'
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
       });
 
       const requestedModels: string[] = [];
-      let gpt4oCalls = 0;
+      let gpt5MiniCalls = 0;
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = String(input);
@@ -240,18 +243,19 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-openai-reasoning');
 
         const body = parseBodyJson(init);
+        expect(body).not.toHaveProperty('temperature');
         const model = String(body.model ?? '');
         requestedModels.push(model);
 
-        if (model === 'gpt-4.1') {
-          return makeJsonResponse(429, { error: { message: 'Rate limit reached for gpt-4.1' } });
+        if (model === 'gpt-5.4') {
+          return makeJsonResponse(429, { error: { message: 'Rate limit reached for gpt-5.4' } });
         }
-        if (model === 'gpt-4o') {
-          gpt4oCalls++;
-          if (gpt4oCalls === 1) {
+        if (model === 'gpt-5-mini') {
+          gpt5MiniCalls++;
+          if (gpt5MiniCalls === 1) {
             return makeJsonResponse(503, { error: { message: 'Server overloaded' } });
           }
-          return makeOpenAiOk('{"provider":"openai","fallback":"gpt-4o"}', undefined, 'gpt-4o');
+          return makeOpenAiOk('{"provider":"openai","fallback":"gpt-5-mini"}', undefined, 'gpt-5-mini');
         }
 
         throw new Error(`Modèle OpenAI inattendu : ${model}`);
@@ -262,27 +266,31 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const outcome = await settleWithFakeTimers(queryAiModel('Test reasoning cascade', 'System', 'reasoning'));
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value).toBe('{"provider":"openai","fallback":"gpt-4o"}');
-      expect(requestedModels).toEqual(['gpt-4.1', 'gpt-4o', 'gpt-4o']);
+      expect(outcome.value).toBe('{"provider":"openai","fallback":"gpt-5-mini"}');
+      expect(requestedModels).toEqual(['gpt-5.4', 'gpt-5-mini', 'gpt-5-mini']);
     });
 
-    it('callOpenAiStructured sur reasoning (404 -> gpt-4o -> 200) bascule sur fallbackModels', async () => {
+    it('callOpenAiStructured mappe automatiquement reasoning_effort none <-> minimal lors d une bascule en cascade 429/503 (gpt-5.4 <-> gpt-5-mini)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const requestedModels: string[] = [];
+      const capturedCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
 
       vi.stubGlobal(
         'fetch',
         vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
           const body = parseBodyJson(init);
           const model = String(body.model ?? '');
-          requestedModels.push(model);
-          if (model === 'gpt-4.1') {
-            return makeJsonResponse(404, { error: { message: 'Model not found' } });
+          capturedCalls.push({
+            model,
+            effort: body.reasoning_effort,
+            hasTemp: Object.prototype.hasOwnProperty.call(body, 'temperature')
+          });
+          if (model === 'gpt-5.4') {
+            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-5.4' } });
           }
           return makeOpenAiOk(
             { ok: true },
             { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-            'gpt-4o'
+            'gpt-5-mini'
           );
         })
       );
@@ -290,8 +298,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const outcome = await settleWithFakeTimers(
         callOpenAiStructured<{ ok: boolean }>({
           apiKey: 'sk-test-structured-fallback',
-          model: 'gpt-4.1',
-          fallbackModels: ['gpt-4o'],
+          model: 'gpt-5.4',
+          fallbackModels: ['gpt-5-mini'],
+          reasoningEffort: 'minimal',
           prompt: 'Ping',
           jsonSchema: {
             name: 'simple_ok',
@@ -306,18 +315,64 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value.modelUsed).toBe('gpt-4o');
+      expect(outcome.value.modelUsed).toBe('gpt-5-mini');
       expect(outcome.value.data).toEqual({ ok: true });
-      expect(requestedModels).toEqual(['gpt-4.1', 'gpt-4o']);
+      expect(capturedCalls).toEqual([
+        { model: 'gpt-5.4', effort: 'none', hasTemp: false },
+        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false }
+      ]);
+
+      // Sens inverse : gpt-5-mini (minimal) -> 429 -> gpt-5.4 (none)
+      const reverseCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          const model = String(body.model ?? '');
+          reverseCalls.push({
+            model,
+            effort: body.reasoning_effort,
+            hasTemp: Object.prototype.hasOwnProperty.call(body, 'temperature')
+          });
+          if (model === 'gpt-5-mini') {
+            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-5-mini' } });
+          }
+          return makeOpenAiOk({ ok: true }, undefined, 'gpt-5.4');
+        })
+      );
+
+      const revOutcome = await settleWithFakeTimers(
+        callOpenAiStructured<{ ok: boolean }>({
+          apiKey: 'sk-test-structured-fallback-rev',
+          model: 'gpt-5-mini',
+          fallbackModels: ['gpt-5.4'],
+          reasoningEffort: 'minimal',
+          prompt: 'Ping reverse',
+          jsonSchema: {
+            name: 'simple_ok',
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok']
+            }
+          }
+        })
+      );
+      if (!revOutcome.ok) throw revOutcome.error;
+      expect(reverseCalls).toEqual([
+        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false },
+        { model: 'gpt-5.4', effort: 'none', hasTemp: false }
+      ]);
     });
 
-    it('FinOps — Non-escalade absolue du tier batch (gpt-4.1-mini -> gpt-4o-mini, jamais gpt-4.1 ni gpt-4o)', async () => {
+    it('FinOps — Non-escalade absolue du tier batch (gpt-5-mini -> gpt-5-nano, jamais gpt-5.4)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-no-escalate-batch',
-        fastModel: 'gpt-4.1-mini',
-        reasoningModel: 'gpt-4.1'
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
       });
 
       const requestedModels: string[] = [];
@@ -325,6 +380,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         'fetch',
         vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
           const body = parseBodyJson(init);
+          expect(body).not.toHaveProperty('temperature');
+          expect(body.reasoning_effort).toBe('minimal');
           requestedModels.push(String(body.model ?? ''));
           return makeJsonResponse(429, { error: { message: 'rate limit' } });
         })
@@ -333,9 +390,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const outcome = await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
       expect(outcome.ok).toBe(false);
       expect(requestedModels.length).toBeGreaterThan(0);
-      expect(requestedModels.every(m => m === 'gpt-4.1-mini' || m === 'gpt-4o-mini')).toBe(true);
-      expect(requestedModels).not.toContain('gpt-4.1');
-      expect(requestedModels).not.toContain('gpt-4o');
+      expect(requestedModels.every(m => m === 'gpt-5-mini' || m === 'gpt-5-nano')).toBe(true);
+      expect(requestedModels).not.toContain('gpt-5.4');
     });
 
     it('Fail-Fast HTTP 401/403 (0 retry) + masquage des clés sk-... via redactSecretPatterns et testOpenAiConnection', async () => {
@@ -420,12 +476,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-          expect(String(input)).toBe('https://api.openai.com/v1/models/gpt-4.1-mini');
+          expect(String(input)).toBe('https://api.openai.com/v1/models/gpt-5-mini');
           expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-proj-ValidTestKey0001');
-          return makeJsonResponse(200, { id: 'gpt-4.1-mini' });
+          return makeJsonResponse(200, { id: 'gpt-5-mini' });
         })
       );
-      const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', 'gpt-4.1-mini');
+      const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', 'gpt-5-mini');
       expect(okConn.ok).toBe(true);
       expect(okConn.httpStatus).toBe(200);
 
@@ -435,7 +491,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
           makeJsonResponse(401, { error: { message: 'Invalid sk-proj-SecretTestKey0002' } })
         )
       );
-      const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', 'gpt-4.1-mini');
+      const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', 'gpt-5-mini');
       expect(errConn.ok).toBe(false);
       expect(errConn.httpStatus).toBe(401);
       expect(errConn.message).not.toContain('sk-proj-SecretTestKey0002');
@@ -524,7 +580,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         'Risque de syndrome parkinsonien secondaire sous halopéridol ou rispéridone chez l’adulte.'
       );
 
-      expect(capturedBody.model).toBe('gpt-4.1-mini');
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
       assertStrictJsonSchemaPayload(capturedBody);
       const rfSchema = (capturedBody.response_format as { json_schema: { schema: { properties: { qualifications: { properties: Record<string, { properties: Record<string, unknown> }> } } } } }).json_schema.schema;
       expect(rfSchema.properties.qualifications.properties.p.properties).not.toHaveProperty('englishCoreTerms');
@@ -578,7 +636,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const articles = makeSampleArticles(2, 81000001);
       const evaluations = await aiEvaluateBatchRoB2(articles);
 
-      expect(capturedBody.model).toBe('gpt-4.1-mini');
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
       assertStrictJsonSchemaPayload(capturedBody);
       expect(evaluations.size).toBe(2);
       const first = evaluations.get('81000001');
@@ -643,7 +703,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
 
       assertStrictJsonSchemaPayload(capturedBody);
-      expect(capturedBody.model).toBe('gpt-4.1-mini');
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
       expect(res).toHaveLength(1);
       expect(res[0].pmid).toBe('50000001');
       expect(res[0].status).toBe('included');
@@ -1035,7 +1097,9 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       expect(capturedBody).not.toBeNull();
       assertStrictJsonSchemaPayload(capturedBody!);
-      expect(capturedBody?.model).toBe('gpt-4.1-mini');
+      expect(capturedBody?.model).toBe('gpt-5-mini');
+      expect(capturedBody?.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
       expect(secondBatchAttempts).toBe(2);
       expect(streamedPmids).toHaveLength(29);
       expect(report.totalIncluded).toBe(25);
@@ -1306,6 +1370,10 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
 
       assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5.4');
+      expect(capturedBody.reasoning_effort).toBe('low');
+      expect(capturedBody.max_completion_tokens).toBe(8192);
+      expect(capturedBody).not.toHaveProperty('temperature');
       const messages = capturedBody.messages as Array<{ role: string; content: string }>;
       const userPrompt = messages.find((m) => m.role === 'user')?.content || '';
       expect(userPrompt).toContain('VOLUMÉTRIE PUBMED ACTUELLE : 4120 notice(s)');
@@ -1324,6 +1392,49 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         groupId: 'i-1',
         freeTermsEn: ['gliflozins', 'SGLT2i']
       });
+    });
+
+    it('aiAuditAndCritiqueQuery envoie gpt-5.4 avec reasoning_effort=medium, max_completion_tokens=8192, sans temperature, et la règle unresolvedTerms', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-audit-gpt5',
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
+      });
+
+      let capturedBody: Record<string, unknown> = {};
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          capturedBody = parseBodyJson(init);
+          return makeOpenAiOk(
+            {
+              observations: [{ severity: 'ok', text: 'Stratégie conforme aux standards PRESS 2015.' }],
+              recommendations: []
+            },
+            { prompt_tokens: 300, completion_tokens: 80, total_tokens: 380 },
+            'gpt-5.4'
+          );
+        })
+      );
+
+      const audit = await aiAuditAndCritiqueQuery(
+        { p: 'Fibrillation auriculaire', i: 'Apixaban', c: '', o: 'AVC' },
+        '("Atrial Fibrillation"[Mesh]) AND ("apixaban"[nm])',
+        ['Atrial Fibrillation'],
+        240,
+        []
+      );
+
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5.4');
+      expect(capturedBody.reasoning_effort).toBe('medium');
+      expect(capturedBody.max_completion_tokens).toBe(8192);
+      expect(capturedBody).not.toHaveProperty('temperature');
+      const messages = capturedBody.messages as Array<{ role: string; content: string }>;
+      const sysPrompt = messages.find((m) => m.role === 'system')?.content || '';
+      expect(sysPrompt).toContain('unresolvedTerms');
+      expect(audit.observations).toHaveLength(1);
     });
   });
 });

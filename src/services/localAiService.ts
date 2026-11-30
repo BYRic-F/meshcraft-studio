@@ -88,12 +88,11 @@ const DEFAULT_CONFIG: AiConfig = {
 };
 
 const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
-const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-4.1-mini', 'gpt-4o-mini'];
+const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-5-mini', 'gpt-5-nano'];
 const REASONING_FALLBACK_MODELS: readonly string[] = [
-  'gpt-4.1',
-  'gpt-4o',
-  'gpt-4.1-mini',
-  'gpt-4o-mini'
+  'gpt-5.4',
+  'gpt-5-mini',
+  'gpt-5-nano'
 ];
 
 function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
@@ -105,8 +104,8 @@ function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): r
 
 /**
  * Sélectionne automatiquement le modèle OpenAI optimal selon la criticité de la tâche :
- * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel (défaut gpt-4.1)
- * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-4.1-mini)
+ * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel (défaut gpt-5.4)
+ * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-5-mini)
  */
 export function resolveActiveModelForTask(config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
   if (taskTier === 'reasoning') {
@@ -349,7 +348,8 @@ export async function queryAiModel(
 
   const primaryModel = resolveActiveModelForTask(config, taskTier);
   const fallbackModels = getFallbackModelsForTier(taskTier, primaryModel);
-  const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
+  const reasoningEffort = taskTier === 'reasoning' ? 'low' : 'minimal';
+  const timeoutMs = taskTier === 'reasoning' ? 75000 : 60000;
   const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
 
   try {
@@ -362,6 +362,7 @@ export async function queryAiModel(
           systemPrompt,
           prompt,
           jsonSchema: options.jsonSchema,
+          reasoningEffort,
           maxCompletionTokens,
           timeoutMs,
           abortSignal
@@ -377,6 +378,7 @@ export async function queryAiModel(
       fallbackModels,
       systemPrompt,
       prompt,
+      reasoningEffort,
       maxCompletionTokens,
       timeoutMs,
       abortSignal
@@ -826,14 +828,27 @@ export function stripIatrogenicTermsFromOutcome(rawOutcome: string): string {
   return clauses.join(', ').trim();
 }
 
+const LEADING_NEGATIVE_COMPARATOR_RE =
+  /^(?:pas\s+d(?:['’]|e\s+)|sans\s+|absence\s+d(?:['’]|e\s+)|aucun(?:e)?\s+|no\s+|without\s+)/i;
+
+const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
+  /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of)\b|,\s*[a-zàâäéèêëîïôöùûü]{3,}/i;
+
 /**
  * Détecte de façon déterministe si un texte correspond à un comparateur passif non discriminant
  */
 export function isPassiveComparatorConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
-  return /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?)|prise\s+en\s+charge\s+(?:habituelle|standard)|traitement\s+(?:habituel|standard)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
-    clean
+  if (
+    /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?)|prise\s+en\s+charge\s+(?:habituelle|standard)|traitement\s+(?:habituel|standard)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  return (
+    LEADING_NEGATIVE_COMPARATOR_RE.test(clean) && !EXPLICIT_ACTIVE_ALTERNATIVE_RE.test(clean)
   );
 }
 
@@ -985,7 +1000,7 @@ function sanitizeAxisQualification(
     deterministic.axisRole === 'passive_comparator' ||
     deterministic.axisRole === 'demographic_unrestricted'
       ? deterministic.axisRole
-      : rawRole === 'passive_comparator'
+      : rawRole === 'passive_comparator' || rawRole === 'demographic_unrestricted'
         ? deterministic.axisRole
         : validRoles.includes(rawRole)
           ? rawRole
@@ -1076,6 +1091,11 @@ function sanitizeAxisQualification(
   };
 }
 
+const ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES = `Règles terminologiques anglaises (anti-calques FR->EN & acronymes cliniques standards) :
+- Utilise exclusivement la terminologie biomédicale anglophone canonique (NLM/MeSH et littérature internationale PubMed) ; interdiction formelle des calques littéraux du français.
+- Emploie les acronymes cliniques anglophones standards dans synonymsTiab (jamais les sigles français tels que AVC, FA, IRC, DT2, PR, AOD, AVK, AINS, IRSN, EHPAD) ; traduis chaque sigle vers son équivalent anglais reconnu dans le domaine.
+- Pour les substances actives (DCI), utilise la dénomination internationale anglaise USAN/INN (sans suffixe orthographique français).`;
+
 /**
  * AGENT 1 : Extraction Clinique PICO/PECO & Qualification Morpho-Sémantique via OpenAI Structured Outputs
  */
@@ -1098,6 +1118,7 @@ Règles strictes :
 - Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
 - Mets recommendedActivePico.c=false uniquement pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour tout comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
 - Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
   * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
   * "demographic" : critère démographique ou d'âge explicite (ex. tranche d'âge -> conceptEn "Aged")
@@ -1122,6 +1143,7 @@ ${rawText}
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_EXTRACTION_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 35000
       },
@@ -1256,6 +1278,7 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
 
 7. INTERDICTION STRICTE D'HALLUCINER DES DESCRIPTEURS [Mesh] (Conformité NLM / HeTOP) :
    - Ne cite et ne recommande JAMAIS une chaîne '...'[Mesh] ou "..."[Mesh] comme descripteur NLM existant à ajouter si elle ne figure PAS dans la liste des descripteurs MeSH validés fournis dans le contexte, ou si le terme figure dans les échecs de résolution (0 résultat NLM).
+   - INTERDICTION FORMELLE d'affirmer qu'un descripteur MeSH n'existe pas dans le thésaurus NLM s'il ne figure pas explicitement dans la liste \`unresolvedTerms\` (0 résultat NLM) fournie dans le payload.
    - Si un axe actif ne possède aucun descripteur MeSH validé, diagnostique une probable sur-spécification du concept et recommande d'élargir vers la racine conceptuelle parente à faire résoudre via NLM, sans jamais fabriquer de balise [Mesh] non vérifiée.
    - INTERDICTION ABSOLUE de répéter une recommandation portant sur un terme déjà signalé comme introuvable dans NLM (0 résultat NLM).
 
@@ -1666,8 +1689,9 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
         systemPrompt: AUDIT_AGENT_SYSTEM_PROMPT,
         prompt,
         jsonSchema: AUDIT_CRITIQUE_JSON_SCHEMA,
-        maxCompletionTokens: 4096,
-        timeoutMs: 35000
+        reasoningEffort: 'medium',
+        maxCompletionTokens: 8192,
+        timeoutMs: 75000
       },
       (raw) =>
         extractJsonFromLlmResponse<{
@@ -1917,7 +1941,7 @@ ${auditReport.recommendations.map((r) => `- ${r}`).join('\n') || '(aucune)'}
 
 RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
 1. N'émets QUE des opérations nécessaires et ciblées ; renvoie \`operations: []\` si aucune modification structurelle n'est requise.
-2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou un groupe du comparateur actif \`C\`. En revanche, \`remove_group\` sur les groupes de l'axe \`NOT\` est autorisé et recommandé pour désactiver une exclusion signalée comme injustifiée ou trop restrictive par l'audit.
+2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou \`kind="drug_inn"\`. Sur l'axe Comparateur \`C\`, \`remove_group\` reste interdit pour un comparateur actif verrouillé (\`drug_inn\` / \`lockedByUser\`), MAIS est autorisé si le comparateur est passif (ex. absence de traitement, placebo, soins courants) ou en cas de silence documentaire (< 25 notices) sur un groupe non verrouillé hors \`drug_inn\`. Sur l'axe \`NOT\`, \`remove_group\` est autorisé et recommandé pour désactiver une exclusion signalée comme injustifiée ou trop restrictive par l'audit.
 3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
 4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
 5. Pour les champs non applicables à une opération, passe \`null\`.
@@ -1947,8 +1971,9 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
         systemPrompt,
         prompt,
         jsonSchema: QUERY_PATCH_JSON_SCHEMA,
-        maxCompletionTokens: 2048,
-        timeoutMs: 35000
+        reasoningEffort: 'low',
+        maxCompletionTokens: 8192,
+        timeoutMs: 75000
       },
       (raw) =>
         extractJsonFromLlmResponse<{
@@ -2386,6 +2411,7 @@ Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "status": "inc
         systemPrompt: system,
         prompt,
         jsonSchema: SCREENING_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
         maxCompletionTokens: 8192,
         timeoutMs: 60000,
         abortSignal
@@ -2574,6 +2600,7 @@ Règles méthodologiques PRISMA / Cochrane impératives :
      * 'procedure' pour un acte, geste ou dispositif non médicamenteux
      * 'outcome' pour un critère de jugement clinique (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
    - "synonymsTiab" : 1 à 5 synonymes ou abréviations STRICTEMENT EN ANGLAIS (sans français ni accents) utiles en texte libre [tiab].
+${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite (ex. >= 65 ans) est mentionné, classe-le en kind 'demographic' (conceptEn: "Aged"), sans émettre de check tag générique non demandé ("adultes", "humains").
 3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
 4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
@@ -2593,6 +2620,7 @@ ${axesBlock}`;
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 35000
       },
@@ -2938,6 +2966,7 @@ Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "studyDesign":
         systemPrompt: system,
         prompt,
         jsonSchema: ROB2_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 60000,
         abortSignal

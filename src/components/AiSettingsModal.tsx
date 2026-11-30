@@ -7,8 +7,11 @@ import {
   testAiConnectionLive,
   LocalModelStatus,
   AiConfig,
-  OPENAI_ALLOWED_MODELS
+  OPENAI_ALLOWED_MODELS,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
 } from '../services/localAiService';
+import { validateOpenAiModel } from '../services/openAiClient';
 import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
 import {
   getHetopCredentials,
@@ -279,7 +282,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   {t.settingsModal.fastModelLabel}
                 </label>
                 <select
-                  value={config.fastModel || 'gpt-4.1-mini'}
+                  value={validateOpenAiModel(config.fastModel, DEFAULT_FAST_MODEL)}
                   onChange={(e) => setConfig({ ...config, fastModel: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
                 >
@@ -296,7 +299,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   {t.settingsModal.reasoningModelLabel}
                 </label>
                 <select
-                  value={config.reasoningModel || 'gpt-4.1'}
+                  value={validateOpenAiModel(config.reasoningModel, DEFAULT_REASONING_MODEL)}
                   onChange={(e) => setConfig({ ...config, reasoningModel: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
                 >

@@ -1,4 +1,9 @@
-import { MeshDetails, MeshDescriptorItem, isIupacOrLabCodeTerm } from './rustEngineService';
+import {
+  MeshDetails,
+  MeshDescriptorItem,
+  isIupacOrLabCodeTerm,
+  normalizeNlmEntryForTiabRust
+} from './rustEngineService';
 import { isHetopConfigured, searchHetopMesh } from './hetopService';
 import { buildNcbiPostBody, getNcbiApiKey } from './pubmedApi';
 import {
@@ -250,6 +255,32 @@ export function isValidTreeNumberForAxis(
   }
 
   return true;
+}
+
+const RE_PHARMA_LAB_CODE_2DIGIT = /^[a-z]{2,4}[-\s]?\d{2}$/i;
+
+/**
+ * Filtre strictement réservé aux synonymes NLM de substances pharmacologiques / SCR (`ds_meshterms`) :
+ * rejette les codes labo courts à 2 chiffres (`sr-38`, `sr38`, `ru 48`) sans impacter les termes
+ * cliniques d'autres axes (`covid-19`, `il-17`, `cd20`, `t2dm`, `b12`).
+ */
+export function isShortPharmaLabCode(term: string): boolean {
+  return RE_PHARMA_LAB_CODE_2DIGIT.test((term || '').trim());
+}
+
+/**
+ * Détecte un repli `broaderMeshRoot` trop générique (racine MeSH de profondeur <= 1, ex. `E01`, `C06`, `C08`, `D27`).
+ * N'évalue que les `treeNumbers` valides pour `targetAxis` et renvoie `false` si aucun arbre valide n'est présent.
+ */
+export function isTooBroadFallbackTree(
+  treeNumbers: readonly string[] | undefined,
+  targetAxis?: 'P' | 'I' | 'C' | 'O' | 'NOT'
+): boolean {
+  if (!treeNumbers || treeNumbers.length === 0) return false;
+  const validTrees = treeNumbers
+    .map((t) => t.trim().toUpperCase())
+    .filter((t) => t.length > 0 && isValidTreeNumberForAxis([t], targetAxis));
+  return validTrees.length > 0 && validTrees.every((t) => t.split('.').length <= 1);
 }
 
 /**
@@ -549,23 +580,34 @@ export async function fetchEntrezMeshDescriptor(
             ? formatTitleCase(rawDesc)
             : rawDesc;
         const scrUi = bestScrItem.ds_meshui || (bestScrItem.uid ? `C${bestScrItem.uid}` : 'Concept-SCR');
-        const scrTerms = Array.from(
+        const rawScrTerms = Array.from(
           new Set(
-            [clean, ...(bestScrItem.ds_meshterms || [])]
+            [...(bestScrItem.ds_meshterms || []), clean]
               .map((t) => t.toLowerCase().trim())
               .filter(
                 (t) =>
                   t.length >= 2 &&
                   !isIupacOrLabCodeTerm(t) &&
+                  !isShortPharmaLabCode(t) &&
                   isValidEnglishSearchTerm(t)
               )
           )
         );
+        const canonicalScr = [rawDesc, clean, ...rawScrTerms]
+          .map((t) => (t || '').toLowerCase().trim())
+          .find(
+            (t) =>
+              t.length >= 2 &&
+              !isIupacOrLabCodeTerm(t) &&
+              !isShortPharmaLabCode(t) &&
+              isValidEnglishSearchTerm(t)
+          );
+        const scrTerms = canonicalScr ? [canonicalScr] : [];
 
         const scrResult: OfficialMeshDetails = {
           descriptor: descTitle,
           meshId: scrUi,
-          entryTerms: scrTerms,
+          entryTerms: rawScrTerms,
           descriptors: [],
           truncationTerms: [],
           scopeNote: bestScrItem.ds_scopenote || '',
@@ -654,9 +696,9 @@ export async function fetchEntrezMeshDescriptor(
             primaryNode.descriptor.toLowerCase(),
             ...combinedRawTerms
               .map((t) => t.toLowerCase().trim())
-              .filter((t) => t.length > 0 && !isIupacOrLabCodeTerm(t))
+              .filter((t) => t.length > 0 && !isIupacOrLabCodeTerm(t) && !isShortPharmaLabCode(t))
           ])
-        )
+        ).slice(0, 10)
       : Array.from(
           new Set([
             primaryNode.descriptor.toLowerCase(),
@@ -808,26 +850,61 @@ async function resolveConceptGroupInternal(
         targetAxis
       );
       if (details) {
-        fellBackToBroader = true;
+        const fallbackTrees = [
+          ...(details.treeNumbers || []),
+          ...(details.descriptors || []).flatMap((d) => d.treeNumbers || [])
+        ];
+        if (
+          details.resolutionState !== 'supplementary_concept' &&
+          isTooBroadFallbackTree(fallbackTrees, targetAxis)
+        ) {
+          details = null;
+          fellBackToBroader = false;
+          unresolvedMeshTerms.push(cleanBroader);
+        } else {
+          fellBackToBroader = true;
+        }
       } else {
         unresolvedMeshTerms.push(cleanBroader);
       }
     }
   }
 
-  // 1. Cas Supplementary Concept Record (SCR Cxxxxxx) — JAMAIS de [Mesh] ni d'ajout à unresolvedMeshAttempts
+  // 1. Cas Supplementary Concept Record (SCR Cxxxxxx) — 1 seul nom canonique en [nm], synonymes plafonnés en [tiab]
   if (details && details.resolutionState === 'supplementary_concept') {
-    const scrTerms = Array.from(
-      new Set(
-        [
-          ...(details.scrTerms || details.entryTerms || []),
-          ...(cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : [])
-        ]
-          .map((t) => t.toLowerCase().trim())
-          .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && isValidEnglishSearchTerm(t))
-      )
-    );
-    const freeTermsEn = validSyns.filter((s) => !scrTerms.includes(s));
+    const canonicalScr = [
+      ...(details.scrTerms || []),
+      cleanEn,
+      details.descriptor
+    ]
+      .map((t) => (t || '').toLowerCase().trim())
+      .find(
+        (t) =>
+          t.length >= 2 &&
+          !isIupacOrLabCodeTerm(t) &&
+          !isShortPharmaLabCode(t) &&
+          isValidEnglishSearchTerm(t)
+      );
+    const scrTerms = canonicalScr ? [canonicalScr] : [];
+    const llmScrSyns = [
+      ...(cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : []),
+      ...validSyns
+    ]
+      .map((t) => t.toLowerCase().trim())
+      .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && !isShortPharmaLabCode(t));
+    const nlmScrSyns = (details.entryTerms || [])
+      .map((t) => t.toLowerCase().trim())
+      .filter(
+        (t) =>
+          t.length >= 2 &&
+          !isIupacOrLabCodeTerm(t) &&
+          !isShortPharmaLabCode(t) &&
+          isValidEnglishSearchTerm(t)
+      );
+    // Priorité aux synonymes LLM (`validSyns`) avant les `ds_meshterms` NLM, plafonnés à 7 (+ 1 canonique = max 8 [tiab])
+    const freeTermsEn = Array.from(
+      new Set([...llmScrSyns, ...nlmScrSyns].filter((s) => !scrTerms.includes(s)))
+    ).slice(0, 7);
     const kind: ConceptKind = concept.kind ?? 'drug_inn';
     const lockedByUser = concept.lockedByUser ?? (kind === 'drug_inn' ? true : undefined);
 
@@ -888,16 +965,44 @@ async function resolveConceptGroupInternal(
       const kind: ConceptKind = concept.kind ?? inferConceptKindFallback(targetAxis, keptItems, isPharma);
       const lockedByUser = concept.lockedByUser ?? (kind === 'drug_inn' ? true : undefined);
 
-      const candidateFreeTerms = [
-        ...(details.entryTerms || []),
-        ...validSyns,
-        ...(fellBackToBroader && cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : [])
-      ];
+      const conceptSpecificFreeTerms = Array.from(
+        new Set(
+          [
+            ...(fellBackToBroader && cleanEn && isValidEnglishSearchTerm(cleanEn) ? [cleanEn.toLowerCase()] : []),
+            ...validSyns
+          ]
+            .map((t) => t.toLowerCase().trim())
+            .filter(
+              (t) =>
+                t.length >= 2 &&
+                !isIupacOrLabCodeTerm(t) &&
+                (!isPharma || !isShortPharmaLabCode(t)) &&
+                isValidEnglishSearchTerm(t)
+            )
+        )
+      );
+      const fallbackParentLabel = normalizeNlmEntryForTiabRust(keptItems[0].descriptor);
+      const candidateFreeTerms = fellBackToBroader
+        ? conceptSpecificFreeTerms.length > 0
+          ? conceptSpecificFreeTerms
+          : fallbackParentLabel
+            ? [fallbackParentLabel]
+            : []
+        : [
+            ...(details.entryTerms || []),
+            ...validSyns
+          ];
       const freeTermsEn = Array.from(
         new Set(
           candidateFreeTerms
             .map((t) => t.toLowerCase().trim())
-            .filter((t) => t.length >= 2 && !isIupacOrLabCodeTerm(t) && isValidEnglishSearchTerm(t))
+            .filter(
+              (t) =>
+                t.length >= 2 &&
+                !isIupacOrLabCodeTerm(t) &&
+                (!isPharma || !isShortPharmaLabCode(t)) &&
+                isValidEnglishSearchTerm(t)
+            )
         )
       );
 
@@ -985,7 +1090,11 @@ async function resolveStructuredAxisMeshInternal(
   const effectiveAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' = targetAxis ?? 'P';
   const rawClean = (term || '').trim();
 
-  if (!rawClean || isPassiveComparatorConcept(rawClean) || isUnrestrictedDemographicConcept(rawClean)) {
+  if (
+    !rawClean ||
+    ((!targetAxis || targetAxis === 'C') && isPassiveComparatorConcept(rawClean)) ||
+    ((!targetAxis || targetAxis === 'P') && isUnrestrictedDemographicConcept(rawClean))
+  ) {
     return {
       structuredAxis: {
         picoType: effectiveAxis,
@@ -1074,11 +1183,18 @@ async function resolveStructuredAxisMeshInternal(
   let finalGroups: ConceptGroup[] = groupResults.map((r) => r.group);
 
   if (effectiveAxis === 'P') {
+    const isEmittableGroup = (g: ConceptGroup): boolean =>
+      g.meshDescriptors.length > 0 || g.scrTerms.length > 0 || g.freeTermsEn.length > 0;
+
     const hasConditionGroup = finalGroups.some((g) => {
+      if (!isEmittableGroup(g)) return false;
       const metas = g.meshDescriptors
         .map((d) => mergedDescriptorMetadata.get(d))
         .filter((m): m is MeshDescriptorItem => Boolean(m));
-      return g.kind === 'condition' && !isExclusivelyBranchM(metas);
+      if (metas.length > 0) {
+        return g.kind === 'condition' && !isExclusivelyBranchM(metas);
+      }
+      return g.kind === 'condition' && g.freeTermsEn.length > 0;
     });
 
     if (hasConditionGroup) {
@@ -1096,6 +1212,16 @@ async function resolveStructuredAxisMeshInternal(
         }
         return g;
       });
+
+      const hasAnyActiveEmittableGroup = finalGroups.some(
+        (g) => !g.excludedByCochraneDefault && isEmittableGroup(g)
+      );
+      if (!hasAnyActiveEmittableGroup && finalGroups.some(isEmittableGroup)) {
+        interGroupOperator = 'OR';
+        finalGroups = finalGroups.map((g) =>
+          g.excludedByCochraneDefault ? { ...g, excludedByCochraneDefault: false } : g
+        );
+      }
     }
   }
 
