@@ -270,11 +270,52 @@ export function resolvePreferredUrl(identifiers: StudyIdentifiers, fallbackUrl?:
 }
 
 /**
+ * Formate une valeur brute issue d'un champ DOI / URL / registre / identifiant en étiquette propre :
+ * - Vrai DOI (`10.xxxx/...` ou `doi.org/10.xxxx/...` ou `doi:10.xxxx/...`) -> `DOI: 10.xxxx/...`
+ * - URL ClinicalTrials.gov ou identifiant `NCT\d+` -> `NCT: NCTxxxxxxxx` (majuscules)
+ * - Toute autre URL générique (`http://` ou `https://`) -> `URL: ...`
+ */
+function formatDoiOrUrlOrNct(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+
+  const doiCandidate = trimmed
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+    .replace(/^(?:dx\.)?doi\.org\//i, '')
+    .replace(/^doi:\s*/i, '')
+    .trim();
+  if (/^10\.\d{2,}\/\S+$/i.test(doiCandidate)) {
+    return `DOI: ${doiCandidate}`;
+  }
+
+  if (/^NCT\d+$/i.test(trimmed)) {
+    return `NCT: ${trimmed.toUpperCase()}`;
+  }
+
+  if (/^https?:\/\/(?:www\.)?clinicaltrials\.gov\//i.test(trimmed)) {
+    const nctMatch = /\b(NCT\d+)\b/i.exec(trimmed);
+    if (nctMatch) {
+      return `NCT: ${nctMatch[1].toUpperCase()}`;
+    }
+    return `URL: ${trimmed}`;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return `URL: ${trimmed}`;
+  }
+
+  return null;
+}
+
+/**
  * Formate le badge d'identifiant principal lisible pour l'UI et la matrice de lecture.
  */
 export function formatPrimaryIdentifierLabel(record: {
   readonly id?: string;
   readonly pmid?: string;
+  readonly doi?: string;
+  readonly url?: string;
   readonly identifiers?: StudyIdentifiers;
 }): string {
   const pmid = normalizePmid(record.identifiers?.pmid ?? record.pmid);
@@ -292,14 +333,31 @@ export function formatPrimaryIdentifierLabel(record: {
   if (record.identifiers?.embaseId) {
     return `Embase: ${record.identifiers.embaseId}`;
   }
-  if (record.identifiers?.doi) {
-    return `DOI: ${record.identifiers.doi}`;
+
+  const rawDoi = record.identifiers?.doi ?? record.doi;
+  if (rawDoi) {
+    const formattedDoiLike = formatDoiOrUrlOrNct(rawDoi);
+    if (formattedDoiLike) return formattedDoiLike;
   }
+
   if (record.identifiers?.registryIds && record.identifiers.registryIds.length > 0) {
-    return `Registre: ${record.identifiers.registryIds[0]}`;
+    const regId = record.identifiers.registryIds[0].trim();
+    const formattedReg = formatDoiOrUrlOrNct(regId);
+    if (formattedReg) return formattedReg;
+    if (regId) return `Registre: ${regId}`;
   }
+
+  if (record.url) {
+    const formattedUrl = formatDoiOrUrlOrNct(record.url);
+    if (formattedUrl) return formattedUrl;
+  }
+
   if (record.id) {
-    return `ID: ${record.id}`;
+    const cleanedId = record.id.trim();
+    const strippedId = cleanedId.replace(/^(?:doi|registry|url):/i, '').trim();
+    const formattedId = formatDoiOrUrlOrNct(strippedId);
+    if (formattedId) return formattedId;
+    return `ID: ${cleanedId}`;
   }
   return 'ID: N/A';
 }

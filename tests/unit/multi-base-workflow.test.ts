@@ -10,9 +10,11 @@ import {
   CanonicalStudyRecord,
   SourceImportBatch,
   computeContentFingerprint,
+  formatPrimaryIdentifierLabel,
   getArticleKey
 } from '../../src/services/studyRecordTypes';
 import {
+  computeScreeningMetrics,
   normalizePubMedToCanonical,
   runAgentScreeningDeep
 } from '../../src/services/agentScreener';
@@ -25,13 +27,15 @@ import {
 import {
   applyRayyanDecisions,
   buildReadingMatrixRows,
+  exportReadingMatrixMarkdown,
   exportToRayyanCsv,
   exportToRayyanRis,
   parseRayyanImport
 } from '../../src/services/rayyanAndMatrixService';
 import {
   generatePrismaReportText,
-  generatePrismaSummaryData
+  generatePrismaSummaryData,
+  reconcileExclusionBreakdown
 } from '../../src/services/prismaReport';
 
 const FIXTURES_DIR = path.join(process.cwd(), 'tests', 'fixtures', 'ris');
@@ -560,5 +564,226 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     expect(fullReport).not.toContain('en attente)');
     expect(fullReport).toContain('1 doublon éliminé');
     expect(fullReport).not.toContain('1 doublons');
+  });
+
+  it('Rapport PRISMA : garantit que la somme des motifs d\'exclusion égale toujours le total des exclus (motifs vides/absents, >5 motifs, FR/EN et texte intégral)', () => {
+    const sumReasonCounts = (block: string): number =>
+      Array.from(block.matchAll(/\(n = (\d+)\)/g)).reduce(
+        (acc, match) => acc + Number.parseInt(match[1], 10),
+        0
+      );
+
+    // 1. computeScreeningMetrics avec motifs undefined, vides et espaces -> FR & EN
+    const excludedCorpus: CanonicalStudyRecord[] = [
+      { ...normalizePubMedToCanonical({ pmid: '50000001', title: 'S1', authors: 'A', source: 'J', pubdate: '2025', abstract: 'Abs' }), status: 'excluded', exclusionReason: 'Population hors périmètre' },
+      { ...normalizePubMedToCanonical({ pmid: '50000002', title: 'S2', authors: 'B', source: 'J', pubdate: '2025', abstract: 'Abs' }), status: 'excluded', exclusionReason: '' },
+      { ...normalizePubMedToCanonical({ pmid: '50000003', title: 'S3', authors: 'C', source: 'J', pubdate: '2025', abstract: 'Abs' }), status: 'excluded', exclusionReason: '   ' },
+      { ...normalizePubMedToCanonical({ pmid: '50000004', title: 'S4', authors: 'D', source: 'J', pubdate: '2025', abstract: 'Abs' }), status: 'excluded' }
+    ];
+
+    const metricsFr = computeScreeningMetrics(excludedCorpus, 'fr');
+    expect(metricsFr.totalExcluded).toBe(4);
+    expect(metricsFr.exclusionBreakdown.map(b => [b.reason, b.count])).toEqual([
+      ['Population hors périmètre', 1],
+      ['Motif non précisé', 3]
+    ]);
+
+    const metricsEn = computeScreeningMetrics(excludedCorpus, 'en');
+    expect(metricsEn.exclusionBreakdown.map(b => [b.reason, b.count])).toEqual([
+      ['Population hors périmètre', 1],
+      ['Reason not specified', 3]
+    ]);
+
+    // 2. Rapport complet : 83 exclus, 6 motifs nommés (79) + 1 motif vide (1) + 3 absents = 83
+    //    et 7 exclus sur texte intégral (4 nommés + 1 vide + 2 absents = 7)
+    const reportFr = generatePrismaReportText(
+      '("Parkinson Disease"[Mesh])',
+      {
+        identifiedTotal: 120,
+        pubmedCount: 120,
+        embaseCount: 0,
+        duplicatesRemoved: 0,
+        screened: 120,
+        excludedScreening: 83,
+        fullTextAssessed: 37,
+        pendingFullText: 10,
+        excludedFullText: 7,
+        includedFinal: 20,
+        exclusionBreakdown: [
+          { reason: 'Population hors périmètre', count: 35 },
+          { reason: 'Intervention / exposition hors périmètre', count: 20 },
+          { reason: 'Critère de jugement hors périmètre', count: 10 },
+          { reason: 'Type d\'étude non éligible', count: 8 },
+          { reason: 'Modèle préclinique / animal', count: 4 },
+          { reason: 'Résumé de congrès sans texte intégral', count: 2 },
+          { reason: '   ', count: 1 }
+        ],
+        fullTextExclusionBreakdown: [
+          { reason: 'Protocole sans résultats exploitables', count: 4 },
+          { reason: '', count: 1 }
+        ]
+      },
+      { locale: 'fr' }
+    );
+
+    // Vérification FLUX DE SÉLECTION DÉTAILLÉ (titre/résumé)
+    const flowScreeningMatch = reportFr.match(
+      /4\. Références exclues sur titre\/résumé : 83\n([\s\S]*?)\n5\. Textes intégraux/
+    );
+    expect(flowScreeningMatch).not.toBeNull();
+    expect(flowScreeningMatch?.[1]).toContain('Résumé de congrès sans texte intégral (n = 2)');
+    expect(flowScreeningMatch?.[1]).toContain('Motif non précisé (n = 4)');
+    expect(sumReasonCounts(flowScreeningMatch?.[1] ?? '')).toBe(83);
+
+    // Vérification Section D (titre/résumé)
+    const sectionDScreeningMatch = reportFr.match(
+      /Motifs d'exclusion \(Titre\/Résumé\) :\n([\s\S]*?)\n4\. Éligibilité sur texte intégral/
+    );
+    expect(sectionDScreeningMatch).not.toBeNull();
+    expect(sectionDScreeningMatch?.[1]).toContain('Motif non précisé (n = 4)');
+    expect(sumReasonCounts(sectionDScreeningMatch?.[1] ?? '')).toBe(83);
+
+    // Vérification FLUX DE SÉLECTION DÉTAILLÉ + Section D (texte intégral)
+    const flowFullTextMatch = reportFr.match(
+      /6\. Textes intégraux exclus : 7\n([\s\S]*?)\n7\. Articles inclus/
+    );
+    expect(flowFullTextMatch).not.toBeNull();
+    expect(flowFullTextMatch?.[1]).toContain('Protocole sans résultats exploitables (n = 4)');
+    expect(flowFullTextMatch?.[1]).toContain('Motif non précisé (n = 3)');
+    expect(sumReasonCounts(flowFullTextMatch?.[1] ?? '')).toBe(7);
+
+    const sectionDFullTextMatch = reportFr.match(
+      /Motifs d'exclusion \(Texte intégral\) :\n([\s\S]*?)\n5\. Inclusion finale/
+    );
+    expect(sectionDFullTextMatch).not.toBeNull();
+    expect(sectionDFullTextMatch?.[1]).toContain('Motif non précisé (n = 3)');
+    expect(sumReasonCounts(sectionDFullTextMatch?.[1] ?? '')).toBe(7);
+
+    // 3. Locale EN : bucket "Reason not specified" + réconciliation exacte
+    const reconciledEn = reconcileExclusionBreakdown(
+      [
+        { reason: 'Wrong population', count: 80 },
+        { reason: undefined, count: 1 }
+      ],
+      83,
+      'en'
+    );
+    expect(reconciledEn).toEqual([
+      { reason: 'Wrong population', count: 80 },
+      { reason: 'Reason not specified', count: 3 }
+    ]);
+    expect(reconciledEn.reduce((acc, item) => acc + item.count, 0)).toBe(83);
+  });
+
+  it('Matrice de synthèse : formate strictement PMID, vrais DOI, NCT (majuscules) et URLs génériques sans faux préfixe DOI', () => {
+    expect(formatPrimaryIdentifierLabel({ pmid: '40123456' })).toBe('PMID: 40123456');
+    expect(formatPrimaryIdentifierLabel({ identifiers: { doi: '10.1001/jama.2025.1234' } })).toBe(
+      'DOI: 10.1001/jama.2025.1234'
+    );
+    expect(
+      formatPrimaryIdentifierLabel({ identifiers: { doi: 'https://doi.org/10.1056/NEJMoa2022190' } })
+    ).toBe('DOI: 10.1056/NEJMoa2022190');
+    expect(
+      formatPrimaryIdentifierLabel({ doi: 'doi.org/10.1016/j.lancet.2024.01.001' })
+    ).toBe('DOI: 10.1016/j.lancet.2024.01.001');
+    expect(
+      formatPrimaryIdentifierLabel({
+        identifiers: { doi: 'https://clinicaltrials.gov/study/nct06972056' }
+      })
+    ).toBe('NCT: NCT06972056');
+    expect(
+      formatPrimaryIdentifierLabel({ identifiers: { registryIds: ['nct01234567'] } })
+    ).toBe('NCT: NCT01234567');
+    expect(
+      formatPrimaryIdentifierLabel({
+        identifiers: { doi: 'https://trialsearch.who.int/Trial2.aspx?TrialID=ISRCTN12345678' }
+      })
+    ).toBe('URL: https://trialsearch.who.int/Trial2.aspx?TrialID=ISRCTN12345678');
+    expect(
+      formatPrimaryIdentifierLabel({ url: 'http://example.org/study/42', id: 'fp:abcdef0123456789' })
+    ).toBe('URL: http://example.org/study/42');
+
+    // Vérification bout-en-bout dans buildReadingMatrixRows et exportReadingMatrixMarkdown
+    const matrixArticles: CanonicalStudyRecord[] = [
+      {
+        id: 'pmid:40123456',
+        pmid: '40123456',
+        identifiers: { pmid: '40123456' },
+        sources: ['pubmed'],
+        recordKind: 'article',
+        title: 'Randomized trial of intervention A',
+        authors: 'Dupont J',
+        source: 'Lancet',
+        pubDate: '2025',
+        abstract: 'Objective: evaluate efficacy.',
+        meshHeadings: [],
+        url: 'https://pubmed.ncbi.nlm.nih.gov/40123456/',
+        status: 'included'
+      },
+      {
+        id: 'doi:10.1001/jama.2025.1234',
+        pmid: '',
+        doi: '10.1001/jama.2025.1234',
+        identifiers: { doi: '10.1001/jama.2025.1234' },
+        sources: ['embase'],
+        recordKind: 'article',
+        title: 'Cohort study with DOI',
+        authors: 'Martin P',
+        source: 'JAMA',
+        pubDate: '2025',
+        abstract: 'Prospective cohort.',
+        meshHeadings: [],
+        url: 'https://doi.org/10.1001/jama.2025.1234',
+        status: 'included'
+      },
+      {
+        id: 'doi:https://clinicaltrials.gov/study/nct06972056',
+        pmid: '',
+        doi: 'https://clinicaltrials.gov/study/nct06972056',
+        identifiers: { doi: 'https://clinicaltrials.gov/study/nct06972056' },
+        sources: ['other_ris'],
+        recordKind: 'trial_registry',
+        title: 'ClinicalTrials registry entry',
+        authors: '',
+        source: 'ClinicalTrials.gov',
+        pubDate: '2025',
+        abstract: 'Recruiting trial.',
+        meshHeadings: [],
+        url: 'https://clinicaltrials.gov/study/nct06972056',
+        status: 'included'
+      },
+      {
+        id: 'doi:https://example.org/reports/trial-99',
+        pmid: '',
+        doi: 'https://example.org/reports/trial-99',
+        identifiers: { doi: 'https://example.org/reports/trial-99' },
+        sources: ['other_ris'],
+        recordKind: 'article',
+        title: 'Grey literature report with generic URL',
+        authors: 'Bernard L',
+        source: 'WHO',
+        pubDate: '2025',
+        abstract: 'Summary report.',
+        meshHeadings: [],
+        url: 'https://example.org/reports/trial-99',
+        status: 'included'
+      }
+    ];
+
+    const rows = buildReadingMatrixRows(matrixArticles);
+    expect(rows.map(r => r.identifierLabel)).toEqual([
+      'PMID: 40123456',
+      'DOI: 10.1001/jama.2025.1234',
+      'NCT: NCT06972056',
+      'URL: https://example.org/reports/trial-99'
+    ]);
+
+    const markdown = exportReadingMatrixMarkdown(rows);
+    expect(markdown).toContain('| PMID: 40123456 |');
+    expect(markdown).toContain('| DOI: 10.1001/jama.2025.1234 |');
+    expect(markdown).toContain('| NCT: NCT06972056 |');
+    expect(markdown).toContain('| URL: https://example.org/reports/trial-99 |');
+    expect(markdown).not.toContain('DOI: https://clinicaltrials.gov/');
+    expect(markdown).not.toContain('DOI: https://example.org/');
   });
 });

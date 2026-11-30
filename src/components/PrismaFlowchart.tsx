@@ -162,7 +162,7 @@ export default function PrismaFlowchart({
   onGoToStep4,
   onBackToStep3
 }: PrismaFlowchartProps) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
   const [localArticles, setLocalArticles] = useState<ScreenedArticle[]>(() =>
     initializeUnscreenedArticles(realArticles || [])
   );
@@ -221,7 +221,7 @@ export default function PrismaFlowchart({
   const robAbortRef = useRef<AbortController | null>(null);
   const [copiedFlag, setCopiedFlag] = useState<string | null>(null);
 
-  const metrics = computeScreeningMetrics(articles);
+  const metrics = computeScreeningMetrics(articles, locale);
   const totalCohort = articles.length;
   const pubmedIdentified = prismaData?.identification?.pubmedHits ?? prismaData?.pubmedCount ?? totalCohort;
   const embaseIdentified =
@@ -812,7 +812,8 @@ export default function PrismaFlowchart({
     {
       pico,
       embaseQuery,
-      cochraneQuery
+      cochraneQuery,
+      locale
     }
   );
 

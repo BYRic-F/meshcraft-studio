@@ -464,7 +464,10 @@ export async function runAgentScreeningDeep(
  * Calcule de manière centralisée les effectifs PRISMA (inclus, à vérifier, exclus, en attente, motifs d'exclusion)
  * à partir d'une liste d'articles dépouillés.
  */
-export function computeScreeningMetrics(articles: ScreenedArticle[]): ScreeningReport & { totalPending: number; totalMaybe: number } {
+export function computeScreeningMetrics(
+  articles: ScreenedArticle[],
+  locale: 'fr' | 'en' = 'fr'
+): ScreeningReport & { totalPending: number; totalMaybe: number } {
   const list = articles || [];
   const included = list.filter(a => a.status === 'included');
   const maybe = list.filter(a => a.status === 'maybe');
@@ -472,20 +475,27 @@ export function computeScreeningMetrics(articles: ScreenedArticle[]): ScreeningR
   const pending = list.filter(a => a.status === 'pending');
   const evaluated = list.filter(a => a.status === 'included' || a.status === 'maybe' || a.status === 'excluded');
 
+  const fallbackReason = locale === 'en' ? 'Reason not specified' : 'Motif non précisé';
   const reasonMap: Record<string, string[]> = {};
   excluded.forEach(a => {
-    const normalizedReason = (a.exclusionReason || '').trim() || "Autre critère de non-conformité";
+    const normalizedReason = (a.exclusionReason || '').trim() || fallbackReason;
     if (!reasonMap[normalizedReason]) reasonMap[normalizedReason] = [];
     reasonMap[normalizedReason].push(getArticleKey(a));
   });
 
+  const localeTag = locale === 'en' ? 'en' : 'fr';
   const exclusionBreakdown = Object.entries(reasonMap)
     .map(([reason, pmids]) => ({
       reason,
       count: pmids.length,
       pmids
     }))
-    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason, 'fr'));
+    .sort((a, b) => {
+      const aFallback = a.reason === fallbackReason ? 1 : 0;
+      const bFallback = b.reason === fallbackReason ? 1 : 0;
+      if (aFallback !== bFallback) return aFallback - bFallback;
+      return b.count - a.count || a.reason.localeCompare(b.reason, localeTag);
+    });
 
   return {
     totalScreened: evaluated.length,

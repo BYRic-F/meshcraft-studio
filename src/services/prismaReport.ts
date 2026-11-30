@@ -34,6 +34,7 @@ export interface PrismaFlowData {
     pendingFullText?: number;
     fullTextExcluded: number;
     exclusionBreakdown: Array<{ reason: string; count: number }>;
+    fullTextExclusionBreakdown?: Array<{ reason: string; count: number }>;
   };
   included: {
     studiesIncluded: number;
@@ -42,6 +43,60 @@ export interface PrismaFlowData {
 }
 
 import { ScreenedArticle, computeScreeningMetrics } from './agentScreener';
+
+export type PrismaReportLocale = 'fr' | 'en';
+
+export function getUnspecifiedExclusionReasonLabel(locale: PrismaReportLocale = 'fr'): string {
+  return locale === 'en' ? 'Reason not specified' : 'Motif non précisé';
+}
+
+/**
+ * Réconcilie arithmétiquement la ventilation des motifs d'exclusion par rapport au total d'exclus :
+ * - Regroupe tout motif vide/absent dans « Motif non précisé » (FR) / « Reason not specified » (EN).
+ * - Fusionne les libellés identiques après trim.
+ * - Ajoute tout écart résiduel (`totalExcluded - sum`) dans le bucket « Motif non précisé » / « Reason not specified »
+ *   afin de garantir strictement `sum(counts) === totalExcluded`.
+ */
+export function reconcileExclusionBreakdown(
+  breakdown: ReadonlyArray<{ readonly reason?: string | null; readonly count: number }> | undefined,
+  totalExcluded: number,
+  locale: PrismaReportLocale = 'fr'
+): Array<{ reason: string; count: number }> {
+  const safeTotal = Number.isFinite(totalExcluded) ? Math.max(0, Math.floor(totalExcluded)) : 0;
+  if (safeTotal === 0) return [];
+
+  const fallbackLabel = getUnspecifiedExclusionReasonLabel(locale);
+  const counts = new Map<string, number>();
+
+  for (const item of breakdown || []) {
+    if (!item || !Number.isFinite(item.count) || item.count <= 0) continue;
+    const count = Math.floor(item.count);
+    const trimmed = typeof item.reason === 'string' ? item.reason.trim() : '';
+    const label = trimmed.length > 0 ? trimmed : fallbackLabel;
+    counts.set(label, (counts.get(label) ?? 0) + count);
+  }
+
+  let accounted = 0;
+  for (const c of counts.values()) {
+    accounted += c;
+  }
+
+  if (accounted < safeTotal) {
+    const missing = safeTotal - accounted;
+    counts.set(fallbackLabel, (counts.get(fallbackLabel) ?? 0) + missing);
+  }
+
+  const localeTag = locale === 'en' ? 'en' : 'fr';
+  return Array.from(counts.entries())
+    .filter(([, count]) => count > 0)
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => {
+      const aFallback = a.reason === fallbackLabel ? 1 : 0;
+      const bFallback = b.reason === fallbackLabel ? 1 : 0;
+      if (aFallback !== bFallback) return aFallback - bFallback;
+      return b.count - a.count || a.reason.localeCompare(b.reason, localeTag);
+    });
+}
 
 function formatDuplicatesRemovedFr(count: number): string {
   const formatted = count.toLocaleString('fr-FR');
@@ -53,7 +108,8 @@ export function generatePrismaSummaryData(
   mappedBlocks: readonly unknown[],
   _pico?: { p: string; i: string; c: string; o: string },
   customScreenedArticles?: ScreenedArticle[],
-  deduplicationStats?: CorpusDeduplicationStats
+  deduplicationStats?: CorpusDeduplicationStats,
+  locale: PrismaReportLocale = 'fr'
 ): PrismaFlowData {
   const pubmedRaw = deduplicationStats?.rawBySource.pubmed ?? 0;
   const pubmedHits = Math.max(liveResult?.count || 0, pubmedRaw);
@@ -82,7 +138,12 @@ export function generatePrismaSummaryData(
 
   // Si l'IA ou le lecteur a dépouillé des articles
   if (customScreenedArticles && customScreenedArticles.length > 0) {
-    const metrics = computeScreeningMetrics(customScreenedArticles);
+    const metrics = computeScreeningMetrics(customScreenedArticles, locale);
+    const reconciledBreakdown = reconcileExclusionBreakdown(
+      metrics.exclusionBreakdown,
+      metrics.totalExcluded,
+      locale
+    );
 
     return {
       identification: {
@@ -105,16 +166,13 @@ export function generatePrismaSummaryData(
         recordsScreened: metrics.totalScreened,
         recordsPending: metrics.totalPending,
         recordsExcluded: metrics.totalExcluded,
-        reasonsScreening: metrics.exclusionBreakdown.map(b => b.reason)
+        reasonsScreening: reconciledBreakdown.map(b => b.reason)
       },
       eligibility: {
         fullTextAssessed: metrics.totalIncluded + metrics.totalMaybe,
         pendingFullText: metrics.totalMaybe,
         fullTextExcluded: 0,
-        exclusionBreakdown: metrics.exclusionBreakdown.map(b => ({
-          reason: b.reason,
-          count: b.count
-        }))
+        exclusionBreakdown: reconciledBreakdown
       },
       included: {
         studiesIncluded: metrics.totalIncluded,
@@ -167,13 +225,29 @@ export function generateThesisMethodologyText(
   prisma: PrismaFlowData,
   inclusionCriteria?: string[],
   exclusionCriteria?: string[],
-  cochraneQuery?: string
+  cochraneQuery?: string,
+  locale: PrismaReportLocale = 'fr'
 ): string {
   const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
-  const topScreeningReasons = prisma.eligibility.exclusionBreakdown
-    .filter(item => item.count > 0)
-    .slice(0, 5)
+  const reconciledScreeningBreakdown = reconcileExclusionBreakdown(
+    prisma.eligibility.exclusionBreakdown,
+    prisma.screening.recordsExcluded,
+    locale
+  );
+  const screeningReasonsBlock = reconciledScreeningBreakdown
+    .map(item => `     * ${item.reason} (n = ${item.count})`)
+    .join('\n');
+
+  const reconciledFullTextBreakdown =
+    prisma.eligibility.fullTextExclusionBreakdown !== undefined
+      ? reconcileExclusionBreakdown(
+          prisma.eligibility.fullTextExclusionBreakdown,
+          prisma.eligibility.fullTextExcluded,
+          locale
+        )
+      : [];
+  const fullTextReasonsBlock = reconciledFullTextBreakdown
     .map(item => `     * ${item.reason} (n = ${item.count})`)
     .join('\n');
 
@@ -337,11 +411,11 @@ ${identificationDetailLines.join('\n')}
 ${dedupLine}
 3. Sélection sur titre et résumé (Screening) :
 ${screenedLine}
-   - ${prisma.screening.recordsExcluded.toLocaleString('fr-FR')} références exclues sur titre/résumé${topScreeningReasons ? `\n   - Principaux motifs d'exclusion (Titre/Résumé) :\n${topScreeningReasons}` : ''}
+   - ${prisma.screening.recordsExcluded.toLocaleString('fr-FR')} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
 4. Éligibilité sur texte intégral :
    - ${prisma.eligibility.fullTextAssessed.toLocaleString('fr-FR')} articles retenus pour évaluation sur texte intégral
    - ${pendingFullText.toLocaleString('fr-FR')} articles en attente de vérification sur texte intégral (À vérifier)
-   - ${prisma.eligibility.fullTextExcluded.toLocaleString('fr-FR')} articles exclus après lecture intégrale
+   - ${prisma.eligibility.fullTextExcluded.toLocaleString('fr-FR')} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
 5. Inclusion finale :
    - ${prisma.included.studiesIncluded.toLocaleString('fr-FR')} études incluses dans la revue systématique
 
@@ -373,7 +447,8 @@ export interface PrismaReportStatsInput {
   readonly pendingFullText?: number;
   readonly excludedFullText: number;
   readonly includedFinal: number;
-  readonly exclusionBreakdown?: ReadonlyArray<{ readonly reason: string; readonly count: number }>;
+  readonly exclusionBreakdown?: ReadonlyArray<{ readonly reason?: string | null; readonly count: number }>;
+  readonly fullTextExclusionBreakdown?: ReadonlyArray<{ readonly reason?: string | null; readonly count: number }>;
 }
 
 export interface PrismaReportContextInput {
@@ -387,6 +462,7 @@ export interface PrismaReportContextInput {
   readonly embaseQuery?: string;
   readonly cochraneQuery?: string;
   readonly meshDescriptorsUsed?: number;
+  readonly locale?: PrismaReportLocale;
 }
 
 export function generatePrismaReportText(
@@ -394,11 +470,21 @@ export function generatePrismaReportText(
   stats: PrismaReportStatsInput,
   context?: PrismaReportContextInput
 ): string {
+  const locale: PrismaReportLocale = context?.locale ?? 'fr';
   const pendingFullText = stats.pendingFullText ?? 0;
-  const exclusionBreakdown = (stats.exclusionBreakdown || []).map(item => ({
-    reason: item.reason,
-    count: item.count
-  }));
+  const exclusionBreakdown = reconcileExclusionBreakdown(
+    stats.exclusionBreakdown,
+    stats.excludedScreening,
+    locale
+  );
+  const fullTextExclusionBreakdown =
+    stats.fullTextExclusionBreakdown !== undefined
+      ? reconcileExclusionBreakdown(
+          stats.fullTextExclusionBreakdown,
+          stats.excludedFullText,
+          locale
+        )
+      : undefined;
 
   const cochraneReviewsHits = stats.cochraneReviewsCount ?? 0;
   const cochraneCentralHits = stats.cochraneCentralCount ?? 0;
@@ -440,7 +526,8 @@ export function generatePrismaReportText(
       fullTextAssessed: stats.fullTextAssessed,
       pendingFullText,
       fullTextExcluded: stats.excludedFullText,
-      exclusionBreakdown
+      exclusionBreakdown,
+      ...(fullTextExclusionBreakdown !== undefined ? { fullTextExclusionBreakdown } : {})
     },
     included: {
       studiesIncluded: stats.includedFinal,
@@ -449,9 +536,13 @@ export function generatePrismaReportText(
   };
 
   const picoInput = context?.pico ?? { p: '', i: '', c: '', o: '' };
-  const topReasonsBlock = exclusionBreakdown.length > 0
-    ? `\n${exclusionBreakdown.slice(0, 5).map(b => `   - ${b.reason} (n = ${b.count})`).join('\n')}`
+  const screeningReasonsBlock = exclusionBreakdown.length > 0
+    ? `\n${exclusionBreakdown.map(b => `   - ${b.reason} (n = ${b.count})`).join('\n')}`
     : '';
+  const fullTextReasonsBlock =
+    fullTextExclusionBreakdown && fullTextExclusionBreakdown.length > 0
+      ? `\n${fullTextExclusionBreakdown.map(b => `   - ${b.reason} (n = ${b.count})`).join('\n')}`
+      : '';
 
   const pubmedSummaryLine = isPartialPubmed
     ? `   - PubMed : ${stats.pubmedCount.toLocaleString('fr-FR')} (${pubmedLoadedCount.toLocaleString('fr-FR')} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString('fr-FR')} non chargées)`
@@ -490,10 +581,10 @@ FLUX DE SÉLECTION DÉTAILLÉ :
 ${sourceSummaryLines}
 ${duplicatesLine}
 ${screenedSummaryLine}
-4. Références exclues sur titre/résumé : ${stats.excludedScreening}${topReasonsBlock}
+4. Références exclues sur titre/résumé : ${stats.excludedScreening}${screeningReasonsBlock}
 5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}
    - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
-6. Textes intégraux exclus : ${stats.excludedFullText}
+6. Textes intégraux exclus : ${stats.excludedFullText}${fullTextReasonsBlock}
 7. Articles inclus définitivement dans la synthèse qualitative / quantitative : ${stats.includedFinal}
 
 ${generateThesisMethodologyText(
@@ -503,6 +594,7 @@ ${generateThesisMethodologyText(
     prismaData,
     undefined,
     undefined,
-    context?.cochraneQuery
+    context?.cochraneQuery,
+    locale
   )}`;
 }
