@@ -304,6 +304,30 @@ export function canUnlockPrerequisitesModal(params: {
   return params.activeKey.trim().length >= 10;
 }
 
+export function canUnlockAllPrerequisites(params: {
+  readonly activeKey: string;
+  readonly testedStatus: LiveAiConnectionResult | null;
+  readonly ncbiKey: string;
+  readonly ncbiTestedStatus: { readonly ok: boolean; readonly httpStatus?: number } | null;
+  readonly hetopUser: string;
+  readonly hetopPass: string;
+  readonly hetopTestedStatus: { readonly ok: boolean } | null;
+}): boolean {
+  if (!canUnlockPrerequisitesModal({ activeKey: params.activeKey, testedStatus: params.testedStatus })) {
+    return false;
+  }
+  const ncbiOk = params.ncbiTestedStatus
+    ? params.ncbiTestedStatus.ok
+    : params.ncbiKey.trim().length >= 8;
+  if (!ncbiOk) {
+    return false;
+  }
+  const hetopOk = params.hetopTestedStatus
+    ? params.hetopTestedStatus.ok
+    : Boolean(params.hetopUser.trim() && params.hetopPass.trim());
+  return hetopOk;
+}
+
 function createAbortError(): DOMException {
   return new DOMException('The operation was aborted.', 'AbortError');
 }

@@ -9,7 +9,12 @@ import {
   CheckCircle2,
   XCircle
 } from 'lucide-react';
-import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
+import {
+  getNcbiApiKey,
+  setNcbiApiKey,
+  testNcbiConnection,
+  NcbiConnectionTestResult
+} from '../services/pubmedApi';
 import {
   getHetopCredentials,
   setHetopCredentials,
@@ -20,7 +25,7 @@ import {
   getAiConfig,
   saveAiConfig,
   testAiConnectionLive,
-  canUnlockPrerequisitesModal,
+  canUnlockAllPrerequisites,
   LiveAiConnectionResult
 } from '../services/localAiService';
 import { useTranslation } from '../i18n';
@@ -38,6 +43,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const [isTestingAi, setIsTestingAi] = useState<boolean>(false);
 
   const [ncbiKey, setNcbiKeyState] = useState<string>(() => getNcbiApiKey() || '');
+  const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
+  const [isTestingNcbi, setIsTestingNcbi] = useState<boolean>(false);
   const [hetopUser, setHetopUser] = useState<string>(() => getHetopCredentials()?.username || '');
   const [hetopPass, setHetopPass] = useState<string>(() => getHetopCredentials()?.password || '');
   const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -54,6 +61,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
       setHetopUser(creds?.username || '');
       setHetopPass(creds?.password || '');
       setAiStatus(null);
+      setNcbiStatus(null);
       setHetopStatus(null);
     }
   }
@@ -96,6 +104,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     }
   };
 
+  const handleTestNcbiConnection = async () => {
+    setIsTestingNcbi(true);
+    try {
+      const res = await testNcbiConnection(ncbiKey.trim());
+      setNcbiStatus(res);
+    } finally {
+      setIsTestingNcbi(false);
+    }
+  };
+
   const handleTestHetop = async () => {
     setIsTestingHetop(true);
     try {
@@ -106,9 +124,14 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     }
   };
 
-  const canEnterStudio = canUnlockPrerequisitesModal({
+  const canEnterStudio = canUnlockAllPrerequisites({
     activeKey: apiKey,
-    testedStatus: aiStatus
+    testedStatus: aiStatus,
+    ncbiKey,
+    ncbiTestedStatus: ncbiStatus,
+    hetopUser,
+    hetopPass,
+    hetopTestedStatus: hetopStatus
   });
 
   const handleSaveAndEnter = () => {
@@ -230,16 +253,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             )}
           </div>
 
-          {/* Bloc 2 : Clé API NCBI PubMed (Optionnel) */}
-          <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2.5">
+          {/* Bloc 2 : Clé API NCBI PubMed (Requis) */}
+          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Key className="w-4 h-4 text-slate-500" />
                 <span className="text-xs font-bold text-slate-800">
                   {t.prerequisitesModal.ncbiBlockTitle}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold">
-                  {t.prerequisitesModal.badgeOptional}
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                  {t.prerequisitesModal.badgeRequired}
                 </span>
                 {hasNcbiInput && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
@@ -259,31 +282,64 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
               </a>
             </div>
 
-            <input
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={ncbiKey}
-              onChange={(e) => setNcbiKeyState(e.target.value)}
-              placeholder={t.prerequisitesModal.ncbiPlaceholder}
-              className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
-            />
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={ncbiKey}
+                onChange={(e) => {
+                  setNcbiStatus(null);
+                  setNcbiKeyState(e.target.value);
+                }}
+                placeholder={t.prerequisitesModal.ncbiPlaceholder}
+                className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
+              />
+              <button
+                type="button"
+                disabled={isTestingNcbi || !hasNcbiInput}
+                onClick={() => void handleTestNcbiConnection()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isTestingNcbi ? 'animate-spin' : ''}`} />
+                <span>
+                  {isTestingNcbi ? t.prerequisitesModal.ncbiTestingBtn : t.prerequisitesModal.ncbiTestBtn}
+                </span>
+              </button>
+            </div>
 
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              {t.prerequisitesModal.ncbiHelp}
-            </p>
+            {ncbiStatus ? (
+              <div
+                className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
+                  ncbiStatus.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {ncbiStatus.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                )}
+                <span>{ncbiStatus.message}</span>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                {t.prerequisitesModal.ncbiHelp}
+              </p>
+            )}
           </div>
 
-          {/* Bloc 3 : Identifiants HeTOP / CISMeF (Optionnel) */}
-          <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-3">
+          {/* Bloc 3 : Identifiants HeTOP / CISMeF (Requis) */}
+          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-slate-500" />
                 <span className="text-xs font-bold text-slate-800">
                   {t.prerequisitesModal.hetopBlockTitle}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold">
-                  {t.prerequisitesModal.badgeOptional}
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                  {t.prerequisitesModal.badgeRequired}
                 </span>
                 {hasHetopInput && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">

@@ -5,6 +5,7 @@ import {
   saveAiConfig,
   clearAllCredentials,
   testAiConnectionLive,
+  canUnlockAllPrerequisites,
   LocalModelStatus,
   AiConfig,
   OPENAI_ALLOWED_MODELS,
@@ -12,7 +13,12 @@ import {
   DEFAULT_REASONING_MODEL
 } from '../services/localAiService';
 import { validateOpenAiModel } from '../services/openAiClient';
-import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
+import {
+  getNcbiApiKey,
+  setNcbiApiKey,
+  testNcbiConnection,
+  NcbiConnectionTestResult
+} from '../services/pubmedApi';
 import {
   getHetopCredentials,
   setHetopCredentials,
@@ -32,6 +38,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const { t } = useTranslation();
   const [config, setConfig] = useState<AiConfig>(() => getAiConfig());
   const [ncbiKey, setNcbiKeyInput] = useState<string>(() => getNcbiApiKey() || '');
+  const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
+  const [isCheckingNcbi, setIsCheckingNcbi] = useState<boolean>(false);
   const [hetopUser, setHetopUser] = useState<string>(() => getHetopCredentials()?.username || '');
   const [hetopPass, setHetopPass] = useState<string>(() => getHetopCredentials()?.password || '');
   const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -53,6 +61,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     if (isOpen) {
       setConfig(getAiConfig());
       setNcbiKeyInput(getNcbiApiKey() || '');
+      setNcbiStatus(null);
       const creds = getHetopCredentials();
       setHetopUser(creds?.username || '');
       setHetopPass(creds?.password || '');
@@ -70,6 +79,16 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       onStatusChangeRef.current?.(res);
     } finally {
       setIsChecking(false);
+    }
+  };
+
+  const handleTestNcbi = async () => {
+    setIsCheckingNcbi(true);
+    try {
+      const res = await testNcbiConnection(ncbiKey.trim());
+      setNcbiStatus(res);
+    } finally {
+      setIsCheckingNcbi(false);
     }
   };
 
@@ -109,7 +128,20 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     };
   }, [isOpen]);
 
+  const canSaveSettings = canUnlockAllPrerequisites({
+    activeKey: config.apiKey,
+    testedStatus: status
+      ? { ...status, httpStatus: status.online ? 200 : undefined }
+      : null,
+    ncbiKey,
+    ncbiTestedStatus: ncbiStatus,
+    hetopUser,
+    hetopPass,
+    hetopTestedStatus: hetopStatus
+  });
+
   const handleSave = () => {
+    if (!canSaveSettings) return;
     const updated = saveAiConfig({
       ...config,
       provider: 'openai'
@@ -131,6 +163,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     const emptyConfig = clearAllCredentials();
     setConfig(emptyConfig);
     setNcbiKeyInput('');
+    setNcbiStatus(null);
     setHetopUser('');
     setHetopPass('');
     setHetopStatus(null);
@@ -337,13 +370,36 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 spellCheck={false}
                 aria-label={t.settingsModal.ncbiKeyLabel}
                 value={ncbiKey}
-                onChange={(e) => setNcbiKeyInput(e.target.value)}
+                onChange={(e) => {
+                  setNcbiStatus(null);
+                  setNcbiKeyInput(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
                 placeholder={t.settingsModal.ncbiKeyPlaceholder}
               />
-              <p className="text-[11px] text-slate-500">
-                {t.settingsModal.ncbiKeyHelp}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-500">
+                  {t.settingsModal.ncbiKeyHelp}
+                </p>
+                <button
+                  type="button"
+                  disabled={isCheckingNcbi || ncbiKey.trim().length < 8}
+                  onClick={() => void handleTestNcbi()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isCheckingNcbi ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingNcbi ? t.settingsModal.ncbiTestingBtn : t.settingsModal.ncbiTestBtn}</span>
+                </button>
+              </div>
+              {ncbiStatus && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    ncbiStatus.ok ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {ncbiStatus.message}
+                </p>
+              )}
             </div>
 
             {/* 4b. Compte HeTOP / CISMeF */}
@@ -496,8 +552,9 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </button>
             <button
               type="button"
+              disabled={!canSaveSettings}
               onClick={handleSave}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
               {t.settingsModal.saveBtn}
             </button>

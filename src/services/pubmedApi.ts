@@ -33,6 +33,85 @@ export function hasNcbiApiKey(): boolean {
   return getNcbiApiKey() !== null;
 }
 
+export interface NcbiConnectionTestResult {
+  readonly ok: boolean;
+  readonly latencyMs: number;
+  readonly httpStatus?: number;
+  readonly message: string;
+}
+
+/**
+ * Teste la validité d'une clé API NCBI PubMed via un appel léger `einfo.fcgi`.
+ */
+export async function testNcbiConnection(apiKey: string): Promise<NcbiConnectionTestResult> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey || cleanKey.length < 8) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      message: 'Clé API NCBI PubMed manquante ou trop courte.'
+    };
+  }
+
+  const startMs = Date.now();
+  try {
+    const params = new URLSearchParams({
+      db: 'pubmed',
+      retmode: 'json',
+      tool: 'MeshCraftStudio',
+      email: 'contact@meshcraft-studio.org',
+      api_key: cleanKey
+    });
+    const res = await fetch(
+      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi?${params.toString()}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    const latencyMs = Math.max(1, Date.now() - startMs);
+
+    if (res.ok) {
+      return {
+        ok: true,
+        latencyMs,
+        httpStatus: res.status,
+        message: `Connecté · NCBI PubMed (${latencyMs} ms)`
+      };
+    }
+
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        latencyMs,
+        httpStatus: res.status,
+        message: `Clé API NCBI invalide ou refusée (HTTP ${res.status}).`
+      };
+    }
+
+    if (res.status === 429) {
+      return {
+        ok: false,
+        latencyMs,
+        httpStatus: res.status,
+        message: 'Limite de requêtes NCBI atteinte (HTTP 429).'
+      };
+    }
+
+    return {
+      ok: false,
+      latencyMs,
+      httpStatus: res.status,
+      message: `Serveur NCBI temporairement indisponible (HTTP ${res.status}).`
+    };
+  } catch (err: unknown) {
+    const latencyMs = Math.max(1, Date.now() - startMs);
+    const raw = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    const message =
+      raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')
+        ? 'Le serveur NCBI a mis trop de temps à répondre (délai dépassé).'
+        : 'Connexion au serveur NCBI impossible. Vérifiez votre réseau.';
+    return { ok: false, latencyMs, message };
+  }
+}
+
 let sharedLastNcbiCallTimestamp = 0;
 
 /**

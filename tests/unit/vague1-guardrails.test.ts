@@ -19,10 +19,11 @@ import {
 } from '../../src/services/rustEngineService';
 import {
   aiExtractClinicalPico,
+  canUnlockAllPrerequisites,
   isPassiveComparatorConcept,
   saveAiConfig
 } from '../../src/services/localAiService';
-import { queryPubMedLive } from '../../src/services/pubmedApi';
+import { queryPubMedLive, testNcbiConnection } from '../../src/services/pubmedApi';
 import { applyQueryPatchTransaction } from '../../src/services/queryPatchEngine';
 import type { ConceptGroup, StructuredAxis } from '../../src/types/structuredQuery';
 
@@ -822,6 +823,80 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
       expect(calls[0].contentType).toBe('application/x-www-form-urlencoded');
       expect(calls[0].body).toContain('retmode=json');
       expect(calls[0].body).toContain('db=pubmed');
+    });
+
+    it('testNcbiConnection et canUnlockAllPrerequisites exigent OpenAI + NCBI PubMed + HeTOP et testent la clé NCBI', async () => {
+      const missingRes = await testNcbiConnection('');
+      expect(missingRes.ok).toBe(false);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('invalid-ncbi-key')) {
+            return new Response(JSON.stringify({ error: 'API key invalid' }), { status: 400 });
+          }
+          return jsonResponse({ einforesult: { dbinfo: { dbname: 'pubmed' } } });
+        })
+      );
+
+      const badRes = await testNcbiConnection('invalid-ncbi-key');
+      expect(badRes.ok).toBe(false);
+      expect(badRes.httpStatus).toBe(400);
+
+      const okRes = await testNcbiConnection('valid-ncbi-key-123456');
+      expect(okRes.ok).toBe(true);
+      expect(okRes.httpStatus).toBe(200);
+      expect(okRes.message).toContain('NCBI PubMed');
+
+      // Déverrouillage bloqué si l'un des 3 accès manque ou a échoué
+      expect(
+        canUnlockAllPrerequisites({
+          activeKey: 'sk-proj-ValidKey123456',
+          testedStatus: null,
+          ncbiKey: '',
+          ncbiTestedStatus: null,
+          hetopUser: 'user',
+          hetopPass: 'pass',
+          hetopTestedStatus: null
+        })
+      ).toBe(false);
+
+      expect(
+        canUnlockAllPrerequisites({
+          activeKey: 'sk-proj-ValidKey123456',
+          testedStatus: null,
+          ncbiKey: 'valid-ncbi-key-123456',
+          ncbiTestedStatus: null,
+          hetopUser: '',
+          hetopPass: '',
+          hetopTestedStatus: null
+        })
+      ).toBe(false);
+
+      expect(
+        canUnlockAllPrerequisites({
+          activeKey: 'sk-proj-ValidKey123456',
+          testedStatus: null,
+          ncbiKey: 'valid-ncbi-key-123456',
+          ncbiTestedStatus: badRes,
+          hetopUser: 'user',
+          hetopPass: 'pass',
+          hetopTestedStatus: null
+        })
+      ).toBe(false);
+
+      expect(
+        canUnlockAllPrerequisites({
+          activeKey: 'sk-proj-ValidKey123456',
+          testedStatus: null,
+          ncbiKey: 'valid-ncbi-key-123456',
+          ncbiTestedStatus: okRes,
+          hetopUser: 'user',
+          hetopPass: 'pass',
+          hetopTestedStatus: { ok: true }
+        })
+      ).toBe(true);
     });
   });
 });
