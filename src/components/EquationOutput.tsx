@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import {
   buildQuerySyntax,
+  addEntryTermToBlock,
+  removeEntryTermFromBlock,
+  toggleDescriptorOptionOnBlock,
   MappedBlock,
   PicoInputs,
   PipelineSettings,
@@ -27,8 +30,12 @@ import {
   PressCriterionScore,
   PressStatusLevel
 } from '../services/multiAgentWorkflow';
+import type { CompiledAxisInventory } from '../types/structuredQuery';
 import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
-import { shouldDisplayStrategyConverged } from '../services/rustEngineService';
+import {
+  auditMultiBaseTranslationDeterministic,
+  shouldDisplayStrategyConverged
+} from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
 import { useTranslation } from '../i18n';
 
@@ -36,6 +43,7 @@ export interface QuerySyncPayload {
   readonly mappedBlocks?: MappedBlock[];
   readonly embaseQuery?: string;
   readonly cochraneQuery?: string;
+  readonly compiledInventory?: CompiledAxisInventory[];
 }
 
 export interface EquationOutputProps {
@@ -67,6 +75,7 @@ export interface EquationOutputProps {
   readonly onPreviewAuditRefinement?: () => Promise<AuditRefinementResult | null>;
   readonly onCommitAuditRefinement?: (preview: AuditRefinementResult) => Promise<boolean | void>;
   readonly isRefiningAudit?: boolean;
+  readonly isPatchStabilized?: boolean;
   readonly refinementCount?: number;
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly isUpdatingQuery?: boolean;
@@ -83,6 +92,7 @@ export default function EquationOutput({
   onPreviewAuditRefinement,
   onCommitAuditRefinement,
   isRefiningAudit,
+  isPatchStabilized = false,
   refinementCount = 0,
   onUpdatePubMedQuery,
   isUpdatingQuery,
@@ -130,6 +140,21 @@ export default function EquationOutput({
       ? customEmbaseQuery
       : customCochraneQuery;
 
+  const hasHumansCochraneFilter = Boolean(settings?.filters?.includes('humans_cochrane'));
+  const hasDateRangeFilter = Boolean(
+    settings?.dateRange?.enabled ||
+      (settings?.dateRange?.startDate && settings?.dateRange?.endDate)
+  );
+  const multiBaseAudit =
+    activeDbTab === 'embase' || activeDbTab === 'cochrane'
+      ? auditMultiBaseTranslationDeterministic({
+          target: activeDbTab,
+          query: currentQueryText,
+          hasHumansCochraneFilter: hasHumansCochraneFilter,
+          hasDateRange: hasDateRangeFilter
+        })
+      : null;
+
   const handleCopy = (text: string, tabName: string) => {
     navigator.clipboard.writeText(text);
     setCopiedTab(tabName);
@@ -138,25 +163,13 @@ export default function EquationOutput({
 
   const toggleDescriptorOption = (blockIdx: number, descIdx: number, field: 'noExp' | 'isMajor') => {
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        const updatedDescs = (b.descriptors || []).map((d, dIdx) =>
-          dIdx === descIdx ? { ...d, [field]: !d[field] } : d
-        );
-        return { ...b, descriptors: updatedDescs };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b))
     );
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        return {
-          ...b,
-          entryTerms: (b.entryTerms || []).filter(term => term !== termToRemove)
-        };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? removeEntryTermFromBlock(b, termToRemove) : b))
     );
   };
 
@@ -164,17 +177,78 @@ export default function EquationOutput({
     const val = (newTermInputs[blockIdx] || '').trim();
     if (!val) return;
     setEditableBlocks(prev =>
-      prev.map((b, idx) => {
-        if (idx !== blockIdx) return b;
-        const existing = b.entryTerms || [];
-        if (existing.includes(val.toLowerCase())) return b;
-        return {
-          ...b,
-          entryTerms: [...existing, val.toLowerCase()]
-        };
-      })
+      prev.map((b, idx) => (idx === blockIdx ? addEntryTermToBlock(b, val) : b))
     );
     setNewTermInputs(prev => ({ ...prev, [blockIdx]: '' }));
+  };
+
+  const handleToggleDemographicExclusion = async (blockIdx: number) => {
+    setStatusBanner(null);
+    const updatedBlocks = editableBlocks.map((b, idx) => {
+      if (idx !== blockIdx || !b.structuredAxis) return b;
+      const demoGroups = b.structuredAxis.groups.filter(
+        (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+      );
+      if (demoGroups.length === 0) return b;
+      const currentlyDeferred = demoGroups.some((g) => g.excludedByCochraneDefault === true);
+      const nextExcluded = !currentlyDeferred;
+      const nextGroups = b.structuredAxis.groups.map((g) =>
+        g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+          ? { ...g, excludedByCochraneDefault: nextExcluded }
+          : g
+      );
+
+      const demoDescriptorNames = new Set(demoGroups.flatMap((g) => g.meshDescriptors));
+      let nextDescriptors = [...(b.descriptors || [])];
+      if (!nextExcluded && b.descriptorMetadata) {
+        const metadataSource = b.descriptorMetadata;
+        for (const descName of demoDescriptorNames) {
+          const meta =
+            metadataSource instanceof Map
+              ? metadataSource.get(descName)
+              : (metadataSource as Readonly<Record<string, MeshDescriptorItem>>)[descName];
+          if (
+            meta &&
+            !nextDescriptors.some((d) => d.descriptor.toLowerCase() === meta.descriptor.toLowerCase())
+          ) {
+            nextDescriptors.push(meta);
+          }
+        }
+      } else if (nextExcluded) {
+        nextDescriptors = nextDescriptors.filter((d) => !demoDescriptorNames.has(d.descriptor));
+      }
+
+      return {
+        ...b,
+        descriptors: nextDescriptors,
+        structuredAxis: {
+          ...b.structuredAxis,
+          groups: nextGroups
+        }
+      };
+    });
+
+    setEditableBlocks(updatedBlocks);
+    const effectiveSettings: PipelineSettings = {
+      strategy: settings?.strategy ?? 'balanced',
+      useTruncation: settings?.useTruncation ?? true,
+      noExplode: settings?.noExplode,
+      filters: settings?.filters,
+      qualifiers: settings?.qualifiers,
+      dateRange: settings?.dateRange
+    };
+    const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
+    setCustomPubMedQuery(rebuilt.pubmedQuery);
+    setCustomEmbaseQuery(rebuilt.embaseQuery);
+    setCustomCochraneQuery(rebuilt.cochraneQuery);
+    if (onUpdatePubMedQuery) {
+      await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
+        mappedBlocks: updatedBlocks,
+        embaseQuery: rebuilt.embaseQuery,
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
+      });
+    }
   };
 
   const handleRebuildFromBlocks = async () => {
@@ -195,7 +269,8 @@ export default function EquationOutput({
       await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
         mappedBlocks: editableBlocks,
         embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
       });
     }
   };
@@ -549,6 +624,61 @@ export default function EquationOutput({
                       <span>{t.step2.addBtn}</span>
                     </button>
                   </div>
+
+                  {/* Bandeau sobre Cochrane si critère démographique sur P */}
+                  {block.picoType === 'P' &&
+                    block.structuredAxis &&
+                    (() => {
+                      const demographicGroups = block.structuredAxis.groups.filter(
+                        (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+                      );
+                      if (demographicGroups.length === 0) return null;
+                      const isDeferred = demographicGroups.some(
+                        (g) => g.excludedByCochraneDefault === true
+                      );
+                      const labels = demographicGroups
+                        .map((g) => g.labelFr || g.conceptEn)
+                        .filter(Boolean)
+                        .join(', ');
+                      const noticeText = (
+                        isDeferred
+                          ? t.step2.demographicDeferredNotice
+                          : t.step2.demographicActiveNotice
+                      ).replace('{labels}', labels);
+
+                      return (
+                        <div
+                          className={`p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 leading-relaxed ${
+                            isDeferred
+                              ? 'bg-amber-50/60 border-amber-200 text-amber-900'
+                              : 'bg-indigo-50/60 border-indigo-200 text-indigo-900'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <Info
+                              className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                isDeferred ? 'text-amber-600' : 'text-indigo-600'
+                              }`}
+                            />
+                            <span>{noticeText}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isUpdatingQuery}
+                            onClick={() => void handleToggleDemographicExclusion(bIdx)}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+                              isDeferred
+                                ? 'bg-white border-amber-300 text-amber-900 hover:bg-amber-100/70'
+                                : 'bg-white border-indigo-300 text-indigo-900 hover:bg-indigo-100/70'
+                            }`}
+                          >
+                            {isDeferred
+                              ? t.step2.demographicIncludeAndBtn
+                              : t.step2.demographicDeferCochraneBtn}
+                          </button>
+                        </div>
+                      );
+                    })()}
                 </div>
               );
             })}
@@ -645,6 +775,58 @@ export default function EquationOutput({
               className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
             />
 
+            {multiBaseAudit && (
+              <div
+                className={`rounded-xl border p-3.5 space-y-2 ${
+                  multiBaseAudit.hasWarnings
+                    ? 'bg-amber-50/50 border-amber-200'
+                    : 'bg-slate-50/80 border-slate-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    {multiBaseAudit.target === 'embase'
+                      ? t.step2.embaseCheckTitle
+                      : t.step2.cochraneCheckTitle}
+                  </span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-slate-200 text-slate-600">
+                    {t.step2.multiBaseCheckBadgeOffline}
+                  </span>
+                </div>
+                <ul className="space-y-1.5 text-xs">
+                  {multiBaseAudit.checks.map((check) => {
+                    const template = t.step2.multiBaseChecks[check.code];
+                    const renderedText =
+                      check.examples && check.examples.length > 0
+                        ? template.replace('{examples}', check.examples.join(', '))
+                        : template;
+                    return (
+                      <li key={check.code} className="flex items-start gap-2 leading-relaxed">
+                        {check.severity === 'ok' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                        ) : check.severity === 'info' ? (
+                          <Info className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        )}
+                        <span
+                          className={
+                            check.severity === 'warning'
+                              ? 'text-amber-900 font-medium'
+                              : check.severity === 'info'
+                                ? 'text-slate-600'
+                                : 'text-slate-700'
+                          }
+                        >
+                          {renderedText}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
             {(onPreviewAuditRefinement || (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -652,6 +834,11 @@ export default function EquationOutput({
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>{t.step2.strategyConvergedBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && isPatchStabilized && !isPubMedQueryModified ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
+                      <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>{t.step2.patchStabilizedBadge}</span>
                     </span>
                   ) : (
                     onPreviewAuditRefinement && (
@@ -705,6 +892,14 @@ export default function EquationOutput({
                 </div>
 
                 {(() => {
+                  const isZeroAppliedPatch = Boolean(
+                    pendingRefinement.patchPreview &&
+                      pendingRefinement.patchPreview.appliedOps.length === 0
+                  );
+                  if (isZeroAppliedPatch) {
+                    return null;
+                  }
+
                   const axesList: ReadonlyArray<{ readonly key: 'p' | 'i' | 'c' | 'o' | 'not'; readonly badge: string }> = [
                     { key: 'p', badge: 'P' },
                     { key: 'i', badge: 'I/E' },
@@ -720,7 +915,7 @@ export default function EquationOutput({
                     return beforeVal !== afterVal || beforeAct !== afterAct;
                   });
 
-                  if (changedAxes.length === 0) {
+                  if (changedAxes.length === 0 && !pendingRefinement.patchPreview) {
                     return (
                       <div className="text-xs text-slate-600 italic">
                         {t.step2.refineNoChangesNotice}
@@ -774,23 +969,197 @@ export default function EquationOutput({
                   );
                 })()}
 
+                {pendingRefinement.patchPreview && (() => {
+                  const preview = pendingRefinement.patchPreview;
+                  const formatAxisBadge = (axis: 'P' | 'I' | 'C' | 'O' | 'NOT'): string =>
+                    axis === 'I' ? 'I/E' : axis;
+                  const findGroupMeta = (groupId: string): { axis?: 'P' | 'I' | 'C' | 'O' | 'NOT'; label?: string } => {
+                    const axesSource =
+                      preview.nextAxes.length > 0 ? preview.nextAxes : resultData.structuredAxes || [];
+                    for (const ax of axesSource) {
+                      const found = ax.groups.find((g) => g.id === groupId);
+                      if (found) {
+                        return { axis: ax.picoType, label: found.conceptEn || found.labelFr };
+                      }
+                    }
+                    return {};
+                  };
+                  const getOpLabel = (opType: typeof preview.appliedOps[number]['op']): string => {
+                    switch (opType) {
+                      case 'add_group':
+                        return t.step2.patchOpAddGroup;
+                      case 'add_synonyms':
+                        return t.step2.patchOpAddSynonyms;
+                      case 'update_broader_root':
+                        return t.step2.patchOpUpdateBroaderRoot;
+                      case 'set_axis_operator':
+                        return t.step2.patchOpSetOperator;
+                      case 'remove_group':
+                        return t.step2.patchOpRemoveGroup;
+                    }
+                  };
+                  const describeOp = (opItem: typeof preview.appliedOps[number]): { axisBadge?: string; detail: string } => {
+                    switch (opItem.op) {
+                      case 'add_group': {
+                        const syns = opItem.freeTermsEn.length > 0 ? ` (${opItem.freeTermsEn.join(', ')})` : '';
+                        return {
+                          axisBadge: formatAxisBadge(opItem.axis),
+                          detail: `${opItem.conceptEn}${syns}`
+                        };
+                      }
+                      case 'add_synonyms': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: `${meta.label ? `${meta.label}: ` : ''}${opItem.freeTermsEn.join(', ')}`
+                        };
+                      }
+                      case 'update_broader_root': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: `${meta.label ? `${meta.label} -> ` : ''}${opItem.broaderMeshRoot}`
+                        };
+                      }
+                      case 'set_axis_operator':
+                        return {
+                          axisBadge: formatAxisBadge(opItem.axis),
+                          detail: opItem.operator
+                        };
+                      case 'remove_group': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: meta.label || opItem.groupId
+                        };
+                      }
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded-lg bg-white border border-indigo-100 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            {t.step2.patchOpsTitle}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                              {preview.appliedOps.length} {t.step2.patchAppliedCountLabel}
+                            </span>
+                            {preview.rejectedOps.length > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                                {preview.rejectedOps.length} {t.step2.patchRejectedCountLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {preview.appliedOps.length === 0 ? (
+                          <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>
+                              {preview.rejectedOps.length > 0
+                                ? t.step2.patchNoAppliedOpsNotice
+                                : t.step2.patchNoChangesCompliantNotice}
+                            </span>
+                          </div>
+                        ) : (
+                          <ul className="space-y-1.5">
+                            {preview.appliedOps.map((opItem, idx) => {
+                              const { axisBadge, detail } = describeOp(opItem);
+                              return (
+                                <li
+                                  key={`${opItem.op}-${idx}`}
+                                  className="flex flex-wrap items-center gap-1.5 text-xs text-slate-800"
+                                >
+                                  {axisBadge && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
+                                      {axisBadge}
+                                    </span>
+                                  )}
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
+                                    {getOpLabel(opItem.op)}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-slate-700 break-all">
+                                    {detail}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+
+                      {preview.rejectedOps.length > 0 && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+                          <div className="text-[11px] font-bold text-amber-900">
+                            {t.step2.patchGuardrailTitle}
+                          </div>
+                          <ul className="space-y-1">
+                            {preview.rejectedOps.map((rej, idx) => {
+                              const { axisBadge, detail } = describeOp(rej.op);
+                              return (
+                                <li
+                                  key={`rej-${rej.op.op}-${idx}`}
+                                  className="text-xs text-amber-900 space-y-0.5"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {axisBadge && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-mono font-bold text-[10px]">
+                                        {axisBadge}
+                                      </span>
+                                    )}
+                                    <span className="font-semibold text-[11px]">
+                                      {getOpLabel(rej.op.op)}
+                                    </span>
+                                    <span className="font-mono text-[11px] break-all">
+                                      {detail}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-amber-800 pl-1">
+                                    {rej.reason}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPendingRefinement(null)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
-                  >
-                    {t.step2.refineCancelBtn}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRefiningAudit}
-                    onClick={() => void handleConfirmRefinement()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{t.step2.refineApplyBtn}</span>
-                  </button>
+                  {pendingRefinement.patchPreview &&
+                  pendingRefinement.patchPreview.appliedOps.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPendingRefinement(null)}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {t.step2.refineCloseBtn}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRefinement(null)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                      >
+                        {t.step2.refineCancelBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRefiningAudit}
+                        onClick={() => void handleConfirmRefinement()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{t.step2.refineApplyBtn}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -799,6 +1168,10 @@ export default function EquationOutput({
           {/* Synthèse détaillée de l'Indice PRESS & Revue qualitative */}
           {resultData?.critiqueReport && (
             <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+              <p className="text-[11px] text-slate-500 leading-relaxed flex items-start gap-1.5 pb-2.5 border-b border-slate-100">
+                <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <span>{t.step2.auditMotherStrategyScopeHint}</span>
+              </p>
               {resultData.critiqueReport.pressBreakdown && resultData.critiqueReport.pressBreakdown.length > 0 && (
                 <div className="space-y-2.5">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">

@@ -50,6 +50,11 @@ static RE_LAB_CODE_SHORT: Lazy<Regex> = Lazy::new(|| {
         .expect("Invalid RE_LAB_CODE_SHORT")
 });
 
+static RE_LAB_CODE_DECIMAL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$")
+        .expect("Invalid RE_LAB_CODE_DECIMAL")
+});
+
 /// Stopwords structurels et racines génériques non-cliniques (`NON_CLINICAL_STEMS`)
 /// qui ne doivent jamais générer de troncature unitaire `stem*[tiab]` isolée,
 /// afin de préserver intactes les locutions composées (ex: `"problem-based learning"[tiab]`).
@@ -160,11 +165,101 @@ const NON_CLINICAL_STEMS: &[&str] = &[
     "routine",
 ];
 
+const FRENCH_FUNCTION_AND_MORPHOLOGY_WORDS: &[&str] = &[
+    "de",
+    "du",
+    "des",
+    "le",
+    "la",
+    "les",
+    "un",
+    "une",
+    "au",
+    "aux",
+    "chez",
+    "pour",
+    "dans",
+    "avec",
+    "sans",
+    "sur",
+    "sous",
+    "entre",
+    "par",
+    "ou",
+    "et",
+    "inhibiteur",
+    "inhibiteurs",
+    "medicament",
+    "medicaments",
+    "medicamenteux",
+    "medicamenteuse",
+    "traitement",
+    "traitements",
+    "maladie",
+    "maladies",
+    "insuffisance",
+    "cardiaque",
+    "renale",
+    "chronique",
+    "aigue",
+    "diabete",
+    "adulte",
+    "adultes",
+    "auriculaire",
+    "ischemique",
+    "hemorragie",
+    "hemorragies",
+    "majeure",
+    "majeures",
+    "mortalite",
+    "hospitalisation",
+    "survenue",
+    "comparaison",
+    "oraux",
+    "antivitamine",
+    "antivitamines",
+    "warfarine",
+    "empagliflozine",
+    "dapagliflozine",
+    "parkinsonisme",
+    "obesite",
+    "surpoids",
+    "jeune",
+    "avc",
+];
+
+pub fn is_valid_english_search_term(term: &str) -> bool {
+    let trimmed = term.trim();
+    if trimmed.len() < 2 {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, ',' | '[' | ']' | '"' | '*'))
+    {
+        return false;
+    }
+    if !trimmed.chars().all(|c| ('\x20'..='\x7E').contains(&c)) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    !tokens
+        .iter()
+        .any(|tok| FRENCH_FUNCTION_AND_MORPHOLOGY_WORDS.contains(tok))
+}
+
 // ============================================================================
 // CONTRATS DE SÉRIALISATION SERDE (MIROIR EXACT TYPESCRIPT CAMELCASE)
 // ============================================================================
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PicoAxisRole {
     PathologyOutcome,
@@ -174,7 +269,20 @@ pub enum PicoAxisRole {
     Comparator,
     Exclusion,
     #[serde(other)]
+    #[default]
     GenericIntervention,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConceptKind {
+    Condition,
+    Demographic,
+    DrugClass,
+    DrugInn,
+    Procedure,
+    #[serde(other)]
+    Outcome,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -198,6 +306,21 @@ pub struct MeshDescriptorNode {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ConceptGroupInput {
+    pub id: String,
+    pub kind: ConceptKind,
+    #[serde(default)]
+    pub descriptors: Vec<MeshDescriptorNode>,
+    #[serde(default)]
+    pub scr_terms: Vec<String>,
+    #[serde(default)]
+    pub free_terms_en: Vec<String>,
+    #[serde(default)]
+    pub excluded_by_cochrane_default: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct AxisCompilationInput {
     pub axis_role: PicoAxisRole,
     #[serde(default)]
@@ -210,6 +333,14 @@ pub struct AxisCompilationInput {
     pub raw_clinical_tokens: Vec<String>,
     #[serde(default)]
     pub custom_truncations: Vec<String>,
+    #[serde(default)]
+    pub scr_terms: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<ConceptGroupInput>,
+    #[serde(default)]
+    pub inter_group_operator: Option<String>,
+    #[serde(default)]
+    pub disable_truncation: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -219,6 +350,7 @@ pub struct CompiledAxisOutput {
     pub embase_clause: String,
     pub central_clause: String,
     pub mesh_terms_emitted: Vec<String>,
+    pub scr_terms_emitted: Vec<String>,
     pub tw_terms_emitted: Vec<String>,
     pub truncations_emitted: Vec<String>,
     pub tiab_terms_emitted: Vec<String>,
@@ -446,7 +578,7 @@ pub fn compute_derivational_stems(
             continue;
         }
         let stem = normalize_monolexical_base_stem(mono);
-        if stem.len() >= 5 && !is_non_clinical_stem(&stem) && !base_stems.contains(&stem) {
+        if stem.len() >= 6 && !is_non_clinical_stem(&stem) && !base_stems.contains(&stem) {
             base_stems.push(stem);
         }
     }
@@ -559,17 +691,18 @@ pub fn is_iupac_or_lab_code_term(phrase: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let open_parens = trimmed.matches('(').count();
-    let close_parens = trimmed.matches(')').count();
-    if open_parens != close_parens || trimmed.contains('[') || trimmed.contains(']') {
+    if trimmed.contains('(') || trimmed.contains(')') || trimmed.contains('[') || trimmed.contains(']') {
         return true;
     }
-    if RE_IUPAC_LOCANT.is_match(trimmed) || RE_LAB_CODE_SHORT.is_match(trimmed) {
+    if RE_IUPAC_LOCANT.is_match(trimmed)
+        || RE_LAB_CODE_SHORT.is_match(trimmed)
+        || RE_LAB_CODE_DECIMAL.is_match(trimmed)
+    {
         return true;
     }
     let digit_count = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
     let hyphen_count = trimmed.matches('-').count();
-    if (digit_count >= 2 && hyphen_count >= 2) || (open_parens > 0 && digit_count >= 1) {
+    if digit_count >= 2 && hyphen_count >= 2 {
         return true;
     }
     if trimmed.len() > 60 && (digit_count >= 1 || hyphen_count >= 3) {
@@ -689,7 +822,249 @@ fn is_pharmacological_class_node(node: &MeshDescriptorNode, all_nodes: &[MeshDes
         && all_nodes.iter().any(|other| other.is_pharmacological_substance)
 }
 
-/// Compile un bloc PICO/PECO complet selon son `PicoAxisRole` :
+struct StructuredGroupOutput {
+    pubmed_clause: String,
+    embase_clause: String,
+    central_clause: String,
+    mesh_terms_emitted: Vec<String>,
+    scr_terms_emitted: Vec<String>,
+    truncations_emitted: Vec<String>,
+    tiab_terms_emitted: Vec<String>,
+    pruned_by_subsumption: Vec<String>,
+}
+
+fn compile_structured_group_rust(
+    group: &ConceptGroupInput,
+    implied_subheadings: &[String],
+    disable_truncation: bool,
+) -> Option<StructuredGroupOutput> {
+    if group.excluded_by_cochrane_default {
+        return None;
+    }
+
+    let mut mesh_terms_emitted = Vec::<String>::new();
+    let mut scr_terms_emitted = Vec::<String>::new();
+    let mut scr_tiab_terms = Vec::<String>::new();
+    let mut embase_parts = Vec::<String>::new();
+    let mut central_parts = Vec::<String>::new();
+    let mut seen_mesh = HashSet::<String>::new();
+    let mut seen_embase = HashSet::<String>::new();
+    let mut seen_central = HashSet::<String>::new();
+    let mut seen_tiab = HashSet::<String>::new();
+    let mut seen_scr_clean = HashSet::<String>::new();
+
+    for node in &group.descriptors {
+        let desc_clean = node.descriptor.trim();
+        let mesh_id_clean = node.mesh_id.trim();
+        if desc_clean.is_empty()
+            || mesh_id_clean.is_empty()
+            || mesh_id_clean.to_ascii_uppercase().starts_with('C')
+        {
+            continue;
+        }
+
+        let tag = match (node.is_major, node.no_exp) {
+            (true, true) => "[Majr:NoExp]",
+            (true, false) => "[Majr]",
+            (false, true) => "[Mesh:NoExp]",
+            (false, false) => "[Mesh]",
+        };
+
+        let active_sh = resolve_active_subheadings(node, implied_subheadings);
+        if active_sh.is_empty() {
+            let formatted = format!("\"{}\"{}", desc_clean, tag);
+            if seen_mesh.insert(formatted.clone()) {
+                mesh_terms_emitted.push(formatted);
+                let embase_term = format!(
+                    "'{}'/{}",
+                    desc_clean.to_ascii_lowercase(),
+                    if node.no_exp { "de" } else { "exp" }
+                );
+                if seen_embase.insert(embase_term.clone()) {
+                    embase_parts.push(embase_term);
+                }
+                let central_term = format!(
+                    "[mh {}\"{}\"]",
+                    if node.no_exp { "^" } else { "" },
+                    desc_clean
+                );
+                if seen_central.insert(central_term.clone()) {
+                    central_parts.push(central_term);
+                }
+            }
+        } else {
+            for sh in active_sh {
+                let formatted = format!("\"{}/{}\"{}", desc_clean, sh, tag);
+                if seen_mesh.insert(formatted.clone()) {
+                    mesh_terms_emitted.push(formatted);
+                    let embase_term = format!(
+                        "'{}'/{}",
+                        desc_clean.to_ascii_lowercase(),
+                        if node.no_exp { "de" } else { "exp" }
+                    );
+                    if seen_embase.insert(embase_term.clone()) {
+                        embase_parts.push(embase_term);
+                    }
+                    let central_term = format!(
+                        "[mh {}\"{}\"/{}]",
+                        if node.no_exp { "^" } else { "" },
+                        desc_clean,
+                        subheading_to_central_code(&sh)
+                    );
+                    if seen_central.insert(central_term.clone()) {
+                        central_parts.push(central_term);
+                    }
+                }
+            }
+        }
+    }
+
+    for raw_scr in &group.scr_terms {
+        let clean = normalize_nlm_entry_for_tiab(raw_scr);
+        if clean.is_empty()
+            || clean.contains(',')
+            || is_iupac_or_lab_code_term(&clean)
+            || !is_valid_english_search_term(&clean)
+        {
+            continue;
+        }
+        if !seen_scr_clean.insert(clean.clone()) {
+            continue;
+        }
+
+        scr_terms_emitted.push(format!("\"{}\"[nm]", clean));
+        let tiab_tag = format!("\"{}\"[tiab]", clean);
+        if seen_tiab.insert(tiab_tag.clone()) {
+            scr_tiab_terms.push(tiab_tag);
+        }
+        let embase_term = format!("'{}':ti,ab,kw,de", clean);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
+        let central_term = format!("\"{}\":ti,ab,kw", clean);
+        if seen_central.insert(central_term.clone()) {
+            central_parts.push(central_term);
+        }
+    }
+
+    let mut candidate_free_terms = Vec::<String>::new();
+    let mut seen_candidate = HashSet::<String>::new();
+    for raw_free in &group.free_terms_en {
+        let norm = normalize_nlm_entry_for_tiab(raw_free);
+        if norm.is_empty()
+            || norm.contains(',')
+            || is_iupac_or_lab_code_term(&norm)
+            || !is_valid_english_search_term(&norm)
+        {
+            continue;
+        }
+        if !seen_scr_clean.contains(&norm) && seen_candidate.insert(norm.clone()) {
+            candidate_free_terms.push(norm);
+        }
+    }
+    for node in &group.descriptors {
+        if node.is_pharmacological_substance {
+            let norm = normalize_nlm_entry_for_tiab(&node.descriptor);
+            if !norm.is_empty()
+                && !norm.contains(',')
+                && !is_iupac_or_lab_code_term(&norm)
+                && is_valid_english_search_term(&norm)
+                && !seen_scr_clean.contains(&norm)
+                && seen_candidate.insert(norm.clone())
+            {
+                candidate_free_terms.push(norm);
+            }
+        }
+    }
+
+    let effective_disable_truncation = disable_truncation || group.kind == ConceptKind::DrugInn;
+    let active_stems = if effective_disable_truncation {
+        Vec::new()
+    } else {
+        compute_derivational_stems(&group.descriptors, &candidate_free_terms, &[])
+    };
+
+    let truncations_emitted: Vec<String> = active_stems
+        .iter()
+        .map(|stem| format!("{}*[tiab]", stem))
+        .collect();
+
+    for stem in &active_stems {
+        let embase_term = format!("'{}*':ti,ab,kw,de", stem);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
+        let central_term = format!("{}*:ti,ab,kw", stem);
+        if seen_central.insert(central_term.clone()) {
+            central_parts.push(central_term);
+        }
+    }
+
+    let (retained_phrases, pruned_by_subsumption) =
+        prune_by_prefix_subsumption(&candidate_free_terms, &active_stems);
+
+    let mut tiab_terms_emitted = scr_tiab_terms;
+    for p in &retained_phrases {
+        let tiab_tag = format!("\"{}\"[tiab]", p);
+        if seen_tiab.insert(tiab_tag.clone()) {
+            tiab_terms_emitted.push(tiab_tag);
+        }
+        let embase_term = format!("'{}':ti,ab,kw,de", p);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
+        let central_term = format!("\"{}\":ti,ab,kw", p);
+        if seen_central.insert(central_term.clone()) {
+            central_parts.push(central_term);
+        }
+    }
+
+    let mut all_pubmed_parts = Vec::<String>::new();
+    all_pubmed_parts.extend(mesh_terms_emitted.clone());
+    all_pubmed_parts.extend(scr_terms_emitted.clone());
+    all_pubmed_parts.extend(truncations_emitted.clone());
+    all_pubmed_parts.extend(tiab_terms_emitted.clone());
+
+    if all_pubmed_parts.is_empty() {
+        return None;
+    }
+
+    let pubmed_clause = format!("({})", all_pubmed_parts.join(" OR "));
+    let embase_clause = if embase_parts.is_empty() {
+        String::new()
+    } else {
+        format!("({})", embase_parts.join(" OR "))
+    };
+    let central_clause = if central_parts.is_empty() {
+        String::new()
+    } else {
+        format!("({})", central_parts.join(" OR "))
+    };
+
+    Some(StructuredGroupOutput {
+        pubmed_clause,
+        embase_clause,
+        central_clause,
+        mesh_terms_emitted,
+        scr_terms_emitted,
+        truncations_emitted,
+        tiab_terms_emitted,
+        pruned_by_subsumption,
+    })
+}
+
+fn push_unique(target: &mut Vec<String>, seen: &mut HashSet<String>, items: Vec<String>) {
+    for item in items {
+        if seen.insert(item.clone()) {
+            target.push(item);
+        }
+    }
+}
+
+/// Compile un bloc PICO/PECO complet selon son `PicoAxisRole` (ou en mode structuré `groups`) :
+/// - Si `groups` est non vide : ignore les groupes `excludedByCochraneDefault`, compile chaque
+///   groupe actif en `OR` interne (`[Mesh]`, `[nm]` + `[tiab]` pour SCR, troncatures, `[tiab]`),
+///   puis relie les groupes actifs par `interGroupOperator` (`AND` ou `OR`).
 /// - Si `DrugInnList` (et qu'aucun descripteur de classe pharmacologique D27/générique n'est présent) :
 ///   applique le **Filtre d'Arité Lexicale `[tw]`** sans émettre de `[Mesh]` redondant.
 /// - Sinon (y compris axe mixte classe D27 + molécules DCI) :
@@ -697,6 +1072,97 @@ fn is_pharmacological_class_node(node: &MeshDescriptorNode, all_nodes: &[MeshDes
 ///   2. Calcule les troncatures par **Dominance Dérivationnelle** (`stem*[tiab]`).
 ///   3. Élague les synonymes `[tiab]` par **Subsomption Préfixielle** ($A \lor (A \land B) \equiv A$).
 pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutput {
+    if !input.groups.is_empty() {
+        let mut group_outputs = Vec::<StructuredGroupOutput>::new();
+        for group in &input.groups {
+            if let Some(compiled_group) = compile_structured_group_rust(
+                group,
+                &input.implied_subheadings,
+                input.disable_truncation,
+            ) {
+                group_outputs.push(compiled_group);
+            }
+        }
+
+        if group_outputs.is_empty() {
+            return CompiledAxisOutput {
+                pubmed_clause: String::new(),
+                embase_clause: String::new(),
+                central_clause: String::new(),
+                mesh_terms_emitted: Vec::new(),
+                scr_terms_emitted: Vec::new(),
+                tw_terms_emitted: Vec::new(),
+                truncations_emitted: Vec::new(),
+                tiab_terms_emitted: Vec::new(),
+                pruned_by_subsumption: Vec::new(),
+                rejected_by_arity: Vec::new(),
+            };
+        }
+
+        let op = match input.inter_group_operator.as_deref() {
+            Some("AND") => "AND",
+            _ => "OR",
+        };
+        let joiner = format!(" {} ", op);
+
+        let pubmed_clauses: Vec<String> = group_outputs
+            .iter()
+            .filter(|g| !g.pubmed_clause.is_empty())
+            .map(|g| g.pubmed_clause.clone())
+            .collect();
+        let embase_clauses: Vec<String> = group_outputs
+            .iter()
+            .filter(|g| !g.embase_clause.is_empty())
+            .map(|g| g.embase_clause.clone())
+            .collect();
+        let central_clauses: Vec<String> = group_outputs
+            .iter()
+            .filter(|g| !g.central_clause.is_empty())
+            .map(|g| g.central_clause.clone())
+            .collect();
+
+        let join_clauses = |clauses: Vec<String>| -> String {
+            match clauses.len() {
+                0 => String::new(),
+                1 => clauses.into_iter().next().unwrap_or_default(),
+                _ => format!("({})", clauses.join(&joiner)),
+            }
+        };
+
+        let mut mesh_terms_emitted = Vec::<String>::new();
+        let mut scr_terms_emitted = Vec::<String>::new();
+        let mut truncations_emitted = Vec::<String>::new();
+        let mut tiab_terms_emitted = Vec::<String>::new();
+        let mut pruned_by_subsumption = Vec::<String>::new();
+
+        let mut seen_mesh = HashSet::<String>::new();
+        let mut seen_scr = HashSet::<String>::new();
+        let mut seen_trunc = HashSet::<String>::new();
+        let mut seen_tiab = HashSet::<String>::new();
+        let mut seen_pruned = HashSet::<String>::new();
+
+        for g in group_outputs {
+            push_unique(&mut mesh_terms_emitted, &mut seen_mesh, g.mesh_terms_emitted);
+            push_unique(&mut scr_terms_emitted, &mut seen_scr, g.scr_terms_emitted);
+            push_unique(&mut truncations_emitted, &mut seen_trunc, g.truncations_emitted);
+            push_unique(&mut tiab_terms_emitted, &mut seen_tiab, g.tiab_terms_emitted);
+            push_unique(&mut pruned_by_subsumption, &mut seen_pruned, g.pruned_by_subsumption);
+        }
+
+        return CompiledAxisOutput {
+            pubmed_clause: join_clauses(pubmed_clauses),
+            embase_clause: join_clauses(embase_clauses),
+            central_clause: join_clauses(central_clauses),
+            mesh_terms_emitted,
+            scr_terms_emitted,
+            tw_terms_emitted: Vec::new(),
+            truncations_emitted,
+            tiab_terms_emitted,
+            pruned_by_subsumption,
+            rejected_by_arity: Vec::new(),
+        };
+    }
+
     let has_pharmacological_class = input
         .descriptors
         .iter()
@@ -765,6 +1231,7 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
             embase_clause,
             central_clause,
             mesh_terms_emitted: Vec::new(),
+            scr_terms_emitted: Vec::new(),
             tw_terms_emitted: arity.accepted_tw_clauses,
             truncations_emitted: Vec::new(),
             tiab_terms_emitted: Vec::new(),
@@ -777,9 +1244,14 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
     // CAS B : AXE NOSOLOGIQUE / CLINIQUE / CLASSE THÉRAPEUTIQUE
     // ------------------------------------------------------------------------
     let mut mesh_terms_emitted = Vec::<String>::new();
+    let mut scr_terms_emitted = Vec::<String>::new();
+    let mut scr_tiab_terms = Vec::<String>::new();
     let mut embase_parts = Vec::<String>::new();
     let mut central_parts = Vec::<String>::new();
     let mut seen_mesh = HashSet::<String>::new();
+    let mut seen_embase = HashSet::<String>::new();
+    let mut seen_scr_clean = HashSet::<String>::new();
+    let mut seen_tiab = HashSet::<String>::new();
 
     // 1. Loi d'Absorption des Sous-Descripteurs :
     // Si un descripteur possède au moins un sous-descripteur actif, on émet UNIQUEMENT
@@ -802,11 +1274,14 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
             let formatted = format!("\"{}\"{}", desc_clean, tag);
             if seen_mesh.insert(formatted.clone()) {
                 mesh_terms_emitted.push(formatted);
-                embase_parts.push(format!(
+                let embase_term = format!(
                     "'{}'/{}",
                     desc_clean.to_ascii_lowercase(),
                     if node.no_exp { "de" } else { "exp" }
-                ));
+                );
+                if seen_embase.insert(embase_term.clone()) {
+                    embase_parts.push(embase_term);
+                }
                 central_parts.push(format!(
                     "[mh {}\"{}\"]",
                     if node.no_exp { "^" } else { "" },
@@ -818,11 +1293,14 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
                 let formatted = format!("\"{}/{}\"{}", desc_clean, sh, tag);
                 if seen_mesh.insert(formatted.clone()) {
                     mesh_terms_emitted.push(formatted);
-                    embase_parts.push(format!(
+                    let embase_term = format!(
                         "'{}'/{}",
                         desc_clean.to_ascii_lowercase(),
                         if node.no_exp { "de" } else { "exp" }
-                    ));
+                    );
+                    if seen_embase.insert(embase_term.clone()) {
+                        embase_parts.push(embase_term);
+                    }
                     central_parts.push(format!(
                         "[mh {}\"{}\"/{}]",
                         if node.no_exp { "^" } else { "" },
@@ -834,9 +1312,38 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
         }
     }
 
+    for raw_scr in &input.scr_terms {
+        let clean = normalize_nlm_entry_for_tiab(raw_scr);
+        if clean.is_empty()
+            || clean.contains(',')
+            || is_iupac_or_lab_code_term(&clean)
+            || !is_valid_english_search_term(&clean)
+        {
+            continue;
+        }
+        if !seen_scr_clean.insert(clean.clone()) {
+            continue;
+        }
+        scr_terms_emitted.push(format!("\"{}\"[nm]", clean));
+        let tiab_tag = format!("\"{}\"[tiab]", clean);
+        if seen_tiab.insert(tiab_tag.clone()) {
+            scr_tiab_terms.push(tiab_tag);
+        }
+        let embase_term = format!("'{}':ti,ab,kw,de", clean);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
+        central_parts.push(format!("\"{}\":ti,ab,kw", clean));
+    }
+
     // 2. Calcul des troncatures actives par Dominance Dérivationnelle
     // Sur un axe mixte (classe D27 + DCI), garantir aussi l'inclusion des molécules en [tiab].
-    let mut effective_entry_terms = input.entry_terms.clone();
+    let mut effective_entry_terms: Vec<String> = input
+        .entry_terms
+        .iter()
+        .filter(|t| !seen_scr_clean.contains(&normalize_nlm_entry_for_tiab(t)))
+        .cloned()
+        .collect();
     let mut seen_entry_lower: HashSet<String> = effective_entry_terms
         .iter()
         .map(|t| t.trim().to_ascii_lowercase())
@@ -844,17 +1351,24 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
     for node in &input.descriptors {
         if node.is_pharmacological_substance {
             let lower_name = node.descriptor.trim().to_ascii_lowercase();
-            if !lower_name.is_empty() && seen_entry_lower.insert(lower_name.clone()) {
+            if !lower_name.is_empty()
+                && !seen_scr_clean.contains(&lower_name)
+                && seen_entry_lower.insert(lower_name.clone())
+            {
                 effective_entry_terms.push(lower_name);
             }
         }
     }
 
-    let active_stems = compute_derivational_stems(
-        &input.descriptors,
-        &effective_entry_terms,
-        &input.custom_truncations,
-    );
+    let active_stems = if input.disable_truncation {
+        Vec::new()
+    } else {
+        compute_derivational_stems(
+            &input.descriptors,
+            &effective_entry_terms,
+            &input.custom_truncations,
+        )
+    };
 
     let truncations_emitted: Vec<String> = active_stems
         .iter()
@@ -870,18 +1384,22 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
     let (retained_phrases, pruned_by_subsumption) =
         prune_by_prefix_subsumption(&effective_entry_terms, &active_stems);
 
-    let tiab_terms_emitted: Vec<String> = retained_phrases
-        .iter()
-        .map(|p| format!("\"{}\"[tiab]", p))
-        .collect();
-
+    let mut tiab_terms_emitted = scr_tiab_terms;
     for p in &retained_phrases {
-        embase_parts.push(format!("'{}':ti,ab,kw,de", p));
+        let tiab_tag = format!("\"{}\"[tiab]", p);
+        if seen_tiab.insert(tiab_tag.clone()) {
+            tiab_terms_emitted.push(tiab_tag);
+        }
+        let embase_term = format!("'{}':ti,ab,kw,de", p);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
         central_parts.push(format!("\"{}\":ti,ab,kw", p));
     }
 
     let mut all_pubmed_parts = Vec::<String>::new();
     all_pubmed_parts.extend(mesh_terms_emitted.clone());
+    all_pubmed_parts.extend(scr_terms_emitted.clone());
     all_pubmed_parts.extend(truncations_emitted.clone());
     all_pubmed_parts.extend(tiab_terms_emitted.clone());
 
@@ -908,6 +1426,7 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
         embase_clause,
         central_clause,
         mesh_terms_emitted,
+        scr_terms_emitted,
         tw_terms_emitted: Vec::new(),
         truncations_emitted,
         tiab_terms_emitted,
@@ -1112,6 +1631,7 @@ mod tests {
             ],
             raw_clinical_tokens: vec!["parkinsonisme médicamenteux".to_string()],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1167,6 +1687,7 @@ mod tests {
             ],
             raw_clinical_tokens: vec!["inhibiteurs sglt2".to_string()],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1216,6 +1737,7 @@ mod tests {
             ],
             raw_clinical_tokens: vec!["halopéridol".to_string(), "rispéridone".to_string()],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1270,6 +1792,7 @@ mod tests {
             entry_terms: vec!["adjuvant chemotherapy".to_string(), "cisplatin".to_string()],
             raw_clinical_tokens: vec![],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1301,6 +1824,7 @@ mod tests {
             entry_terms: vec!["high blood pressure".to_string()],
             raw_clinical_tokens: vec![],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1346,6 +1870,7 @@ mod tests {
             ],
             raw_clinical_tokens: vec![],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1382,6 +1907,7 @@ mod tests {
                 "mortality*".to_string(),
                 "mortalities*".to_string(),
             ],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1421,6 +1947,7 @@ mod tests {
             ],
             raw_clinical_tokens: vec![],
             custom_truncations: vec![],
+            ..Default::default()
         };
 
         let compiled = compile_axis_block_rust(&input);
@@ -1430,5 +1957,163 @@ mod tests {
         assert!(!compiled.pubmed_clause.contains("glucopyranosyl"));
         assert!(!compiled.pubmed_clause.contains("bay 59-7939"));
         assert!(!compiled.pubmed_clause.contains("bay 597939"));
+    }
+
+    #[test]
+    fn test_is_valid_english_search_term_guard() {
+        assert!(is_valid_english_search_term("atrial fibrillation"));
+        assert!(is_valid_english_search_term("apixaban"));
+        assert!(is_valid_english_search_term("empagliflozin"));
+        assert!(is_valid_english_search_term("doacs"));
+        assert!(!is_valid_english_search_term(""));
+        assert!(!is_valid_english_search_term("a"));
+        assert!(!is_valid_english_search_term("inhibiteurs sglt2"));
+        assert!(!is_valid_english_search_term("fibrillation auriculaire"));
+        assert!(!is_valid_english_search_term("stroke ischemique"));
+        assert!(!is_valid_english_search_term("diabète de type 2"));
+        assert!(!is_valid_english_search_term("diabetes mellitus, type 2"));
+        assert!(!is_valid_english_search_term("drug[tiab]"));
+    }
+
+    #[test]
+    fn test_structured_axis_p_and_with_cochrane_demographic_exclusion() {
+        let mut input = AxisCompilationInput {
+            axis_role: PicoAxisRole::Population,
+            implied_subheadings: vec![],
+            descriptors: vec![],
+            entry_terms: vec![],
+            raw_clinical_tokens: vec![],
+            custom_truncations: vec![],
+            scr_terms: vec![],
+            groups: vec![
+                ConceptGroupInput {
+                    id: "p_dm2".to_string(),
+                    kind: ConceptKind::Condition,
+                    descriptors: vec![MeshDescriptorNode {
+                        descriptor: "Diabetes Mellitus, Type 2".to_string(),
+                        mesh_id: "D003924".to_string(),
+                        allowed_subheadings: vec![],
+                        selected_subheadings: vec![],
+                        tree_numbers: vec!["C19.246.300".to_string()],
+                        is_pharmacological_substance: false,
+                        no_exp: false,
+                        is_major: false,
+                    }],
+                    scr_terms: vec![],
+                    free_terms_en: vec![
+                        "type 2 diabetes".to_string(),
+                        "diabete de type 2".to_string(),
+                    ],
+                    excluded_by_cochrane_default: false,
+                },
+                ConceptGroupInput {
+                    id: "p_ckd".to_string(),
+                    kind: ConceptKind::Condition,
+                    descriptors: vec![MeshDescriptorNode {
+                        descriptor: "Renal Insufficiency, Chronic".to_string(),
+                        mesh_id: "D051436".to_string(),
+                        allowed_subheadings: vec![],
+                        selected_subheadings: vec![],
+                        tree_numbers: vec!["C12.777.419.780.750".to_string()],
+                        is_pharmacological_substance: false,
+                        no_exp: false,
+                        is_major: false,
+                    }],
+                    scr_terms: vec![],
+                    free_terms_en: vec!["chronic kidney disease".to_string()],
+                    excluded_by_cochrane_default: false,
+                },
+                ConceptGroupInput {
+                    id: "p_aged".to_string(),
+                    kind: ConceptKind::Demographic,
+                    descriptors: vec![MeshDescriptorNode {
+                        descriptor: "Aged".to_string(),
+                        mesh_id: "D000368".to_string(),
+                        allowed_subheadings: vec![],
+                        selected_subheadings: vec![],
+                        tree_numbers: vec!["M01.060.116.100".to_string()],
+                        is_pharmacological_substance: false,
+                        no_exp: false,
+                        is_major: false,
+                    }],
+                    scr_terms: vec![],
+                    free_terms_en: vec!["elderly".to_string()],
+                    excluded_by_cochrane_default: true,
+                },
+            ],
+            inter_group_operator: Some("AND".to_string()),
+            disable_truncation: false,
+        };
+
+        let compiled = compile_axis_block_rust(&input);
+        assert!(compiled.pubmed_clause.contains(") AND ("));
+        assert!(compiled.pubmed_clause.contains("\"Diabetes Mellitus, Type 2\"[Mesh]"));
+        assert!(compiled.pubmed_clause.contains("\"Renal Insufficiency, Chronic\"[Mesh]"));
+        assert!(!compiled.pubmed_clause.contains("Aged"));
+        assert!(!compiled.pubmed_clause.contains("diabete de type 2"));
+        assert!(compiled.pubmed_clause.contains("\"type 2 diabetes\"[tiab]"));
+
+        input.groups[2].excluded_by_cochrane_default = false;
+        let compiled_with_aged = compile_axis_block_rust(&input);
+        assert!(compiled_with_aged.pubmed_clause.contains("\"Aged\"[Mesh]"));
+        assert!(compiled_with_aged.pubmed_clause.contains(") AND ("));
+    }
+
+    #[test]
+    fn test_structured_axis_i_mixed_class_and_scr_terms() {
+        let input = AxisCompilationInput {
+            axis_role: PicoAxisRole::TherapeuticClass,
+            implied_subheadings: vec![],
+            descriptors: vec![],
+            entry_terms: vec![],
+            raw_clinical_tokens: vec![],
+            custom_truncations: vec![],
+            scr_terms: vec![],
+            groups: vec![
+                ConceptGroupInput {
+                    id: "i_sglt2".to_string(),
+                    kind: ConceptKind::DrugClass,
+                    descriptors: vec![MeshDescriptorNode {
+                        descriptor: "Sodium-Glucose Transporter 2 Inhibitors".to_string(),
+                        mesh_id: "D000077203".to_string(),
+                        allowed_subheadings: vec![],
+                        selected_subheadings: vec![],
+                        tree_numbers: vec!["D27.505.519.936".to_string()],
+                        is_pharmacological_substance: false,
+                        no_exp: false,
+                        is_major: false,
+                    }],
+                    scr_terms: vec![],
+                    free_terms_en: vec![
+                        "sglt2 inhibitors".to_string(),
+                        "inhibiteurs sglt2".to_string(),
+                    ],
+                    excluded_by_cochrane_default: false,
+                },
+                ConceptGroupInput {
+                    id: "i_empa".to_string(),
+                    kind: ConceptKind::DrugInn,
+                    descriptors: vec![],
+                    scr_terms: vec!["Empagliflozin".to_string()],
+                    free_terms_en: vec!["empagliflozin".to_string(), "empagliflozine".to_string()],
+                    excluded_by_cochrane_default: false,
+                },
+            ],
+            inter_group_operator: Some("OR".to_string()),
+            disable_truncation: false,
+        };
+
+        let compiled = compile_axis_block_rust(&input);
+        assert_eq!(
+            compiled.mesh_terms_emitted,
+            vec!["\"Sodium-Glucose Transporter 2 Inhibitors\"[Mesh]"]
+        );
+        assert_eq!(compiled.scr_terms_emitted, vec!["\"empagliflozin\"[nm]"]);
+        assert!(compiled.tiab_terms_emitted.contains(&"\"empagliflozin\"[tiab]".to_string()));
+        assert!(!compiled.pubmed_clause.contains("\"Empagliflozin\"[Mesh]"));
+        assert!(!compiled.pubmed_clause.contains("inhibiteurs"));
+        assert!(!compiled.pubmed_clause.contains("empagliflozine"));
+        assert!(compiled.embase_clause.contains("'empagliflozin':ti,ab,kw,de"));
+        assert!(compiled.central_clause.contains("\"empagliflozin\":ti,ab,kw"));
     }
 }

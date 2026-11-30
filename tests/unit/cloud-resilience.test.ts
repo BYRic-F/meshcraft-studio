@@ -1,18 +1,30 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { onRequest as hetopPagesProxyOnRequest } from '../../functions/api/hetop/[[path]]';
 import {
+  callOpenAiStructured,
+  testOpenAiConnection,
+  redactSecretPatterns,
+  OPENAI_ALLOWED_MODELS,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
+  type OpenAiJsonSchemaSpec
+} from '../../src/services/openAiClient';
+import {
   queryAiModel,
   extractJsonFromLlmResponse,
   parseScreeningResponse,
+  aiExtractClinicalPico,
+  aiAuditAndCritiqueQuery,
   aiScreenBatchArticles,
-  aiRefinePicoFromAudit,
+  aiEvaluateBatchRoB2,
+  aiProposeQueryPatch,
   saveAiConfig,
   clearAiScreeningCache,
   mapErrorToUserMessage
 } from '../../src/services/localAiService';
 import {
   runAgentScreeningDeep,
-  ScreeningReport
+  type ScreeningReport
 } from '../../src/services/agentScreener';
 
 interface TestArticleInput {
@@ -63,21 +75,16 @@ function makeJsonResponse(
   });
 }
 
-function makeGeminiOk(text: string): Response {
+function makeOpenAiOk(
+  content: string | Record<string, unknown>,
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number },
+  model = 'gpt-5-mini'
+): Response {
+  const text = typeof content === 'string' ? content : JSON.stringify(content);
   return makeJsonResponse(200, {
-    candidates: [{ content: { parts: [{ text }] } }]
-  });
-}
-
-function makeOpenAiOk(text: string): Response {
-  return makeJsonResponse(200, {
-    choices: [{ message: { content: text } }]
-  });
-}
-
-function makeAnthropicOk(text: string): Response {
-  return makeJsonResponse(200, {
-    content: [{ text }]
+    model,
+    choices: [{ message: { content: text } }],
+    ...(usage ? { usage } : {})
   });
 }
 
@@ -94,11 +101,6 @@ function makeSampleArticles(count: number, startPmid = 50000001): TestArticleInp
       meshHeadings: ['Humans', 'Parkinson Disease, Secondary', 'Antipsychotic Agents']
     };
   });
-}
-
-function extractGeminiModelFromUrl(url: string): string {
-  const match = url.match(/\/models\/([^:]+):generateContent/);
-  return match ? match[1] : url;
 }
 
 function parseBodyJson(init?: RequestInit): Record<string, unknown> {
@@ -133,8 +135,23 @@ async function settleWithFakeTimers<T>(promise: Promise<T>): Promise<SettledOutc
   return await wrapped;
 }
 
-describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache FinOps & Annulation (0 €)', () => {
+function assertStrictJsonSchemaPayload(body: Record<string, unknown>): void {
+  const rf = body.response_format as Record<string, unknown> | undefined;
+  expect(rf).toBeDefined();
+  expect(rf?.type).toBe('json_schema');
+  const js = rf?.json_schema as Record<string, unknown> | undefined;
+  expect(js).toBeDefined();
+  expect(typeof js?.name).toBe('string');
+  expect(js?.strict).toBe(true);
+  const schema = js?.schema as Record<string, unknown> | undefined;
+  expect(schema).toBeDefined();
+  expect(schema?.type).toBe('object');
+  expect(schema?.additionalProperties).toBe(false);
+}
+
+describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache FinOps & Annulation (0 €)', () => {
   beforeEach(() => {
+    vi.stubGlobal('sessionStorage', createMemoryStorage());
     vi.stubGlobal('localStorage', createMemoryStorage());
     clearAiScreeningCache();
   });
@@ -146,95 +163,99 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
   });
 
   // ===========================================================================
-  // BLOC 1 : Cascade de Fallback HTTP 404 / 429 / 503 & Failover Inter-Fournisseurs
+  // BLOC 1 : Client OpenAI, Cascade Reasoning, Non-Escalade Batch & Fail-Fast Auth
   // ===========================================================================
-  describe('1. Cascade de fallback HTTP 404 / 429 / 503 (Gemini, OpenAI, Anthropic)', () => {
-    it('Gemini : doit basculer sur 404 -> 429 -> 503 -> 200 selon l’ordre gemini-pro-latest -> gemini-flash-latest -> gemini-flash-lite-latest', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        geminiApiKey: 'test-gemini-key-0001'
-      });
-
-      const postModelsSequence: string[] = [];
-      let flashLiteCalls = 0;
-
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        const method = (init?.method ?? 'GET').toUpperCase();
-
-        if (method === 'GET' && url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
-          return makeJsonResponse(200, { models: [] });
-        }
-
-        if (method === 'POST' && url.includes('generativelanguage.googleapis.com/v1beta/models/')) {
-          const model = extractGeminiModelFromUrl(url);
-          postModelsSequence.push(model);
-
-          if (model === 'gemini-pro-latest') {
-            return makeJsonResponse(404, { error: { message: 'Model not found' } });
-          }
-          if (model === 'gemini-flash-latest') {
-            return makeJsonResponse(429, { error: { message: 'Quota exceeded, retry in 20s' } });
-          }
-          if (model === 'gemini-flash-lite-latest') {
-            flashLiteCalls++;
-            if (flashLiteCalls === 1) {
-              return makeJsonResponse(503, { error: { message: 'Service Unavailable: high demand' } });
-            }
-            return makeGeminiOk('{"ok":true}');
-          }
-        }
-
-        throw new Error(`Appel réseau inattendu dans le test mocké : ${method} ${url}`);
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const outcome = await settleWithFakeTimers(queryAiModel('Test prompt', 'System', 'reasoning'));
-      if (!outcome.ok) throw outcome.error;
-
-      expect(outcome.value).toBe('{"ok":true}');
-      expect(postModelsSequence).toEqual([
-        'gemini-pro-latest',
-        'gemini-flash-latest',
-        'gemini-flash-lite-latest',
-        'gemini-flash-lite-latest'
-      ]);
+  describe('1. Client OpenAI (openAiClient.ts) & Cascade HTTP 404 / 429 / 503', () => {
+    it('exporte la liste blanche officielle et les modèles par défaut OpenAI', () => {
+      expect(OPENAI_ALLOWED_MODELS).toEqual(['gpt-5-mini', 'gpt-5.4', 'gpt-5-nano']);
+      expect(DEFAULT_FAST_MODEL).toBe('gpt-5-mini');
+      expect(DEFAULT_REASONING_MODEL).toBe('gpt-5.4');
     });
 
-    it('OpenAI (404 + 503 -> 200) : doit envoyer Bearer token, ignorer le 404 et réessayer le 503 sur gpt-4o-mini', async () => {
+    it('callOpenAiStructured envoie response_format json_schema strict sans temperature sur GPT-5 et remonte usage', async () => {
+      const schemaSpec: OpenAiJsonSchemaSpec = {
+        name: 'pico_probe',
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            ok: { type: 'boolean' },
+            label: { type: 'string' }
+          },
+          required: ['ok', 'label']
+        }
+      };
+
+      let capturedBody: Record<string, unknown> = {};
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        expect(String(input)).toBe('https://api.openai.com/v1/chat/completions');
+        expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-usage-0001');
+        capturedBody = parseBodyJson(init);
+        return makeOpenAiOk(
+          { ok: true, label: 'validated' },
+          { prompt_tokens: 142, completion_tokens: 38, total_tokens: 180 },
+          'gpt-5-mini'
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await callOpenAiStructured<{ ok: boolean; label: string }>({
+        apiKey: 'sk-test-usage-0001',
+        model: 'gpt-5-mini',
+        systemPrompt: 'System strict',
+        prompt: 'User probe',
+        jsonSchema: schemaSpec,
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 1024
+      });
+
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody).not.toHaveProperty('temperature');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody.max_completion_tokens).toBe(1024);
+      expect(res.data).toEqual({ ok: true, label: 'validated' });
+      expect(res.modelUsed).toBe('gpt-5-mini');
+      expect(res.usage).toEqual({
+        prompt_tokens: 142,
+        completion_tokens: 38,
+        total_tokens: 180
+      });
+    });
+
+    it('OpenAI reasoning (429 + 503 -> 200) : cascade de fallback gpt-5.4 -> gpt-5-mini avec retries 503 et zéro temperature', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-openai-0001'
+        apiKey: 'sk-test-openai-reasoning',
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
       });
 
       const requestedModels: string[] = [];
-      let miniCalls = 0;
+      let gpt5MiniCalls = 0;
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = String(input);
         if (url !== 'https://api.openai.com/v1/chat/completions') {
           throw new Error(`URL inattendue : ${url}`);
         }
-        expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-openai-0001');
+        expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-openai-reasoning');
 
         const body = parseBodyJson(init);
+        expect(body).not.toHaveProperty('temperature');
         const model = String(body.model ?? '');
         requestedModels.push(model);
 
-        if (model === 'gpt-4o') {
-          return makeJsonResponse(404, { error: { message: 'The model gpt-4o does not exist' } });
+        if (model === 'gpt-5.4') {
+          return makeJsonResponse(429, { error: { message: 'Rate limit reached for gpt-5.4' } });
         }
-        if (model === 'gpt-4o-mini') {
-          miniCalls++;
-          if (miniCalls === 1) {
+        if (model === 'gpt-5-mini') {
+          gpt5MiniCalls++;
+          if (gpt5MiniCalls === 1) {
             return makeJsonResponse(503, { error: { message: 'Server overloaded' } });
           }
-          return makeOpenAiOk('{"provider":"openai"}');
+          return makeOpenAiOk('{"provider":"openai","fallback":"gpt-5-mini"}', undefined, 'gpt-5-mini');
         }
 
         throw new Error(`Modèle OpenAI inattendu : ${model}`);
@@ -242,198 +263,397 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       vi.stubGlobal('fetch', fetchMock);
 
-      const outcome = await settleWithFakeTimers(queryAiModel('Test OpenAI', 'System', 'reasoning'));
+      const outcome = await settleWithFakeTimers(queryAiModel('Test reasoning cascade', 'System', 'reasoning'));
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value).toBe('{"provider":"openai"}');
-      expect(requestedModels).toEqual(['gpt-4o', 'gpt-4o-mini', 'gpt-4o-mini']);
+      expect(outcome.value).toBe('{"provider":"openai","fallback":"gpt-5-mini"}');
+      expect(requestedModels).toEqual(['gpt-5.4', 'gpt-5-mini', 'gpt-5-mini']);
     });
 
-    it('OpenAI (429 avec fallback disponible) : doit basculer immédiatement de gpt-4o vers gpt-4o-mini sans 3 tentatives bloquantes', async () => {
+    it('callOpenAiStructured mappe automatiquement reasoning_effort none <-> minimal lors d une bascule en cascade 429/503 (gpt-5.4 <-> gpt-5-mini)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      saveAiConfig({
-        provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-openai-429'
-      });
+      const capturedCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
 
-      const requestedModels: string[] = [];
-
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        if (url !== 'https://api.openai.com/v1/chat/completions') {
-          throw new Error(`URL inattendue : ${url}`);
-        }
-        const body = parseBodyJson(init);
-        const model = String(body.model ?? '');
-        requestedModels.push(model);
-
-        if (model === 'gpt-4o') {
-          return makeJsonResponse(429, { error: { message: 'Rate limit reached for gpt-4o' } });
-        }
-        if (model === 'gpt-4o-mini') {
-          return makeOpenAiOk('{"switched":"gpt-4o-mini"}');
-        }
-        throw new Error(`Modèle OpenAI inattendu : ${model}`);
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const outcome = await settleWithFakeTimers(queryAiModel('Test 429 OpenAI', 'System', 'reasoning'));
-      if (!outcome.ok) throw outcome.error;
-
-      expect(outcome.value).toBe('{"switched":"gpt-4o-mini"}');
-      expect(requestedModels).toEqual(['gpt-4o', 'gpt-4o-mini']);
-    });
-
-    it('Anthropic (429 / 529 -> 200) : doit envoyer les headers officiels et basculer dès le premier 429 vers claude-3-5-haiku-latest', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      saveAiConfig({
-        provider: 'anthropic',
-        routingMode: 'smart',
-        anthropicApiKey: 'sk-ant-test-0001'
-      });
-
-      const requestedModels: string[] = [];
-      let haikuCalls = 0;
-
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        if (url !== 'https://api.anthropic.com/v1/messages') {
-          throw new Error(`URL inattendue : ${url}`);
-        }
-        expect(getHeaderValue(init, 'x-api-key')).toBe('sk-ant-test-0001');
-        expect(getHeaderValue(init, 'anthropic-version')).toBe('2023-06-01');
-
-        const body = parseBodyJson(init);
-        const model = String(body.model ?? '');
-        requestedModels.push(model);
-
-        if (model === 'claude-3-5-sonnet-latest') {
-          return makeJsonResponse(429, { error: { message: 'rate_limit_error' } });
-        }
-        if (model === 'claude-3-5-haiku-latest') {
-          haikuCalls++;
-          if (haikuCalls === 1) {
-            return makeJsonResponse(529, { error: { message: 'overloaded_error' } });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          const model = String(body.model ?? '');
+          capturedCalls.push({
+            model,
+            effort: body.reasoning_effort,
+            hasTemp: Object.prototype.hasOwnProperty.call(body, 'temperature')
+          });
+          if (model === 'gpt-5.4') {
+            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-5.4' } });
           }
-          return makeAnthropicOk('{"provider":"anthropic"}');
-        }
-        throw new Error(`Modèle Anthropic inattendu : ${model}`);
-      });
+          return makeOpenAiOk(
+            { ok: true },
+            { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            'gpt-5-mini'
+          );
+        })
+      );
 
-      vi.stubGlobal('fetch', fetchMock);
-
-      const outcome = await settleWithFakeTimers(queryAiModel('Test Claude', 'System', 'reasoning'));
+      const outcome = await settleWithFakeTimers(
+        callOpenAiStructured<{ ok: boolean }>({
+          apiKey: 'sk-test-structured-fallback',
+          model: 'gpt-5.4',
+          fallbackModels: ['gpt-5-mini'],
+          reasoningEffort: 'minimal',
+          prompt: 'Ping',
+          jsonSchema: {
+            name: 'simple_ok',
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok']
+            }
+          }
+        })
+      );
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value).toBe('{"provider":"anthropic"}');
-      expect(requestedModels).toEqual([
-        'claude-3-5-sonnet-latest',
-        'claude-3-5-haiku-latest',
-        'claude-3-5-haiku-latest'
+      expect(outcome.value.modelUsed).toBe('gpt-5-mini');
+      expect(outcome.value.data).toEqual({ ok: true });
+      expect(capturedCalls).toEqual([
+        { model: 'gpt-5.4', effort: 'none', hasTemp: false },
+        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false }
+      ]);
+
+      // Sens inverse : gpt-5-mini (minimal) -> 429 -> gpt-5.4 (none)
+      const reverseCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          const model = String(body.model ?? '');
+          reverseCalls.push({
+            model,
+            effort: body.reasoning_effort,
+            hasTemp: Object.prototype.hasOwnProperty.call(body, 'temperature')
+          });
+          if (model === 'gpt-5-mini') {
+            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-5-mini' } });
+          }
+          return makeOpenAiOk({ ok: true }, undefined, 'gpt-5.4');
+        })
+      );
+
+      const revOutcome = await settleWithFakeTimers(
+        callOpenAiStructured<{ ok: boolean }>({
+          apiKey: 'sk-test-structured-fallback-rev',
+          model: 'gpt-5-mini',
+          fallbackModels: ['gpt-5.4'],
+          reasoningEffort: 'minimal',
+          prompt: 'Ping reverse',
+          jsonSchema: {
+            name: 'simple_ok',
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok']
+            }
+          }
+        })
+      );
+      if (!revOutcome.ok) throw revOutcome.error;
+      expect(reverseCalls).toEqual([
+        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false },
+        { model: 'gpt-5.4', effort: 'none', hasTemp: false }
       ]);
     });
 
-    it('Failover inter-fournisseurs : doit basculer automatiquement Gemini (503) -> OpenAI (429) -> Anthropic (200) si leurs clés sont configurées', async () => {
+    it('FinOps — Non-escalade absolue du tier batch (gpt-5-mini -> gpt-5-nano, jamais gpt-5.4)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        geminiApiKey: 'test-gemini-key-0002',
-        openaiApiKey: 'sk-test-openai-0002',
-        anthropicApiKey: 'sk-ant-test-0002'
+        provider: 'openai',
+        apiKey: 'sk-test-no-escalate-batch',
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
       });
 
-      const providersVisited = new Set<string>();
+      const requestedModels: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const body = parseBodyJson(init);
+          expect(body).not.toHaveProperty('temperature');
+          expect(body.reasoning_effort).toBe('minimal');
+          requestedModels.push(String(body.model ?? ''));
+          return makeJsonResponse(429, { error: { message: 'rate limit' } });
+        })
+      );
 
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        const method = (init?.method ?? 'GET').toUpperCase();
-
-        if (method === 'GET' && url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
-          return makeJsonResponse(200, { models: [] });
-        }
-        if (url.includes('generativelanguage.googleapis.com')) {
-          providersVisited.add('gemini');
-          return makeJsonResponse(503, { error: { message: 'Gemini high demand' } });
-        }
-        if (url.includes('api.openai.com')) {
-          providersVisited.add('openai');
-          return makeJsonResponse(429, { error: { message: 'OpenAI rate limit' } });
-        }
-        if (url.includes('api.anthropic.com')) {
-          providersVisited.add('anthropic');
-          return makeAnthropicOk('{"fallback":"anthropic"}');
-        }
-        throw new Error(`URL inattendue : ${url}`);
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const outcome = await settleWithFakeTimers(queryAiModel('Failover multi-cloud', 'System', 'reasoning'));
-      if (!outcome.ok) throw outcome.error;
-
-      expect(outcome.value).toBe('{"fallback":"anthropic"}');
-      expect(Array.from(providersVisited)).toEqual(['gemini', 'openai', 'anthropic']);
+      const outcome = await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
+      expect(outcome.ok).toBe(false);
+      expect(requestedModels.length).toBeGreaterThan(0);
+      expect(requestedModels.every(m => m === 'gpt-5-mini' || m === 'gpt-5-nano')).toBe(true);
+      expect(requestedModels).not.toContain('gpt-5.4');
     });
 
-    it('Fail-Fast sur erreur d’authentification (401 / 403) : aucun retry ni cascade et message utilisateur clair', async () => {
+    it('Fail-Fast HTTP 401/403 (0 retry) + masquage des clés sk-... via redactSecretPatterns et testOpenAiConnection', async () => {
+      const leakyText =
+        'Bad key sk-proj-SecretOpenAi12345 and sk-legacyAbcdef12345 on https://example.org?key=mySecretParam Authorization: Bearer topSecretToken123';
+      const masked = redactSecretPatterns(leakyText);
+      expect(masked).not.toContain('sk-proj-SecretOpenAi12345');
+      expect(masked).not.toContain('sk-legacyAbcdef12345');
+      expect(masked).not.toContain('mySecretParam');
+      expect(masked).not.toContain('topSecretToken123');
+      expect(masked).toContain('[CLÉ MASQUÉE]');
+      expect(mapErrorToUserMessage(new Error(leakyText))).not.toContain('sk-proj-SecretOpenAi12345');
+
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-invalid-key'
+        apiKey: 'sk-proj-LeakedTestKey9999',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const openAiCalls: string[] = [];
-      const fetchOpenAi = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        openAiCalls.push(String(input));
-        void init;
-        return makeJsonResponse(401, { error: { message: 'Incorrect API key provided' } });
-      });
-      vi.stubGlobal('fetch', fetchOpenAi);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+          openAiCalls.push(String(input));
+          return makeJsonResponse(401, {
+            error: { message: 'Incorrect API key provided: sk-proj-LeakedTestKey9999' }
+          });
+        })
+      );
 
-      await expect(queryAiModel('Auth test OpenAI', 'System', 'reasoning')).rejects.toThrow(/Clé API/i);
-      expect(openAiCalls).toHaveLength(1);
-
-      saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        geminiApiKey: 'AIza-invalid-key-0000'
-      });
-
-      const geminiPostCalls: string[] = [];
-      const fetchGemini = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        const method = (init?.method ?? 'GET').toUpperCase();
-        if (method === 'GET' && url.includes('/v1beta/models?key=')) {
-          return makeJsonResponse(200, { models: [] });
-        }
-        if (method === 'POST') {
-          geminiPostCalls.push(url);
-          return makeJsonResponse(403, { error: { message: 'Permission denied for API key' } });
-        }
-        throw new Error(`Appel inattendu : ${method} ${url}`);
-      });
-      vi.stubGlobal('fetch', fetchGemini);
-
-      let caughtError: unknown = null;
+      let err: unknown = null;
       try {
-        await queryAiModel('Auth test Gemini', 'System', 'reasoning');
-      } catch (err: unknown) {
-        caughtError = err;
+        await queryAiModel('Auth test OpenAI', 'System', 'reasoning');
+      } catch (e: unknown) {
+        err = e;
       }
 
-      expect(caughtError).not.toBeNull();
-      expect(mapErrorToUserMessage(caughtError)).toMatch(/Clé API/i);
-      expect(geminiPostCalls).toHaveLength(1);
+      expect(err).not.toBeNull();
+      expect(openAiCalls).toHaveLength(1);
+      expect(String(err)).not.toContain('sk-proj-LeakedTestKey9999');
+      expect(mapErrorToUserMessage(err)).toMatch(/Clé API/i);
+
+      // Fail-fast sur 403 via callOpenAiStructured (0 retry)
+      const structuredCalls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+          structuredCalls.push(String(input));
+          return makeJsonResponse(403, {
+            error: { message: 'Forbidden key sk-proj-Forbidden9999' }
+          });
+        })
+      );
+
+      let structuredErr: unknown = null;
+      try {
+        await callOpenAiStructured({
+          apiKey: 'sk-proj-Forbidden9999',
+          model: 'gpt-4.1',
+          fallbackModels: ['gpt-4o'],
+          prompt: 'Auth 403',
+          jsonSchema: {
+            name: 'auth_probe',
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok']
+            }
+          }
+        });
+      } catch (e: unknown) {
+        structuredErr = e;
+      }
+
+      expect(structuredErr).not.toBeNull();
+      expect(structuredCalls).toHaveLength(1);
+      expect(String(structuredErr)).not.toContain('sk-proj-Forbidden9999');
+
+      // testOpenAiConnection : succès 200 puis erreur 401 masquée
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          expect(String(input)).toBe('https://api.openai.com/v1/models/gpt-5-mini');
+          expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-proj-ValidTestKey0001');
+          return makeJsonResponse(200, { id: 'gpt-5-mini' });
+        })
+      );
+      const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', 'gpt-5-mini');
+      expect(okConn.ok).toBe(true);
+      expect(okConn.httpStatus).toBe(200);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (): Promise<Response> =>
+          makeJsonResponse(401, { error: { message: 'Invalid sk-proj-SecretTestKey0002' } })
+        )
+      );
+      const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', 'gpt-5-mini');
+      expect(errConn.ok).toBe(false);
+      expect(errConn.httpStatus).toBe(401);
+      expect(errConn.message).not.toContain('sk-proj-SecretTestKey0002');
     });
   });
 
   // ===========================================================================
-  // BLOC 2 : Parsing Défensif JSON
+  // BLOC 2 : Strict JSON Schemas sur aiExtractClinicalPico, aiScreenBatchArticles, aiEvaluateBatchRoB2
   // ===========================================================================
-  describe('2. Parsing défensif JSON (markdown, wrappers, malformé, tronqué)', () => {
+  describe('2. Contrats OpenAI Structured Outputs (json_schema strict: true, racine object)', () => {
+    it('aiExtractClinicalPico envoie un json_schema strict racine object et retourne source=openai', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-pico-schema',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+
+      let capturedBody: Record<string, unknown> = {};
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          capturedBody = parseBodyJson(init);
+          return makeOpenAiOk({
+            approach: 'peco',
+            p: 'Adultes en soins primaires',
+            i: 'Halopéridol, rispéridone',
+            c: 'Absence d’exposition',
+            o: 'Syndrome parkinsonien secondaire',
+            not: 'Patients pédiatriques',
+            qualifications: {
+              p: {
+                axisRole: 'demographic_unrestricted',
+                impliedSubheadings: [],
+                coreClinicalConcept: '',
+                englishCoreTerms: [],
+                atomicConcepts: []
+              },
+              i: {
+                axisRole: 'drug_inn_list',
+                impliedSubheadings: [],
+                coreClinicalConcept: 'Halopéridol, rispéridone',
+                englishCoreTerms: ['haloperidol', 'risperidone'],
+                atomicConcepts: [
+                  { conceptFr: 'Halopéridol', conceptEn: 'haloperidol', broaderMeshRoot: null, synonymsTiab: ['Haldol'] },
+                  { conceptFr: 'Rispéridone', conceptEn: 'risperidone', broaderMeshRoot: null, synonymsTiab: ['Risperdal'] }
+                ]
+              },
+              c: {
+                axisRole: 'passive_comparator',
+                impliedSubheadings: [],
+                coreClinicalConcept: '',
+                englishCoreTerms: [],
+                atomicConcepts: []
+              },
+              o: {
+                axisRole: 'induced_syndrome',
+                impliedSubheadings: ['chemically induced'],
+                coreClinicalConcept: 'Syndrome parkinsonien secondaire',
+                englishCoreTerms: ['Parkinson Disease, Secondary'],
+                atomicConcepts: [
+                  {
+                    conceptFr: 'Syndrome parkinsonien secondaire',
+                    conceptEn: 'Parkinson Disease, Secondary',
+                    broaderMeshRoot: null,
+                    synonymsTiab: ['secondary parkinsonism']
+                  }
+                ]
+              },
+              not: {
+                axisRole: 'clinical_condition',
+                impliedSubheadings: [],
+                coreClinicalConcept: 'Pédiatrie',
+                englishCoreTerms: ['Pediatrics'],
+                atomicConcepts: []
+              },
+              recommendedActivePico: { p: false, i: true, c: false, o: true, not: true }
+            },
+            confidence: 96,
+            reasoning: 'Exposition médicamenteuse avec syndrome induit chimiquement.'
+          });
+        })
+      );
+
+      const extracted = await aiExtractClinicalPico(
+        'Risque de syndrome parkinsonien secondaire sous halopéridol ou rispéridone chez l’adulte.'
+      );
+
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
+      assertStrictJsonSchemaPayload(capturedBody);
+      const rfSchema = (capturedBody.response_format as { json_schema: { schema: { properties: { qualifications: { properties: Record<string, { properties: Record<string, unknown> }> } } } } }).json_schema.schema;
+      expect(rfSchema.properties.qualifications.properties.p.properties).not.toHaveProperty('englishCoreTerms');
+      expect(extracted.source).toBe('openai');
+      expect(extracted.approach).toBe('peco');
+      expect(extracted.qualifications?.recommendedActivePico?.p).toBe(false);
+      expect(extracted.qualifications?.recommendedActivePico?.c).toBe(false);
+      expect(extracted.qualifications?.o?.impliedSubheadings).toContain('chemically induced');
+    });
+
+    it('aiEvaluateBatchRoB2 envoie json_schema strict sur le tier batch et applique computeCochraneOverallRating', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-rob2-schema',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+
+      let capturedBody: Record<string, unknown> = {};
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          capturedBody = parseBodyJson(init);
+          return makeOpenAiOk({
+            results: [
+              {
+                pmid: '1',
+                studyDesign: 'rct',
+                d1: 'low',
+                d2: 'low',
+                d3: 'low',
+                d4: 'low',
+                d5: 'low',
+                justification: 'Essai randomisé double-aveugle enregistré NCT01234567 avec analyse ITT.'
+              },
+              {
+                pmid: '2',
+                studyDesign: 'observational',
+                d1: 'high',
+                d2: 'moderate',
+                d3: 'moderate',
+                d4: 'low',
+                d5: 'moderate',
+                justification: 'Cohorte rétrospective sans randomisation.'
+              }
+            ]
+          });
+        })
+      );
+
+      const articles = makeSampleArticles(2, 81000001);
+      const evaluations = await aiEvaluateBatchRoB2(articles);
+
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(evaluations.size).toBe(2);
+      const first = evaluations.get('81000001');
+      const second = evaluations.get('81000002');
+      expect(first?.overall).toBe('low');
+      expect(first?.studyDesign).toBe('rct');
+      expect(second?.overall).toBe('high');
+      expect(second?.studyDesign).toBe('observational');
+    });
+  });
+
+  // ===========================================================================
+  // BLOC 3 : Parsing Défensif JSON
+  // ===========================================================================
+  describe('3. Parsing défensif JSON (markdown, wrappers, malformé, tronqué)', () => {
     it('doit extraire un tableau JSON depuis un bloc ```json ... ``` même suivi de texte contenant des crochets [1] [Cochrane]', () => {
       const raw = [
         'Voici l’analyse demandée :',
@@ -453,22 +673,24 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
     it('doit déballer les wrappers objets ({"results": [...]}) et normaliser les PMIDs/statuts dans aiScreenBatchArticles', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-json-wrapper'
+        apiKey: 'sk-test-json-wrapper',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
-      const fetchMock = vi.fn(async (): Promise<Response> => {
-        return makeOpenAiOk(
-          JSON.stringify({
-            results: [
-              {
-                pmid: 'PMID: 50000001',
-                status: 'INCLUDED',
-                evidenceSnippet: 'Conforme aux critères PICO'
-              }
-            ]
-          })
-        );
+      let capturedBody: Record<string, unknown> = {};
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        capturedBody = parseBodyJson(init);
+        return makeOpenAiOk({
+          results: [
+            {
+              pmid: 'PMID: 50000001',
+              status: 'INCLUDED',
+              exclusionCategory: null,
+              evidenceSnippet: 'Conforme aux critères PICO'
+            }
+          ]
+        });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -480,6 +702,10 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         o: 'Syndrome parkinsonien'
       });
 
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
       expect(res).toHaveLength(1);
       expect(res[0].pmid).toBe('50000001');
       expect(res[0].status).toBe('included');
@@ -490,8 +716,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-malformed'
+        apiKey: 'sk-test-malformed',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const fetchMock = vi.fn(async (): Promise<Response> => {
@@ -520,8 +747,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-truncated'
+        apiKey: 'sk-test-truncated',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const fetchMock = vi.fn(async (): Promise<Response> => makeOpenAiOk(truncatedJson));
@@ -540,25 +768,26 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
   });
 
   // ===========================================================================
-  // BLOC 3 : Cache d'Idempotence PICO / PMID
+  // BLOC 4 : Cache d'Idempotence PICO / PMID
   // ===========================================================================
-  describe('3. Cache d’idempotence PICO / PMID', () => {
+  describe('4. Cache d’idempotence PICO / PMID', () => {
     it('Hit total (0 appel réseau) quand le PICO ne diffère que par la casse ou les espaces', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-cache-1'
+        apiKey: 'sk-test-cache-1',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       let networkCalls = 0;
       const fetchMock = vi.fn(async (): Promise<Response> => {
         networkCalls++;
-        return makeOpenAiOk(
-          JSON.stringify([
-            { pmid: '50000001', status: 'included', evidenceSnippet: 'Pertinent' },
-            { pmid: '50000002', status: 'excluded', exclusionReason: 'Hors sujet', evidenceSnippet: 'Exclu' }
-          ])
-        );
+        return makeOpenAiOk({
+          results: [
+            { pmid: '50000001', status: 'included', exclusionCategory: null, evidenceSnippet: 'Pertinent' },
+            { pmid: '50000002', status: 'excluded', exclusionCategory: 'other', evidenceSnippet: 'Exclu' }
+          ]
+        });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -586,8 +815,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
     it('Hit partiel (déduplication différentielle) : n’envoie que les PMIDs absents du cache et fusionne les résultats', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-cache-2'
+        apiKey: 'sk-test-cache-2',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const sentBodies: string[] = [];
@@ -596,18 +826,23 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         sentBodies.push(bodyStr);
 
         if (sentBodies.length === 1) {
-          return makeOpenAiOk(
-            JSON.stringify([
-              { pmid: '50000001', status: 'included', evidenceSnippet: 'Notice 1 OK' },
-              { pmid: '50000002', status: 'maybe', evidenceSnippet: 'Notice 2 à vérifier' }
-            ])
-          );
+          return makeOpenAiOk({
+            results: [
+              { pmid: '50000001', status: 'included', exclusionCategory: null, evidenceSnippet: 'Notice 1 OK' },
+              { pmid: '50000002', status: 'maybe', exclusionCategory: null, evidenceSnippet: 'Notice 2 à vérifier' }
+            ]
+          });
         }
-        return makeOpenAiOk(
-          JSON.stringify([
-            { pmid: '50000003', status: 'excluded', exclusionReason: 'Modèle animal', evidenceSnippet: 'Notice 3 exclue' }
-          ])
-        );
+        return makeOpenAiOk({
+          results: [
+            {
+              pmid: '50000003',
+              status: 'excluded',
+              exclusionCategory: 'preclinical',
+              evidenceSnippet: 'Notice 3 exclue'
+            }
+          ]
+        });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -618,9 +853,9 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       const merged = await aiScreenBatchArticles(allThree, pico);
 
       expect(sentBodies).toHaveLength(2);
-      expect(sentBodies[1]).toContain('50000003');
-      expect(sentBodies[1]).not.toContain('50000001');
-      expect(sentBodies[1]).not.toContain('50000002');
+      expect(sentBodies[1]).toContain('Clinical study #3 ');
+      expect(sentBodies[1]).not.toContain('Clinical study #1 ');
+      expect(sentBodies[1]).not.toContain('Clinical study #2 ');
       expect(merged).toHaveLength(3);
       expect(merged.map(m => m.pmid)).toEqual(['50000001', '50000002', '50000003']);
     });
@@ -628,23 +863,24 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
     it('Invalidation sur modification du PICO (ex: ajout d’un critère NOT) : déclenche un nouvel appel API', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        openaiApiKey: 'sk-test-cache-3'
+        apiKey: 'sk-test-cache-3',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       let networkCalls = 0;
       const fetchMock = vi.fn(async (): Promise<Response> => {
         networkCalls++;
-        return makeOpenAiOk(
-          JSON.stringify([
+        return makeOpenAiOk({
+          results: [
             {
               pmid: '50000001',
               status: networkCalls === 1 ? 'included' : 'excluded',
-              exclusionReason: networkCalls === 1 ? undefined : 'Exclu par critère NOT',
+              exclusionCategory: networkCalls === 1 ? null : 'population',
               evidenceSnippet: 'Évalué'
             }
-          ])
-        );
+          ]
+        });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -671,37 +907,37 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
   });
 
   // ===========================================================================
-  // BLOC 4 : Annulation Propre d'un Lot Parallèle en Étape 3 via AbortController
+  // BLOC 5 : Annulation Propre d'un Lot Parallèle en Étape 3 via AbortController
   // ===========================================================================
-  describe('4. Annulation propre d’un lot parallèle en Étape 3 via AbortController', () => {
-    it('doit annuler proprement entre deux vagues parallèles (29 articles : vague 1 de 2x12 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
+  describe('5. Annulation propre d’un lot parallèle en Étape 3 via AbortController', () => {
+    it('doit annuler proprement entre deux vagues parallèles (55 articles : vague 1 de 2x25 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        rateLimitMode: 'payg',
-        openaiApiKey: 'sk-test-cancel-1'
+        apiKey: 'sk-test-cancel-1',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const controller = new AbortController();
-      const articles = makeSampleArticles(29, 50000001);
+      const articles = makeSampleArticles(55, 50000001);
       let fetchCalls = 0;
 
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         fetchCalls++;
         const callIndex = fetchCalls;
-        const startOffset = (callIndex - 1) * 12;
-        const payload = articles.slice(startOffset, startOffset + 12).map(a => ({
+        const startOffset = (callIndex - 1) * 25;
+        const payload = articles.slice(startOffset, startOffset + 25).map(a => ({
           pmid: a.pmid,
           status: 'included',
+          exclusionCategory: null,
           evidenceSnippet: 'Conforme'
         }));
 
         if (callIndex === 2) {
-          // Déclenche l'annulation juste à la fin de la vague 1 (2 lots de 12)
           controller.abort();
         }
         void init;
-        return makeOpenAiOk(JSON.stringify(payload));
+        return makeOpenAiOk({ results: payload });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -714,22 +950,22 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       );
 
       expect(fetchCalls).toBe(2);
-      expect(report.screenedArticles).toHaveLength(29);
-      expect(report.totalIncluded).toBe(24);
+      expect(report.screenedArticles).toHaveLength(55);
+      expect(report.totalIncluded).toBe(50);
       expect(report.totalPending).toBe(5);
-      expect(report.screenedArticles.slice(24).every(a => a.status === 'pending')).toBe(true);
+      expect(report.screenedArticles.slice(50).every(a => a.status === 'pending')).toBe(true);
     });
 
-    it('doit propager AbortSignal aux appels fetch en plein vol et laisser les 24 articles en statut pending lors de controller.abort()', async () => {
+    it('doit propager AbortSignal aux appels fetch en plein vol et laisser les 50 articles en statut pending lors de controller.abort()', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        rateLimitMode: 'payg',
-        openaiApiKey: 'sk-test-cancel-2'
+        apiKey: 'sk-test-cancel-2',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
       const controller = new AbortController();
-      const articles = makeSampleArticles(24, 60000001);
+      const articles = makeSampleArticles(50, 60000001);
       const capturedSignals: Array<AbortSignal | undefined> = [];
       let waveStartedResolve: (() => void) | null = null;
       const waveStarted = new Promise<void>(resolve => {
@@ -745,17 +981,15 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
         return new Promise<Response>((resolve, reject) => {
           const fallbackGuard = setTimeout(() => {
-            // Garde-fou : évite de bloquer Vitest 35s si l'AbortSignal appelant n'est pas propagé à fetch
             resolve(
-              makeOpenAiOk(
-                JSON.stringify(
-                  articles.slice(0, 12).map(a => ({
-                    pmid: a.pmid,
-                    status: 'included',
-                    evidenceSnippet: 'Traité car signal non propagé'
-                  }))
-                )
-              )
+              makeOpenAiOk({
+                results: articles.slice(0, 25).map(a => ({
+                  pmid: a.pmid,
+                  status: 'included',
+                  exclusionCategory: null,
+                  evidenceSnippet: 'Traité car signal non propagé'
+                }))
+              })
             );
           }, 1500);
 
@@ -775,17 +1009,7 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       vi.stubGlobal('fetch', fetchMock);
 
-      type ScreeningWithSignalFn = (
-        arts: TestArticleInput[],
-        pico: { p: string; i: string; c: string; o: string; not?: string },
-        onProgress?: (current: number, total: number, articleTitle: string) => void,
-        onArticleScreened?: (article: unknown, index: number, total: number) => void,
-        shouldCancel?: () => boolean,
-        abortSignal?: AbortSignal
-      ) => Promise<ScreeningReport>;
-
-      const invokeWithSignal = runAgentScreeningDeep as unknown as ScreeningWithSignalFn;
-      const runPromise = invokeWithSignal(
+      const runPromise: Promise<ScreeningReport> = runAgentScreeningDeep(
         articles,
         { p: 'Adultes', i: 'Antipsychotiques', c: '', o: 'Syndrome parkinsonien' },
         undefined,
@@ -801,12 +1025,11 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
 
       expect(capturedSignals.length).toBeGreaterThanOrEqual(2);
       expect(capturedSignals.some(sig => Boolean(sig?.aborted))).toBe(true);
-      expect(report.totalPending).toBe(24);
+      expect(report.totalPending).toBe(50);
       expect(report.screenedArticles.every(a => a.status === 'pending')).toBe(true);
     });
 
-    it('Gemini Structured Outputs + parseScreeningResponse + bisection automatique et isolation par sous-lot (allSettled)', async () => {
-      // 1. parseScreeningResponse nettoie balises Markdown, caractères de contrôle et filtre les entrées invalides
+    it('OpenAI Structured Outputs + parseScreeningResponse + bisection automatique et isolation par sous-lot (allSettled)', async () => {
       const dirtyRaw =
         '```json\nPréface inutile\n[{"pmid":"70000001","status":"included","evidenceSnippet":"ECR\u0007 valide"},{"pmid":"","status":"included","evidenceSnippet":"Sans PMID"},{"pmid":"70000002","status":"invalid_status","evidenceSnippet":"Statut invalide"},{"pmid":"70000003","status":"excluded","exclusionCategory":"preclinical","evidenceSnippet":"Modèle murin"}]\n```';
       const cleaned = parseScreeningResponse(dirtyRaw);
@@ -815,58 +1038,50 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       expect(cleaned[1].pmid).toBe('70000003');
       expect(cleaned[1].exclusionCategory).toBe('preclinical');
 
-      // 2. Vérifie que Gemini reçoit bien maxOutputTokens: 8192 et responseSchema strict + bisection sur échec JSON
       saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        rateLimitMode: 'payg',
-        geminiApiKey: 'AIzaSyTestStructuredScreening'
+        provider: 'openai',
+        apiKey: 'sk-test-structured-screening',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
-      const articles = makeSampleArticles(16, 71000001); // 2 sous-lots : 12 + 4
-      let capturedGenConfig: Record<string, unknown> | null = null;
+      const articles = makeSampleArticles(29, 71000001); // 2 sous-lots : 25 + 4
+      let capturedBody: Record<string, unknown> | null = null;
       let secondBatchAttempts = 0;
 
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = String(input);
-        if (url.includes('/v1beta/models?')) {
-          return makeJsonResponse(200, { models: [] });
-        }
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const body = parseBodyJson(init);
-        if (!capturedGenConfig && body.generationConfig && typeof body.generationConfig === 'object') {
-          capturedGenConfig = body.generationConfig as Record<string, unknown>;
+        if (!capturedBody) {
+          capturedBody = body;
         }
 
         const promptText = JSON.stringify(body);
-        // Premier sous-lot (contient 71000001) : succès immédiat (12 notices)
-        if (promptText.includes('71000001')) {
-          return makeGeminiOk(
-            JSON.stringify(
-              articles.slice(0, 12).map(a => ({
-                pmid: a.pmid,
-                status: 'included',
-                evidenceSnippet: 'Lot 1 valide'
-              }))
-            )
-          );
+        if (promptText.includes('Clinical study #1 ')) {
+          return makeOpenAiOk({
+            results: articles.slice(0, 25).map(a => ({
+              pmid: a.pmid,
+              status: 'included',
+              exclusionCategory: null,
+              evidenceSnippet: 'Lot 1 valide'
+            }))
+          });
         }
 
-        // Second sous-lot (4 notices : 71000013..16) : échoue 2 fois sur le lot complet, puis réussit en bisection (2 + 2)
-        const matchingInSub = articles.slice(12).filter(a => promptText.includes(a.pmid));
+        const matchingInSub = articles
+          .slice(25)
+          .filter((_, idx) => promptText.includes(`Clinical study #${26 + idx} `));
         if (matchingInSub.length === 4) {
           secondBatchAttempts++;
-          return makeGeminiOk('[{"pmid":"71000013","status":"included","evidenceSnippet":"JSON cassé sans fin');
+          return makeOpenAiOk('[{"pmid":"71000026","status":"included","evidenceSnippet":"JSON cassé sans fin');
         }
-        return makeGeminiOk(
-          JSON.stringify(
-            matchingInSub.map(a => ({
-              pmid: a.pmid,
-              status: 'excluded',
-              exclusionCategory: 'study_design',
-              evidenceSnippet: 'Revue narrative après bisection'
-            }))
-          )
-        );
+        return makeOpenAiOk({
+          results: matchingInSub.map(a => ({
+            pmid: a.pmid,
+            status: 'excluded',
+            exclusionCategory: 'study_design',
+            evidenceSnippet: 'Revue narrative après bisection'
+          }))
+        });
       });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -880,39 +1095,40 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         }
       );
 
-      expect(capturedGenConfig?.['responseMimeType']).toBe('application/json');
-      expect(capturedGenConfig?.['maxOutputTokens']).toBe(8192);
-      expect(capturedGenConfig?.['responseSchema']).toBeDefined();
-      expect(secondBatchAttempts).toBe(2); // 1 essai initial + 1 retry avant bisection
-      expect(streamedPmids).toHaveLength(16);
-      expect(report.totalIncluded).toBe(12);
+      expect(capturedBody).not.toBeNull();
+      assertStrictJsonSchemaPayload(capturedBody!);
+      expect(capturedBody?.model).toBe('gpt-5-mini');
+      expect(capturedBody?.reasoning_effort).toBe('minimal');
+      expect(capturedBody).not.toHaveProperty('temperature');
+      expect(secondBatchAttempts).toBe(2);
+      expect(streamedPmids).toHaveLength(29);
+      expect(report.totalIncluded).toBe(25);
       expect(report.totalExcluded).toBe(4);
       expect(report.failedPendingCount).toBeUndefined();
+      expect(report.screenedArticles.every(a => a.evaluatedBy === 'openai')).toBe(true);
     });
 
     it('doit conserver les lots valides et remonter failedPendingCount si un sous-lot réduit échoue encore après bisection', async () => {
       saveAiConfig({
         provider: 'openai',
-        routingMode: 'smart',
-        rateLimitMode: 'payg',
-        openaiApiKey: 'sk-test-partial-fail'
+        apiKey: 'sk-test-partial-fail',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
-      const articles = makeSampleArticles(14, 72000001); // 2 sous-lots : 12 + 2
+      const articles = makeSampleArticles(27, 72000001); // 2 sous-lots : 25 + 2
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const bodyStr = typeof init?.body === 'string' ? init.body : '';
-        if (bodyStr.includes('72000001')) {
-          return makeOpenAiOk(
-            JSON.stringify(
-              articles.slice(0, 12).map(a => ({
-                pmid: a.pmid,
-                status: 'included',
-                evidenceSnippet: 'Lot 1 acquis'
-              }))
-            )
-          );
+        if (bodyStr.includes('Clinical study #1 ')) {
+          return makeOpenAiOk({
+            results: articles.slice(0, 25).map(a => ({
+              pmid: a.pmid,
+              status: 'included',
+              exclusionCategory: null,
+              evidenceSnippet: 'Lot 1 acquis'
+            }))
+          });
         }
-        // Le 2e sous-lot (2 notices) renvoie systématiquement un JSON invalide
         return makeOpenAiOk('Réponse totalement invalide sans crochets');
       });
       vi.stubGlobal('fetch', fetchMock);
@@ -927,178 +1143,68 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         }
       );
 
-      expect(streamedPmids).toHaveLength(12);
-      expect(report.totalIncluded).toBe(12);
+      expect(streamedPmids).toHaveLength(25);
+      expect(report.totalIncluded).toBe(25);
       expect(report.totalPending).toBe(2);
       expect(report.failedPendingCount).toBe(2);
       expect(report.lastErrorMessage).toBeTruthy();
     });
-  });
 
-  // ===========================================================================
-  // BLOC 5 : Affinage PICO (aiRefinePicoFromAudit) — Conservation englishCoreTerms & garde C/NOT
-  // ===========================================================================
-  describe('5. Affinage PICO depuis audit (englishCoreTerms & garde-fou C/NOT)', () => {
-    it('doit préserver englishCoreTerms sur les axes inchangés et empêcher la réactivation non justifiée de C (passif) / NOT', async () => {
+    it('pré-filtre les notices sans résumé AVANT le découpage en lots (25 valides + 5 vides = 1 seul appel OpenAI)', async () => {
       saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'economy',
-        geminiApiKey: 'test-gemini-key-refine'
+        provider: 'openai',
+        apiKey: 'sk-test-prebatch-filter',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
 
-      const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
-        const url = String(input);
-        if (url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
-          return makeJsonResponse(200, { models: [] });
-        }
-        return makeGeminiOk(
-          JSON.stringify({
-            refinedPico: {
-              p: 'Adultes en excès pondéral ou obésité',
-              i: 'Jeûne intermittent et alimentation en temps restreint',
-              c: 'Alimentation habituelle',
-              o: 'Variation du poids corporel',
-              not: 'Diabète de type 2'
-            },
-            activePico: {
-              p: true,
-              i: true,
-              c: true,
-              o: true,
-              not: true
-            },
-            englishCoreTerms: {
-              i: ['Intermittent Fasting', 'Time Restricted Eating']
-            },
-            strategy: 'balanced',
-            explanation: 'Précision de l’intervention.'
-          })
-        );
-      });
+      const validArticles = makeSampleArticles(25, 73000001);
+      const emptyAbstractArticles: TestArticleInput[] = Array.from({ length: 5 }, (_, idx) => ({
+        pmid: String(73000101 + idx),
+        title: `No-abstract clinical letter #${idx + 1}`,
+        authors: 'Bayen S',
+        source: 'BMJ',
+        pubDate: '2025',
+        abstract: idx % 2 === 0 ? '' : '   ',
+        meshHeadings: []
+      }));
+      const mixed = [
+        ...emptyAbstractArticles.slice(0, 3),
+        ...validArticles,
+        ...emptyAbstractArticles.slice(3)
+      ];
 
+      let fetchCalls = 0;
+      const fetchMock = vi.fn(async (): Promise<Response> => {
+        fetchCalls++;
+        return makeOpenAiOk({
+          results: validArticles.map(a => ({
+            pmid: a.pmid,
+            status: 'included',
+            exclusionCategory: null,
+            evidenceSnippet: 'Conforme'
+          }))
+        });
+      });
       vi.stubGlobal('fetch', fetchMock);
 
-      const refined = await aiRefinePicoFromAudit(
-        {
-          p: 'Adultes en excès pondéral ou obésité',
-          i: 'Jeûne intermittent',
-          c: 'Alimentation habituelle',
-          o: 'Variation du poids corporel',
-          not: 'Diabète de type 2'
-        },
-        { p: true, i: true, c: false, o: true, not: false },
-        {
-          score: 95,
-          observations: ['✅ Bonne structure PICO.'],
-          recommendations: ['Vérifier les synonymes en colonne gauche.']
-        },
-        {
-          p: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Adultes en excès pondéral ou obésité',
-            englishCoreTerms: ['Overweight', 'Obesity']
-          },
-          o: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Variation du poids corporel',
-            englishCoreTerms: ['Body Weight']
-          }
-        }
-      );
-
-      expect(refined).not.toBeNull();
-      // C (passif) et NOT décochés par l'utilisateur sans recommandation de bruit restent désactivés
-      expect(refined?.activePico?.c).toBe(false);
-      expect(refined?.activePico?.not).toBe(false);
-      // englishCoreTerms conservés pour P et O inchangés, et mis à jour pour I
-      expect(refined?.qualifications?.p?.englishCoreTerms).toEqual(['Overweight', 'Obesity']);
-      expect(refined?.qualifications?.o?.englishCoreTerms).toEqual(['Body Weight']);
-      expect(refined?.qualifications?.i?.englishCoreTerms).toEqual([
-        'Intermittent Fasting',
-        'Time Restricted Eating'
-      ]);
-    });
-
-    it('préserve par union les DCI explicites et les englishCoreTerms de V1 lorsque le raffinement V2 en omet une partie', async () => {
-      saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'economy',
-        geminiApiKey: 'test-gemini-key-refine-union'
+      const report = await runAgentScreeningDeep(mixed, {
+        p: 'Adultes',
+        i: 'Antipsychotiques',
+        c: '',
+        o: 'Parkinsonisme'
       });
 
-      const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
-        const url = String(input);
-        if (url.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
-          return makeJsonResponse(200, { models: [] });
-        }
-        return makeGeminiOk(
-          JSON.stringify({
-            refinedPico: {
-              p: 'Diabète de type 2 et maladie rénale chronique',
-              i: 'Inhibiteurs du SGLT2 (dapagliflozine, canagliflozine)',
-              c: 'Placebo',
-              o: 'Insuffisance rénale terminale',
-              not: ''
-            },
-            activePico: { p: true, i: true, c: false, o: true, not: false },
-            englishCoreTerms: {
-              p: ['Diabetes Mellitus, Type 2'],
-              i: ['Sodium-Glucose Transporter 2 Inhibitors', 'dapagliflozin'],
-              o: ['Kidney Failure, Chronic']
-            },
-            strategy: 'balanced',
-            explanation: 'Raffinement ciblé.'
-          })
-        );
-      });
-
-      vi.stubGlobal('fetch', fetchMock);
-
-      const refined = await aiRefinePicoFromAudit(
-        {
-          p: 'Diabète de type 2 et maladie rénale chronique',
-          i: 'Inhibiteurs du SGLT2 (empagliflozine, dapagliflozine, canagliflozine)',
-          c: 'Placebo',
-          o: 'Insuffisance rénale terminale'
-        },
-        { p: true, i: true, c: false, o: true, not: false },
-        {
-          score: 90,
-          observations: [{ severity: 'warning', text: 'Préciser le critère rénal.' }],
-          recommendations: []
-        },
-        {
-          p: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Diabète de type 2',
-            englishCoreTerms: ['Diabetes Mellitus, Type 2', 'Renal Insufficiency, Chronic']
-          },
-          i: {
-            axisRole: 'therapeutic_class',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Inhibiteurs du SGLT2',
-            englishCoreTerms: ['Sodium-Glucose Transporter 2 Inhibitors', 'empagliflozin', 'canagliflozin']
-          },
-          o: {
-            axisRole: 'clinical_condition',
-            impliedSubheadings: [],
-            coreClinicalConcept: 'Insuffisance rénale terminale',
-            englishCoreTerms: ['Kidney Failure, Chronic']
-          }
-        }
-      );
-
-      expect(refined).not.toBeNull();
-      expect(refined?.refinedPico.i.toLowerCase()).toContain('empagliflozine');
-      expect(refined?.qualifications?.i?.englishCoreTerms).toContain('empagliflozin');
-      expect(refined?.qualifications?.i?.englishCoreTerms).toContain('dapagliflozin');
-      expect(refined?.qualifications?.p?.englishCoreTerms).toContain('Renal Insufficiency, Chronic');
+      expect(fetchCalls).toBe(1);
+      expect(report.totalScreened).toBe(30);
+      expect(report.totalIncluded).toBe(25);
+      expect(report.totalMaybe).toBe(5);
     });
   });
 
+  // ===========================================================================
+  // BLOC 6 : Relais Cloudflare Pages HeTOP
+  // ===========================================================================
   describe('6. Relais Cloudflare Pages HeTOP (functions/api/hetop/[[path]].ts)', () => {
     it('doit relayer GET vers https://www.hetop.eu/CISMeFhetopservice/REST/... avec query params, Authorization et CORS', async () => {
       let capturedUrl = '';
@@ -1134,12 +1240,14 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
       expect(capturedAuth).toBe('Basic dXNlcjpwYXNz');
       expect(capturedAccept).toBe('application/json');
       expect(res.status).toBe(200);
-      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
       expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+      expect(res.headers.get('Content-Type')).toBe('application/json; charset=UTF-8');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
       const json = (await res.json()) as { totalResults?: number };
       expect(json.totalResults).toBe(3);
 
-      // Préflight OPTIONS
       const optRes = await hetopPagesProxyOnRequest({
         request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*', {
           method: 'OPTIONS'
@@ -1147,8 +1255,186 @@ describe('Suite TDD · Résilience Cloud Multi-Fournisseurs, Parsing JSON, Cache
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
       });
       expect(optRes.status).toBe(204);
-      expect(optRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(optRes.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
       expect(optRes.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+
+      const traversalRes = await hetopPagesProxyOnRequest({
+        request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/../admin/fr/*', {
+          method: 'GET',
+          headers: { Authorization: 'Basic dXNlcjpwYXNz' }
+        }),
+        params: { path: ['searchConcepts', '..', 'admin', 'fr', '*'] }
+      });
+      expect(traversalRes.status).toBe(400);
+
+      const unauthRes = await hetopPagesProxyOnRequest({
+        request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*', {
+          method: 'GET'
+        }),
+        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
+      });
+      expect(unauthRes.status).toBe(401);
+    });
+  });
+
+  // ===========================================================================
+  // BLOC 7 : Patch Atomique LLM (aiProposeQueryPatch) & Strict JSON Schema
+  // ===========================================================================
+  describe('7. aiProposeQueryPatch · Strict JSON Schema OpenAI & parsing défensif', () => {
+    it('envoie response_format.type === json_schema, strict: true, additionalProperties: false sur tous les objets et toutes les propriétés dans required, puis parse un patch valide', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-patch-schema',
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
+      });
+
+      const assertAllObjectsStrict = (node: unknown): void => {
+        if (!node || typeof node !== 'object') return;
+        const obj = node as Record<string, unknown>;
+        if (obj.type === 'object' && obj.properties && typeof obj.properties === 'object') {
+          expect(obj.additionalProperties).toBe(false);
+          const propKeys = Object.keys(obj.properties as Record<string, unknown>);
+          expect(Array.isArray(obj.required)).toBe(true);
+          const reqSet = new Set(obj.required as string[]);
+          for (const key of propKeys) {
+            expect(reqSet.has(key)).toBe(true);
+            assertAllObjectsStrict((obj.properties as Record<string, unknown>)[key]);
+          }
+        }
+        if (obj.items) {
+          assertAllObjectsStrict(obj.items);
+        }
+      };
+
+      let capturedBody: Record<string, unknown> = {};
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        capturedBody = parseBodyJson(init);
+        return makeOpenAiOk(
+          {
+            rationaleFr: 'Ajout de synonymes anglais manquants sur les inhibiteurs SGLT2.',
+            operations: [
+              {
+                op: 'add_synonyms',
+                axis: null,
+                groupId: 'i-1',
+                labelFr: null,
+                conceptEn: null,
+                broaderMeshRoot: null,
+                kind: null,
+                freeTermsEn: ['gliflozins', 'SGLT2i'],
+                operator: null,
+                reason: null
+              }
+            ]
+          },
+          { prompt_tokens: 210, completion_tokens: 65, total_tokens: 275 },
+          'gpt-4.1'
+        );
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const proposal = await aiProposeQueryPatch(
+        [
+          {
+            picoType: 'I',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              {
+                id: 'i-1',
+                labelFr: 'inhibiteurs SGLT2',
+                conceptEn: 'SGLT2 inhibitors',
+                broaderMeshRoot: 'Sodium-Glucose Transporter 2 Inhibitors',
+                kind: 'drug_class',
+                meshDescriptors: ['"Sodium-Glucose Transporter 2 Inhibitors"[Mesh]'],
+                scrTerms: [],
+                freeTermsEn: ['sglt2 inhibitors'],
+                resolutionState: 'mesh'
+              }
+            ]
+          }
+        ],
+        {
+          score: 82,
+          status: 'needs_refinement',
+          observations: [{ severity: 'warning', text: 'Ajouter les synonymes gliflozins et SGLT2i.' }],
+          recommendations: ['Ajouter gliflozins et SGLT2i dans l axe I.']
+        },
+        { p: 'Diabète type 2', i: 'inhibiteurs SGLT2', c: '', o: 'Mortalité' },
+        { p: true, i: true, c: false, o: true, not: false },
+        {
+          articleCount: 4120,
+          pubmedQuery: '("Diabetes Mellitus, Type 2"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh])'
+        }
+      );
+
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5.4');
+      expect(capturedBody.reasoning_effort).toBe('low');
+      expect(capturedBody.max_completion_tokens).toBe(8192);
+      expect(capturedBody).not.toHaveProperty('temperature');
+      const messages = capturedBody.messages as Array<{ role: string; content: string }>;
+      const userPrompt = messages.find((m) => m.role === 'user')?.content || '';
+      expect(userPrompt).toContain('VOLUMÉTRIE PUBMED ACTUELLE : 4120 notice(s)');
+      expect(userPrompt).toContain('ÉQUATION PUBMED ACTUELLE');
+      expect(userPrompt).toContain('Sodium-Glucose Transporter 2 Inhibitors');
+      const rf = capturedBody.response_format as Record<string, unknown>;
+      const js = rf.json_schema as Record<string, unknown>;
+      expect(rf.type).toBe('json_schema');
+      expect(js.strict).toBe(true);
+      assertAllObjectsStrict(js.schema);
+
+      expect(proposal.rationaleFr).toContain('synonymes anglais');
+      expect(proposal.operations).toHaveLength(1);
+      expect(proposal.operations[0]).toEqual({
+        op: 'add_synonyms',
+        groupId: 'i-1',
+        freeTermsEn: ['gliflozins', 'SGLT2i']
+      });
+    });
+
+    it('aiAuditAndCritiqueQuery envoie gpt-5.4 avec reasoning_effort=medium, max_completion_tokens=8192, sans temperature, et la règle unresolvedTerms', async () => {
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-audit-gpt5',
+        fastModel: 'gpt-5-mini',
+        reasoningModel: 'gpt-5.4'
+      });
+
+      let capturedBody: Record<string, unknown> = {};
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          capturedBody = parseBodyJson(init);
+          return makeOpenAiOk(
+            {
+              observations: [{ severity: 'ok', text: 'Stratégie conforme aux standards PRESS 2015.' }],
+              recommendations: []
+            },
+            { prompt_tokens: 300, completion_tokens: 80, total_tokens: 380 },
+            'gpt-5.4'
+          );
+        })
+      );
+
+      const audit = await aiAuditAndCritiqueQuery(
+        { p: 'Fibrillation auriculaire', i: 'Apixaban', c: '', o: 'AVC' },
+        '("Atrial Fibrillation"[Mesh]) AND ("apixaban"[nm])',
+        ['Atrial Fibrillation'],
+        240,
+        []
+      );
+
+      assertStrictJsonSchemaPayload(capturedBody);
+      expect(capturedBody.model).toBe('gpt-5.4');
+      expect(capturedBody.reasoning_effort).toBe('medium');
+      expect(capturedBody.max_completion_tokens).toBe(8192);
+      expect(capturedBody).not.toHaveProperty('temperature');
+      const messages = capturedBody.messages as Array<{ role: string; content: string }>;
+      const sysPrompt = messages.find((m) => m.role === 'system')?.content || '';
+      expect(sysPrompt).toContain('unresolvedTerms');
+      expect(audit.observations).toHaveLength(1);
     });
   });
 });

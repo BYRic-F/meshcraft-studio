@@ -1,12 +1,10 @@
 /**
- * Service d'Intelligence Artificielle Cloud Multi-Fournisseurs pour MeSHcraft Studio
+ * Service d'Intelligence Artificielle Cloud (OpenAI) pour MeSHcraft Studio
  *
- * Supporte :
- * 1. Google Gemini Cloud (gemini-pro-latest + gemini-flash-latest + gemini-flash-lite-latest)
- * 2. OpenAI Cloud (gpt-4o + gpt-4o-mini)
- * 3. Anthropic Claude Cloud (claude-3-5-sonnet-latest + claude-3-5-haiku-latest)
- * 4. Routage Intelligent par Tâche (Smart Routing : Pro/Sonnet/GPT-4o pour Raisonnement/Audit, Flash/Mini/Haiku pour Dépouillement)
- * 5. Optimisations : Compression des résumés, Cache d'idempotence (PMID + PICO) et Traitement par lots
+ * Modèles autorisés :
+ * - Tier 'fast' / 'batch' : gpt-4.1-mini (défaut) ou gpt-4o-mini (structuration PICO, normalisation, dépouillement, RoB 2)
+ * - Tier 'reasoning' : gpt-4.1 (défaut) ou gpt-4o (audit PRESS 2015, affinage PICO)
+ * - Optimisations : Structured Outputs (json_schema strict), compression des résumés, cache d'idempotence et lots isolés
  */
 
 import {
@@ -14,249 +12,143 @@ import {
   AuditObservationItem,
   CritiqueReport,
   StratifiedTitleSample,
-  extractInnLikeTokens,
   normalizeAuditObservations,
   stripLeadingObservationEmojis
 } from './rustEngineService';
+import {
+  CompiledAxisInventory,
+  ConceptKind,
+  PatchApplicationResult,
+  QueryPatchOp,
+  QueryPatchProposal,
+  StructuredAxis,
+  isValidEnglishSearchTerm
+} from '../types/structuredQuery';
+import {
+  BibliographicSource,
+  StudyIdentifiers,
+  StudyRecordKind,
+  formatPrimaryIdentifierLabel,
+  getArticleKey
+} from './studyRecordTypes';
+import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
+import { setNcbiApiKey } from './pubmedApi';
+import {
+  OPENAI_ALLOWED_MODELS,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
+  OpenAiAuthError,
+  OpenAiParseError,
+  type OpenAiUsage,
+  type OpenAiJsonSchemaSpec,
+  type OpenAiStructuredCallParams,
+  type OpenAiStructuredResult,
+  cleanApiKey,
+  validateOpenAiModel,
+  redactSecretPatterns,
+  computeBackoffDelayMs,
+  callOpenAiChatRaw,
+  callOpenAiStructured,
+  testOpenAiConnection
+} from './openAiClient';
 
-export type AiProvider = 'gemini' | 'openai' | 'anthropic';
-export type AiRoutingMode = 'smart' | 'pro_only' | 'economy';
+export {
+  OPENAI_ALLOWED_MODELS,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
+  cleanApiKey,
+  validateOpenAiModel,
+  redactSecretPatterns,
+  computeBackoffDelayMs,
+  callOpenAiStructured,
+  testOpenAiConnection
+};
+export type {
+  OpenAiUsage,
+  OpenAiJsonSchemaSpec,
+  OpenAiStructuredCallParams,
+  OpenAiStructuredResult
+};
+
+export type AiProvider = 'openai';
 export type AiTaskTier = 'reasoning' | 'batch' | 'fast';
-export type AiRateLimitMode = 'payg' | 'free_tier';
 
 export interface AiConfig {
-  provider: AiProvider;
-  routingMode: AiRoutingMode;
-  rateLimitMode: AiRateLimitMode;
-  geminiApiKey: string;
-  geminiModel: string;
-  geminiBatchModel: string;
-  openaiApiKey: string;
-  openaiModel: string;
-  openaiBatchModel: string;
-  anthropicApiKey: string;
-  anthropicModel: string;
-  anthropicBatchModel: string;
+  provider: 'openai';
+  apiKey: string;
+  fastModel: string;
+  reasoningModel: string;
 }
 
-export const GEMINI_FALLBACK_MODELS: readonly string[] = [
-  'gemini-pro-latest',
-  'gemini-flash-lite-latest',
-  'gemini-flash-latest'
-];
-
-export const OPENAI_MODELS: readonly string[] = [
-  'gpt-4o',
-  'gpt-4o-mini'
-];
-
-export const ANTHROPIC_MODELS: readonly string[] = [
-  'claude-3-5-sonnet-latest',
-  'claude-3-5-haiku-latest'
-];
-
 const DEFAULT_CONFIG: AiConfig = {
-  provider: 'gemini',
-  routingMode: 'smart',
-  rateLimitMode: 'payg',
-  geminiApiKey: '',
-  geminiModel: 'gemini-pro-latest',
-  geminiBatchModel: 'gemini-flash-lite-latest',
-  openaiApiKey: '',
-  openaiModel: 'gpt-4o',
-  openaiBatchModel: 'gpt-4o-mini',
-  anthropicApiKey: '',
-  anthropicModel: 'claude-3-5-sonnet-latest',
-  anthropicBatchModel: 'claude-3-5-haiku-latest'
+  provider: 'openai',
+  apiKey: '',
+  fastModel: DEFAULT_FAST_MODEL,
+  reasoningModel: DEFAULT_REASONING_MODEL
 };
 
 const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
+const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-5-mini', 'gpt-5-nano'];
+const REASONING_FALLBACK_MODELS: readonly string[] = [
+  'gpt-5.4',
+  'gpt-5-mini',
+  'gpt-5-nano'
+];
 
-export function cleanApiKey(key?: string): string {
-  if (!key) return '';
-  return key.trim().replace(/^["']|["']$/g, '').trim();
-}
-
-export function normalizeGeminiModel(model?: string, tier: AiTaskTier = 'reasoning'): string {
-  if (!model) {
-    return tier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-pro-latest';
+function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
+  if (taskTier === 'batch' || taskTier === 'fast') {
+    return BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== primaryModel);
   }
-  const trimmed = model.trim().replace(/^models\//, '');
-  if (trimmed === 'gemini-1.5-pro' || trimmed === 'gemini-1.5-pro-latest') {
-    return 'gemini-pro-latest';
-  }
-  if (
-    trimmed === 'gemini-3.5-flash-lite' ||
-    trimmed === 'gemini-1.5-flash-8b' ||
-    trimmed === 'gemini-2.5-flash-lite'
-  ) {
-    return 'gemini-flash-lite-latest';
-  }
-  if (
-    trimmed === 'gemini-1.5-flash' ||
-    trimmed === 'gemini-1.5-flash-latest' ||
-    trimmed === 'gemini-2.0-flash' ||
-    trimmed === 'gemini-2.5-flash' ||
-    trimmed === 'gemini-3.8-flash'
-  ) {
-    return tier === 'batch' ? 'gemini-flash-lite-latest' : 'gemini-flash-latest';
-  }
-  return trimmed;
-}
-
-function normalizeProvider(rawProvider?: string): AiProvider {
-  if (rawProvider === 'openai' || rawProvider === 'anthropic') {
-    return rawProvider;
-  }
-  return 'gemini';
+  return REASONING_FALLBACK_MODELS.filter((m) => m !== primaryModel);
 }
 
 /**
- * Sélectionne automatiquement le modèle optimal selon la criticité cognitive de la tâche (Smart Routing) :
- * - 'reasoning' (Audit PRESS) -> Modèle Pro / Sonnet / GPT-4o
- * - 'fast' (Structuration PICO/PECO) -> Modèle Flash / Mini / Haiku
- * - 'batch' (Screening massif Titre/Résumé & RoB 2) -> Modèle Flash-Lite / Mini / Haiku
+ * Sélectionne automatiquement le modèle OpenAI optimal selon la criticité de la tâche :
+ * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel (défaut gpt-5.4)
+ * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-5-mini)
  */
 export function resolveActiveModelForTask(config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
-  const effectiveTier: AiTaskTier =
-    config.routingMode === 'pro_only'
-      ? 'reasoning'
-      : config.routingMode === 'economy'
-        ? 'batch'
-        : taskTier;
-
-  if (config.provider === 'openai') {
-    return effectiveTier === 'reasoning'
-      ? (config.openaiModel || 'gpt-4o')
-      : (config.openaiBatchModel || 'gpt-4o-mini');
+  if (taskTier === 'reasoning') {
+    return validateOpenAiModel(config.reasoningModel, DEFAULT_REASONING_MODEL);
   }
-
-  if (config.provider === 'anthropic') {
-    return effectiveTier === 'reasoning'
-      ? (config.anthropicModel || 'claude-3-5-sonnet-latest')
-      : (config.anthropicBatchModel || 'claude-3-5-haiku-latest');
-  }
-
-  if (effectiveTier === 'reasoning') {
-    return normalizeGeminiModel(config.geminiModel || 'gemini-pro-latest', 'reasoning');
-  }
-  if (effectiveTier === 'fast') {
-    return 'gemini-flash-latest';
-  }
-  return normalizeGeminiModel(config.geminiBatchModel || 'gemini-flash-lite-latest', 'batch');
+  return validateOpenAiModel(config.fastModel, DEFAULT_FAST_MODEL);
 }
 
 export function getActiveProviderLabel(config?: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
   const active = config || getAiConfig();
   const modelName = resolveActiveModelForTask(active, taskTier);
-  if (active.provider === 'openai') {
-    return `OpenAI (${modelName})`;
-  }
-  if (active.provider === 'anthropic') {
-    return `Anthropic Claude (${modelName})`;
-  }
-  return `Google Gemini (${modelName})`;
-}
-
-let geminiDiscoveredModelsCache: { models: string[]; timestamp: number } | null = null;
-
-export async function fetchDiscoveredGeminiModels(apiKey: string): Promise<string[]> {
-  const cleanKey = cleanApiKey(apiKey);
-  if (!cleanKey || cleanKey.length < 10) return [];
-
-  const now = Date.now();
-  if (geminiDiscoveredModelsCache && (now - geminiDiscoveredModelsCache.timestamp < 120000)) {
-    return geminiDiscoveredModelsCache.models;
-  }
-
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${cleanKey}`, {
-      signal: AbortSignal.timeout(6000)
-    });
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      const rawModels: Array<{ name?: string; supportedGenerationMethods?: string[] }> = Array.isArray(data?.models)
-        ? data.models
-        : [];
-      const models: string[] = rawModels
-        .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
-        .map((m) => (m.name || '').replace(/^models\//, ''))
-        .filter((n: string) => {
-          const lower = n.toLowerCase();
-          return (
-            lower.includes('gemini') &&
-            !lower.includes('embedding') &&
-            !lower.includes('tts') &&
-            !lower.includes('live') &&
-            !lower.includes('transcribe') &&
-            !lower.includes('robotics') &&
-            !lower.includes('banana') &&
-            !lower.includes('omni') &&
-            !lower.includes('vision')
-          );
-        });
-
-      if (models.length > 0) {
-        models.sort((a, b) => {
-          const idxA = GEMINI_FALLBACK_MODELS.indexOf(a);
-          const idxB = GEMINI_FALLBACK_MODELS.indexOf(b);
-          if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-          if (idxA !== -1) return -1;
-          if (idxB !== -1) return 1;
-          if (a.endsWith('-latest') && !b.endsWith('-latest')) return -1;
-          if (b.endsWith('-latest') && !a.endsWith('-latest')) return 1;
-          return b.localeCompare(a);
-        });
-
-        geminiDiscoveredModelsCache = { models, timestamp: now };
-        return models;
-      }
-    }
-  } catch {}
-
-  return [...GEMINI_FALLBACK_MODELS];
+  return `OpenAI · ${modelName}`;
 }
 
 export function getAiConfig(): AiConfig {
   try {
-    const saved = localStorage.getItem(CONFIG_STORAGE_KEY);
+    const saved = sessionStorage.getItem(CONFIG_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved) as Record<string, unknown>;
+      const rawKey =
+        typeof parsed.apiKey === 'string'
+          ? parsed.apiKey
+          : typeof parsed.openaiApiKey === 'string'
+            ? parsed.openaiApiKey
+            : '';
+      const rawFastModel =
+        typeof parsed.fastModel === 'string'
+          ? parsed.fastModel
+          : typeof parsed.openaiBatchModel === 'string'
+            ? parsed.openaiBatchModel
+            : undefined;
+      const rawReasoningModel =
+        typeof parsed.reasoningModel === 'string'
+          ? parsed.reasoningModel
+          : typeof parsed.openaiModel === 'string'
+            ? parsed.openaiModel
+            : undefined;
+
       return {
-        ...DEFAULT_CONFIG,
-        provider: normalizeProvider(typeof parsed.provider === 'string' ? parsed.provider : undefined),
-        routingMode:
-          parsed.routingMode === 'pro_only' || parsed.routingMode === 'economy' || parsed.routingMode === 'smart'
-            ? parsed.routingMode
-            : DEFAULT_CONFIG.routingMode,
-        rateLimitMode:
-          parsed.rateLimitMode === 'free_tier' || parsed.rateLimitMode === 'payg'
-            ? parsed.rateLimitMode
-            : DEFAULT_CONFIG.rateLimitMode,
-        geminiApiKey: cleanApiKey(typeof parsed.geminiApiKey === 'string' ? parsed.geminiApiKey : ''),
-        geminiModel: normalizeGeminiModel(
-          typeof parsed.geminiModel === 'string' ? parsed.geminiModel : DEFAULT_CONFIG.geminiModel,
-          'reasoning'
-        ),
-        geminiBatchModel: normalizeGeminiModel(
-          typeof parsed.geminiBatchModel === 'string' ? parsed.geminiBatchModel : DEFAULT_CONFIG.geminiBatchModel,
-          'batch'
-        ),
-        openaiApiKey: cleanApiKey(typeof parsed.openaiApiKey === 'string' ? parsed.openaiApiKey : ''),
-        openaiModel: typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim() ? parsed.openaiModel.trim() : DEFAULT_CONFIG.openaiModel,
-        openaiBatchModel:
-          typeof parsed.openaiBatchModel === 'string' && parsed.openaiBatchModel.trim()
-            ? parsed.openaiBatchModel.trim()
-            : DEFAULT_CONFIG.openaiBatchModel,
-        anthropicApiKey: cleanApiKey(typeof parsed.anthropicApiKey === 'string' ? parsed.anthropicApiKey : ''),
-        anthropicModel:
-          typeof parsed.anthropicModel === 'string' && parsed.anthropicModel.trim()
-            ? parsed.anthropicModel.trim()
-            : DEFAULT_CONFIG.anthropicModel,
-        anthropicBatchModel:
-          typeof parsed.anthropicBatchModel === 'string' && parsed.anthropicBatchModel.trim()
-            ? parsed.anthropicBatchModel.trim()
-            : DEFAULT_CONFIG.anthropicBatchModel
+        provider: 'openai',
+        apiKey: cleanApiKey(rawKey),
+        fastModel: validateOpenAiModel(rawFastModel, DEFAULT_FAST_MODEL),
+        reasoningModel: validateOpenAiModel(rawReasoningModel, DEFAULT_REASONING_MODEL)
       };
     }
   } catch {}
@@ -265,24 +157,62 @@ export function getAiConfig(): AiConfig {
 
 export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
   const current = getAiConfig();
-  const cleaned: Partial<AiConfig> = { ...config };
-  if (cleaned.provider !== undefined) {
-    cleaned.provider = normalizeProvider(cleaned.provider);
-  }
-  if (cleaned.geminiApiKey !== undefined) {
-    cleaned.geminiApiKey = cleanApiKey(cleaned.geminiApiKey);
-  }
-  if (cleaned.openaiApiKey !== undefined) {
-    cleaned.openaiApiKey = cleanApiKey(cleaned.openaiApiKey);
-  }
-  if (cleaned.anthropicApiKey !== undefined) {
-    cleaned.anthropicApiKey = cleanApiKey(cleaned.anthropicApiKey);
-  }
-  const updated: AiConfig = { ...current, ...cleaned };
+  const legacyRecord = config as Record<string, unknown>;
+  const rawKey =
+    config.apiKey !== undefined
+      ? config.apiKey
+      : typeof legacyRecord.openaiApiKey === 'string'
+        ? legacyRecord.openaiApiKey
+        : current.apiKey;
+  const rawFast =
+    config.fastModel !== undefined
+      ? config.fastModel
+      : typeof legacyRecord.openaiBatchModel === 'string'
+        ? legacyRecord.openaiBatchModel
+        : current.fastModel;
+  const rawReasoning =
+    config.reasoningModel !== undefined
+      ? config.reasoningModel
+      : typeof legacyRecord.openaiModel === 'string'
+        ? legacyRecord.openaiModel
+        : current.reasoningModel;
+
+  const updated: AiConfig = {
+    provider: 'openai',
+    apiKey: cleanApiKey(rawKey),
+    fastModel: validateOpenAiModel(rawFast, DEFAULT_FAST_MODEL),
+    reasoningModel: validateOpenAiModel(rawReasoning, DEFAULT_REASONING_MODEL)
+  };
+
   try {
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
+    sessionStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
+    try {
+      localStorage.removeItem(CONFIG_STORAGE_KEY);
+    } catch {}
   } catch {}
   return updated;
+}
+
+export function clearAiConfig(): AiConfig {
+  try {
+    sessionStorage.removeItem(CONFIG_STORAGE_KEY);
+  } catch {}
+  try {
+    localStorage.removeItem(CONFIG_STORAGE_KEY);
+  } catch {}
+  return { ...DEFAULT_CONFIG };
+}
+
+/**
+ * Purge intégralement toutes les clés API (OpenAI, NCBI)
+ * et identifiants HeTOP/CISMeF en sessionStorage, localStorage (héritage) et caches RAM.
+ */
+export function clearAllCredentials(): AiConfig {
+  const emptyConfig = clearAiConfig();
+  setNcbiApiKey('');
+  clearHetopCredentials();
+  resetHetopCircuitBreaker();
+  return emptyConfig;
 }
 
 export interface LocalModelStatus {
@@ -291,74 +221,7 @@ export interface LocalModelStatus {
   models: string[];
   activeModel: string;
   batchModel?: string;
-  routingMode?: AiRoutingMode;
   message: string;
-}
-
-/**
- * Calcul du délai de réessai avec Exponential Backoff + Full Jitter
- * Gère les erreurs HTTP 429 (Quota/Rate Limit), 500, 502, 503 (High Demand / Overloaded), 504 et TimeoutError.
- */
-export function computeBackoffDelayMs(attempt: number, baseDelayMs = 1500, maxDelayMs = 30000): number {
-  const safeAttempt = Math.max(0, Math.min(10, attempt));
-  const exponential = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, safeAttempt));
-  const jitter = Math.floor(Math.random() * 1000);
-  return exponential + jitter;
-}
-
-/**
- * Traduit toute erreur technique (réseau, timeout, HTTP 503/429, JSON) en un message utilisateur clair et professionnel,
- * sans jamais exposer de stacktrace brute à l'écran (Constitution § 4.4).
- */
-export function mapErrorToUserMessage(err: unknown): string {
-  if (!err) return "Une erreur inattendue est survenue. Veuillez réessayer.";
-  const raw = err instanceof Error ? err.message : String(err);
-  const lower = raw.toLowerCase();
-
-  if (lower.includes('503') || lower.includes('529') || lower.includes('overloaded') || lower.includes('high demand') || lower.includes('unavailable')) {
-    return "Le serveur IA Cloud est momentanément très sollicité (forte demande). Le basculement automatique sur le modèle de secours a été effectué ; veuillez réessayer dans quelques secondes.";
-  }
-  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource has been exhausted') || lower.includes('insufficient_quota')) {
-    return "Limite de requêtes ou de crédit atteinte sur l'API Cloud. Vérifiez votre quota Pay-As-You-Go ou patientez quelques secondes.";
-  }
-  if (lower.includes('api key') || lower.includes('invalid x-api-key') || lower.includes('incorrect api key') || lower.includes('401') || lower.includes('403') || lower.includes('non configurée')) {
-    return "Clé API Cloud manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé Google Gemini, OpenAI ou Anthropic.";
-  }
-  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
-    return "Le serveur Cloud a mis trop de temps à répondre (délai dépassé). Le système a automatiquement basculé sur le modèle de secours.";
-  }
-  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
-    return "Connexion réseau interrompue ou serveur distant injoignable. Vérifiez votre connexion Internet.";
-  }
-  return raw.replace(/^Error:\s*/i, '');
-}
-
-/**
- * Construit la cascade ordonnée de modèles Gemini pour basculer automatiquement en cas de 503 (High Demand), 429 ou 404
- */
-async function buildGeminiModelCascade(primaryModel: string, apiKey: string, taskTier: AiTaskTier = 'reasoning'): Promise<string[]> {
-  const discovered = await fetchDiscoveredGeminiModels(apiKey).catch(() => []);
-  const orderedDefaults =
-    taskTier === 'batch'
-      ? ['gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-pro-latest']
-      : taskTier === 'fast'
-        ? ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-pro-latest']
-        : ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
-
-  const fallbacks = [
-    normalizeGeminiModel(primaryModel, taskTier),
-    ...orderedDefaults,
-    ...discovered
-  ];
-  const unique: string[] = [];
-  for (const m of fallbacks) {
-    const clean = m.replace(/^models\//, '').trim();
-    if (clean && clean !== 'auto' && !unique.includes(clean)) {
-      unique.push(clean);
-    }
-  }
-  // Borner la cascade à 4 modèles maximum pour éviter les boucles de latence cumulée sur l'API
-  return unique.length > 0 ? unique.slice(0, 4) : [...orderedDefaults];
 }
 
 export interface LiveAiConnectionResult extends LocalModelStatus {
@@ -366,258 +229,63 @@ export interface LiveAiConnectionResult extends LocalModelStatus {
   readonly httpStatus?: number;
 }
 
-function formatHttpConnectionError(providerLabel: string, modelName: string, status: number, detail?: string): string {
-  const cleanDetail = (detail || '').trim();
-  if (status === 400 || status === 401 || status === 403) {
-    return `Clé API ${providerLabel} invalide ou refusée (HTTP ${status})${cleanDetail ? ` — ${cleanDetail.slice(0, 120)}` : ''}.`;
+/**
+ * Traduit toute erreur technique (réseau, timeout, HTTP 503/429, JSON) en un message utilisateur clair et professionnel,
+ * sans jamais exposer de stacktrace brute ni de secret à l'écran (Constitution § 4.4).
+ */
+export function mapErrorToUserMessage(err: unknown): string {
+  if (!err) return "Une erreur inattendue est survenue. Veuillez réessayer.";
+  const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err));
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('503') || lower.includes('529') || lower.includes('overloaded') || lower.includes('high demand') || lower.includes('unavailable')) {
+    return "Le serveur OpenAI est momentanément très sollicité (forte demande). Le basculement automatique sur le modèle de secours a été effectué ; veuillez réessayer dans quelques secondes.";
   }
-  if (status === 404) {
-    return `Modèle introuvable sur ${providerLabel} : ${modelName} (HTTP 404).`;
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource has been exhausted') || lower.includes('insufficient_quota')) {
+    return "Limite de requêtes ou de crédit atteinte sur votre compte OpenAI. Vérifiez votre solde prépayé ou patientez quelques secondes.";
   }
-  if (status === 429) {
-    return `Quota ou limite de requêtes atteinte sur ${providerLabel} (HTTP 429).`;
+  if (lower.includes('api key') || lower.includes('incorrect api key') || lower.includes('401') || lower.includes('403') || lower.includes('non configurée') || lower.includes('clé api')) {
+    return "Clé API OpenAI manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé OpenAI.";
   }
-  if (status >= 500) {
-    return `Serveur ${providerLabel} temporairement indisponible (HTTP ${status}).`;
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
+    return "Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.";
   }
-  return `Erreur ${providerLabel} (HTTP ${status})${cleanDetail ? ` — ${cleanDetail.slice(0, 120)}` : ''}.`;
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return "Connexion réseau interrompue ou serveur OpenAI injoignable. Vérifiez votre connexion Internet.";
+  }
+  return raw.replace(/^Error:\s*/i, '');
 }
 
 /**
- * Effectue un véritable appel léger de vérification de la connexion IA (clé + modèle d'analyse)
- * pour Google Gemini, OpenAI ou Anthropic, en mesurant la latence et en remontant toute erreur HTTP/réseau réelle.
- * Ne renvoie jamais `online: true` si la clé est absente ou si le test échoue.
+ * Effectue un appel léger de vérification de la connexion OpenAI (clé + modèle d'analyse)
+ * en mesurant la latence et en remontant toute erreur HTTP/réseau réelle.
  */
 export async function testAiConnectionLive(
   overrideConfig?: Partial<AiConfig>
 ): Promise<LiveAiConnectionResult> {
   const baseConfig = getAiConfig();
-  const config: AiConfig = { ...baseConfig, ...(overrideConfig || {}) };
-  const activeReasoningModel = resolveActiveModelForTask(config, 'reasoning');
-  const activeBatchModel = resolveActiveModelForTask(config, 'batch');
-  const startMs = Date.now();
-
-  if (config.provider === 'gemini') {
-    const cleanKey = cleanApiKey(config.geminiApiKey);
-    if (!cleanKey || cleanKey.length < 10) {
-      return {
-        online: false,
-        provider: 'Google Gemini',
-        models: [...GEMINI_FALLBACK_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        message: 'Clé API Google Gemini manquante.'
-      };
-    }
-
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeReasoningModel)}?key=${encodeURIComponent(cleanKey)}`;
-      const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(8000) });
-      const latencyMs = Math.max(1, Date.now() - startMs);
-
-      if (res.ok) {
-        return {
-          online: true,
-          provider: 'Google Gemini',
-          models: [...GEMINI_FALLBACK_MODELS],
-          activeModel: activeReasoningModel,
-          batchModel: activeBatchModel,
-          routingMode: config.routingMode,
-          latencyMs,
-          httpStatus: res.status,
-          message: `Connecté · ${activeReasoningModel} (${latencyMs} ms)`
-        };
-      }
-
-      let errDetail = '';
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        errDetail = errJson?.error?.message || '';
-      } catch {
-        errDetail = '';
-      }
-
-      return {
-        online: false,
-        provider: 'Google Gemini',
-        models: [...GEMINI_FALLBACK_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        httpStatus: res.status,
-        message: formatHttpConnectionError('Google Gemini', activeReasoningModel, res.status, errDetail)
-      };
-    } catch (err: unknown) {
-      const latencyMs = Math.max(1, Date.now() - startMs);
-      return {
-        online: false,
-        provider: 'Google Gemini',
-        models: [...GEMINI_FALLBACK_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        message: mapErrorToUserMessage(err)
-      };
-    }
-  }
-
-  if (config.provider === 'openai') {
-    const cleanKey = cleanApiKey(config.openaiApiKey);
-    if (!cleanKey || cleanKey.length < 10) {
-      return {
-        online: false,
-        provider: 'OpenAI',
-        models: [...OPENAI_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        message: 'Clé API OpenAI manquante.'
-      };
-    }
-
-    try {
-      const url = `https://api.openai.com/v1/models/${encodeURIComponent(activeReasoningModel)}`;
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${cleanKey}` },
-        signal: AbortSignal.timeout(8000)
-      });
-      const latencyMs = Math.max(1, Date.now() - startMs);
-
-      if (res.ok) {
-        return {
-          online: true,
-          provider: 'OpenAI',
-          models: [...OPENAI_MODELS],
-          activeModel: activeReasoningModel,
-          batchModel: activeBatchModel,
-          routingMode: config.routingMode,
-          latencyMs,
-          httpStatus: res.status,
-          message: `Connecté · ${activeReasoningModel} (${latencyMs} ms)`
-        };
-      }
-
-      let errDetail = '';
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        errDetail = errJson?.error?.message || '';
-      } catch {
-        errDetail = '';
-      }
-
-      return {
-        online: false,
-        provider: 'OpenAI',
-        models: [...OPENAI_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        httpStatus: res.status,
-        message: formatHttpConnectionError('OpenAI', activeReasoningModel, res.status, errDetail)
-      };
-    } catch (err: unknown) {
-      const latencyMs = Math.max(1, Date.now() - startMs);
-      return {
-        online: false,
-        provider: 'OpenAI',
-        models: [...OPENAI_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        message: mapErrorToUserMessage(err)
-      };
-    }
-  }
-
-  if (config.provider === 'anthropic') {
-    const cleanKey = cleanApiKey(config.anthropicApiKey);
-    if (!cleanKey || cleanKey.length < 10) {
-      return {
-        online: false,
-        provider: 'Anthropic',
-        models: [...ANTHROPIC_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        message: 'Clé API Anthropic manquante.'
-      };
-    }
-
-    try {
-      const url = `https://api.anthropic.com/v1/models/${encodeURIComponent(activeReasoningModel)}`;
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: {
-          'x-api-key': cleanKey,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        signal: AbortSignal.timeout(8000)
-      });
-      const latencyMs = Math.max(1, Date.now() - startMs);
-
-      if (res.ok) {
-        return {
-          online: true,
-          provider: 'Anthropic',
-          models: [...ANTHROPIC_MODELS],
-          activeModel: activeReasoningModel,
-          batchModel: activeBatchModel,
-          routingMode: config.routingMode,
-          latencyMs,
-          httpStatus: res.status,
-          message: `Connecté · ${activeReasoningModel} (${latencyMs} ms)`
-        };
-      }
-
-      let errDetail = '';
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        errDetail = errJson?.error?.message || '';
-      } catch {
-        errDetail = '';
-      }
-
-      return {
-        online: false,
-        provider: 'Anthropic',
-        models: [...ANTHROPIC_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        httpStatus: res.status,
-        message: formatHttpConnectionError('Anthropic', activeReasoningModel, res.status, errDetail)
-      };
-    } catch (err: unknown) {
-      const latencyMs = Math.max(1, Date.now() - startMs);
-      return {
-        online: false,
-        provider: 'Anthropic',
-        models: [...ANTHROPIC_MODELS],
-        activeModel: activeReasoningModel,
-        batchModel: activeBatchModel,
-        routingMode: config.routingMode,
-        latencyMs,
-        message: mapErrorToUserMessage(err)
-      };
-    }
-  }
+  const merged: AiConfig = {
+    provider: 'openai',
+    apiKey: cleanApiKey(overrideConfig?.apiKey !== undefined ? overrideConfig.apiKey : baseConfig.apiKey),
+    fastModel: validateOpenAiModel(overrideConfig?.fastModel ?? baseConfig.fastModel, DEFAULT_FAST_MODEL),
+    reasoningModel: validateOpenAiModel(
+      overrideConfig?.reasoningModel ?? baseConfig.reasoningModel,
+      DEFAULT_REASONING_MODEL
+    )
+  };
+  const activeReasoningModel = resolveActiveModelForTask(merged, 'reasoning');
+  const activeBatchModel = resolveActiveModelForTask(merged, 'batch');
+  const testResult = await testOpenAiConnection(merged.apiKey, activeReasoningModel);
 
   return {
-    online: false,
-    provider: 'Google Gemini',
-    models: [...GEMINI_FALLBACK_MODELS],
+    online: testResult.ok,
+    provider: 'OpenAI',
+    models: [...OPENAI_ALLOWED_MODELS],
     activeModel: activeReasoningModel,
     batchModel: activeBatchModel,
-    routingMode: config.routingMode,
-    message: 'Clé API Google Gemini manquante.'
+    ...(testResult.latencyMs > 0 ? { latencyMs: testResult.latencyMs } : {}),
+    ...(testResult.httpStatus !== undefined ? { httpStatus: testResult.httpStatus } : {}),
+    message: testResult.message
   };
 }
 
@@ -636,15 +304,6 @@ export function canUnlockPrerequisitesModal(params: {
   return params.activeKey.trim().length >= 10;
 }
 
-type CloudProvider = 'gemini' | 'openai' | 'anthropic';
-
-class AuthFailFastError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'AuthFailFastError';
-  }
-}
-
 function createAbortError(): DOMException {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
@@ -654,53 +313,9 @@ function isExternalAbortError(err: unknown, externalSignal?: AbortSignal): boole
   return err instanceof DOMException && err.name === 'AbortError' && Boolean(externalSignal?.aborted);
 }
 
-function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  if (!externalSignal) return timeoutSignal;
-  return AbortSignal.any([externalSignal, timeoutSignal]);
-}
-
-async function sleepWithAbort(ms: number, abortSignal?: AbortSignal): Promise<void> {
-  if (abortSignal?.aborted) {
-    throw createAbortError();
-  }
-  await new Promise<void>((resolve, reject) => {
-    let onAbort: (() => void) | undefined;
-    const timerId = setTimeout(() => {
-      if (abortSignal && onAbort) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
-      resolve();
-    }, ms);
-
-    if (abortSignal) {
-      onAbort = () => {
-        clearTimeout(timerId);
-        reject(createAbortError());
-      };
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-}
-
-function hasConfiguredProviderKey(config: AiConfig, provider: CloudProvider): boolean {
-  if (provider === 'gemini') return Boolean(cleanApiKey(config.geminiApiKey));
-  if (provider === 'openai') return Boolean(cleanApiKey(config.openaiApiKey));
-  return Boolean(cleanApiKey(config.anthropicApiKey));
-}
-
-export interface GeminiSchemaProperty {
-  readonly type: 'STRING' | 'NUMBER' | 'INTEGER' | 'BOOLEAN' | 'ARRAY' | 'OBJECT';
-  readonly enum?: readonly string[];
-  readonly nullable?: boolean;
-  readonly items?: GeminiSchemaProperty;
-  readonly properties?: Readonly<Record<string, GeminiSchemaProperty>>;
-  readonly required?: readonly string[];
-}
-
 export interface AiQueryOptions {
   readonly maxOutputTokens?: number;
-  readonly geminiResponseSchema?: GeminiSchemaProperty;
+  readonly jsonSchema?: OpenAiJsonSchemaSpec;
 }
 
 export class ScreeningJsonParseError extends Error {
@@ -710,334 +325,9 @@ export class ScreeningJsonParseError extends Error {
   }
 }
 
-async function runGeminiProvider(
-  config: AiConfig,
-  prompt: string,
-  systemPrompt: string | undefined,
-  taskTier: AiTaskTier,
-  abortSignal?: AbortSignal,
-  options?: AiQueryOptions
-): Promise<string | null> {
-  const cleanKey = cleanApiKey(config.geminiApiKey);
-  if (!cleanKey) {
-    throw new AuthFailFastError(mapErrorToUserMessage('Clé API Google Gemini non configurée.'));
-  }
-  if (abortSignal?.aborted) {
-    throw createAbortError();
-  }
-
-  let primaryModel = resolveActiveModelForTask(config, taskTier);
-  if (primaryModel === 'auto') {
-    const discovered = await fetchDiscoveredGeminiModels(cleanKey);
-    primaryModel =
-      taskTier === 'batch' || taskTier === 'fast'
-        ? (discovered.find((m) => m.includes('flash')) || discovered[0] || 'gemini-flash-latest')
-        : (discovered.find((m) => m.includes('pro')) || discovered.find((m) => m.includes('flash')) || 'gemini-pro-latest');
-  }
-
-  const cascadeModels = await buildGeminiModelCascade(primaryModel, cleanKey, taskTier);
-  const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
-
-  const makeGeminiRequest = async (m: string) => {
-    const cleanModel = m.replace(/^models\//, '').trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${cleanKey}`;
-    return await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: `${systemPrompt ? systemPrompt + '\n\n' : ''}${prompt}` }]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-          ...(options?.geminiResponseSchema ? { responseSchema: options.geminiResponseSchema } : {})
-        }
-      }),
-      signal: combineAbortSignals(timeoutMs, abortSignal)
-    });
-  };
-
-  let lastErrorMessage = 'Serveur Gemini indisponible';
-
-  for (let modelIdx = 0; modelIdx < cascadeModels.length; modelIdx++) {
-    const currentModel = cascadeModels[modelIdx];
-    const hasFallback = modelIdx + 1 < cascadeModels.length;
-    const maxAttemptsPerModel = 2;
-
-    for (let attempt = 0; attempt < maxAttemptsPerModel; attempt++) {
-      if (abortSignal?.aborted) {
-        throw createAbortError();
-      }
-      try {
-        const res = await makeGeminiRequest(currentModel);
-
-        if (res.ok) {
-          const data = (await res.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          return data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
-        }
-
-        if (res.status === 404) {
-          break;
-        }
-
-        const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
-        lastErrorMessage = `Google Gemini (${res.status}) : ${errMsg}`;
-
-        if (res.status === 401 || res.status === 403 || (res.status === 400 && errMsg.toLowerCase().includes('api key'))) {
-          throw new AuthFailFastError(mapErrorToUserMessage(lastErrorMessage));
-        }
-
-        if (res.status === 429 && hasFallback) {
-          break;
-        }
-
-        if (res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504 || res.status === 429) {
-          const retryMatch = errMsg.match(/retry in ([0-9.]+)s/i);
-          const delayMs =
-            res.status === 429 && retryMatch
-              ? Math.min(15000, Math.ceil(parseFloat(retryMatch[1]) * 1000) + 500)
-              : computeBackoffDelayMs(attempt, res.status === 503 ? 800 : 1200, 5000);
-
-          if (attempt + 1 < maxAttemptsPerModel) {
-            await sleepWithAbort(delayMs, abortSignal);
-            continue;
-          } else if (hasFallback) {
-            break;
-          }
-        } else {
-          break;
-        }
-      } catch (err: unknown) {
-        if (err instanceof AuthFailFastError) throw err;
-        if (isExternalAbortError(err, abortSignal)) {
-          throw createAbortError();
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('Clé API')) {
-          throw new AuthFailFastError(msg);
-        }
-        lastErrorMessage = msg;
-        if (attempt + 1 < maxAttemptsPerModel) {
-          const delayMs = computeBackoffDelayMs(attempt, 800, 4000);
-          await sleepWithAbort(delayMs, abortSignal);
-          continue;
-        }
-      }
-    }
-  }
-
-  throw new Error(lastErrorMessage);
-}
-
-async function runOpenAiProvider(
-  config: AiConfig,
-  prompt: string,
-  systemPrompt: string | undefined,
-  taskTier: AiTaskTier,
-  abortSignal?: AbortSignal
-): Promise<string | null> {
-  const cleanKey = cleanApiKey(config.openaiApiKey);
-  if (!cleanKey) {
-    throw new AuthFailFastError(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
-  }
-
-  const primaryModel = resolveActiveModelForTask(config, taskTier);
-  const cascadeModels = Array.from(new Set([primaryModel, 'gpt-4o-mini', 'gpt-4o']));
-  const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
-  let lastErrorMessage = 'Serveur OpenAI indisponible';
-
-  for (let modelIdx = 0; modelIdx < cascadeModels.length; modelIdx++) {
-    const currentModel = cascadeModels[modelIdx];
-    const hasFallback = modelIdx + 1 < cascadeModels.length;
-    const maxAttempts = 2;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (abortSignal?.aborted) {
-        throw createAbortError();
-      }
-      try {
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cleanKey}`
-          },
-          body: JSON.stringify({
-            model: currentModel,
-            messages: [
-              ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-              { role: 'user', content: prompt }
-            ],
-            temperature: 0.1,
-            ...(/json/i.test(`${systemPrompt || ''} ${prompt}`) ? { response_format: { type: 'json_object' } } : {})
-          }),
-          signal: combineAbortSignals(timeoutMs, abortSignal)
-        });
-
-        if (res.ok) {
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          return data?.choices?.[0]?.message?.content || null;
-        }
-
-        if (res.status === 404) {
-          break;
-        }
-
-        const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
-        lastErrorMessage = `OpenAI (${res.status}) : ${errMsg}`;
-
-        if (res.status === 401 || res.status === 403) {
-          throw new AuthFailFastError(mapErrorToUserMessage(lastErrorMessage));
-        }
-
-        if (res.status === 429 && hasFallback) {
-          break;
-        }
-
-        if (res.status === 429 || res.status >= 500) {
-          if (attempt + 1 < maxAttempts) {
-            const delayMs = computeBackoffDelayMs(attempt, 1500, 10000);
-            await sleepWithAbort(delayMs, abortSignal);
-            continue;
-          }
-          break;
-        }
-        break;
-      } catch (err: unknown) {
-        if (err instanceof AuthFailFastError) throw err;
-        if (isExternalAbortError(err, abortSignal)) {
-          throw createAbortError();
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('Clé API')) {
-          throw new AuthFailFastError(msg);
-        }
-        lastErrorMessage = msg;
-        if (attempt + 1 < maxAttempts) {
-          const delayMs = computeBackoffDelayMs(attempt, 1500, 8000);
-          await sleepWithAbort(delayMs, abortSignal);
-          continue;
-        }
-      }
-    }
-  }
-
-  throw new Error(lastErrorMessage);
-}
-
-async function runAnthropicProvider(
-  config: AiConfig,
-  prompt: string,
-  systemPrompt: string | undefined,
-  taskTier: AiTaskTier,
-  abortSignal?: AbortSignal
-): Promise<string | null> {
-  const cleanKey = cleanApiKey(config.anthropicApiKey);
-  if (!cleanKey) {
-    throw new AuthFailFastError(mapErrorToUserMessage('Clé API Anthropic Claude non configurée.'));
-  }
-
-  const primaryModel = resolveActiveModelForTask(config, taskTier);
-  const cascadeModels = Array.from(new Set([primaryModel, 'claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest']));
-  const timeoutMs = taskTier === 'batch' ? 60000 : 35000;
-  let lastErrorMessage = 'Serveur Anthropic indisponible';
-
-  for (let modelIdx = 0; modelIdx < cascadeModels.length; modelIdx++) {
-    const currentModel = cascadeModels[modelIdx];
-    const hasFallback = modelIdx + 1 < cascadeModels.length;
-    const maxAttempts = 2;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (abortSignal?.aborted) {
-        throw createAbortError();
-      }
-      try {
-        const res = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-api-key': cleanKey,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true'
-          },
-          body: JSON.stringify({
-            model: currentModel,
-            max_tokens: 4096,
-            temperature: 0.1,
-            ...(systemPrompt ? { system: systemPrompt } : {}),
-            messages: [{ role: 'user', content: prompt }]
-          }),
-          signal: combineAbortSignals(timeoutMs, abortSignal)
-        });
-
-        if (res.ok) {
-          const data = (await res.json()) as {
-            content?: Array<{ text?: string }>;
-          };
-          return data?.content?.[0]?.text || null;
-        }
-
-        if (res.status === 404) {
-          break;
-        }
-
-        const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = errJson?.error?.message || `HTTP ${res.status}`;
-        lastErrorMessage = `Anthropic (${res.status}) : ${errMsg}`;
-
-        if (res.status === 401 || res.status === 403) {
-          throw new AuthFailFastError(mapErrorToUserMessage(lastErrorMessage));
-        }
-
-        if (res.status === 429 && hasFallback) {
-          break;
-        }
-
-        if (res.status === 429 || res.status === 529 || res.status >= 500) {
-          if (attempt + 1 < maxAttempts) {
-            const delayMs = computeBackoffDelayMs(attempt, 1500, 10000);
-            await sleepWithAbort(delayMs, abortSignal);
-            continue;
-          }
-          break;
-        }
-        break;
-      } catch (err: unknown) {
-        if (err instanceof AuthFailFastError) throw err;
-        if (isExternalAbortError(err, abortSignal)) {
-          throw createAbortError();
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('Clé API')) {
-          throw new AuthFailFastError(msg);
-        }
-        lastErrorMessage = msg;
-        if (attempt + 1 < maxAttempts) {
-          const delayMs = computeBackoffDelayMs(attempt, 1500, 8000);
-          await sleepWithAbort(delayMs, abortSignal);
-          continue;
-        }
-      }
-    }
-  }
-
-  throw new Error(lastErrorMessage);
-}
-
 /**
- * Envoie une requête au fournisseur Cloud sélectionné (Gemini, OpenAI ou Anthropic)
- * avec routage intelligent par tâche ('reasoning' vs 'batch'), Exponential Backoff,
- * Model Cascade, propagation AbortSignal et failover automatique inter-fournisseurs.
+ * Wrapper OpenAI unifié avec routage par tâche ('reasoning' vs 'fast'/'batch'),
+ * json_schema strict si fourni (sinon json_object), backoff + jitter, fallback et AbortSignal.
  */
 export async function queryAiModel(
   prompt: string,
@@ -1051,44 +341,61 @@ export async function queryAiModel(
   }
 
   const config = getAiConfig();
-  const orderedProviders: CloudProvider[] = [config.provider];
-  const candidateFallbacks: readonly CloudProvider[] = ['gemini', 'openai', 'anthropic'];
-  for (const fallbackProvider of candidateFallbacks) {
-    if (!orderedProviders.includes(fallbackProvider) && hasConfiguredProviderKey(config, fallbackProvider)) {
-      orderedProviders.push(fallbackProvider);
-    }
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  let lastProviderError: unknown = null;
+  const primaryModel = resolveActiveModelForTask(config, taskTier);
+  const fallbackModels = getFallbackModelsForTier(taskTier, primaryModel);
+  const reasoningEffort = taskTier === 'reasoning' ? 'low' : 'minimal';
+  const timeoutMs = taskTier === 'reasoning' ? 75000 : 60000;
+  const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
 
-  for (const activeProvider of orderedProviders) {
-    if (abortSignal?.aborted) {
+  try {
+    if (options?.jsonSchema) {
+      const result = await callOpenAiStructured<unknown>(
+        {
+          apiKey: cleanKey,
+          model: primaryModel,
+          fallbackModels,
+          systemPrompt,
+          prompt,
+          jsonSchema: options.jsonSchema,
+          reasoningEffort,
+          maxCompletionTokens,
+          timeoutMs,
+          abortSignal
+        },
+        (raw) => extractJsonFromLlmResponse(raw)
+      );
+      return result.rawText || null;
+    }
+
+    const rawResult = await callOpenAiChatRaw({
+      apiKey: cleanKey,
+      model: primaryModel,
+      fallbackModels,
+      systemPrompt,
+      prompt,
+      reasoningEffort,
+      maxCompletionTokens,
+      timeoutMs,
+      abortSignal
+    });
+    return rawResult.rawText || null;
+  } catch (err: unknown) {
+    if (err instanceof OpenAiAuthError) {
+      throw new Error(mapErrorToUserMessage(err));
+    }
+    if (isExternalAbortError(err, abortSignal)) {
       throw createAbortError();
     }
-
-    const effectiveConfig: AiConfig =
-      activeProvider === config.provider ? config : { ...config, provider: activeProvider };
-
-    try {
-      if (activeProvider === 'gemini') {
-        return await runGeminiProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal, options);
-      }
-      if (activeProvider === 'openai') {
-        return await runOpenAiProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal);
-      }
-      return await runAnthropicProvider(effectiveConfig, prompt, systemPrompt, taskTier, abortSignal);
-    } catch (err: unknown) {
-      if (err instanceof AuthFailFastError) {
-        throw new Error(err.message);
-      }
-      if (isExternalAbortError(err, abortSignal)) {
-        throw createAbortError();
-      }
-      lastProviderError = err;
+    if (err instanceof OpenAiParseError) {
+      return err.rawText || null;
     }
+    throw new Error(mapErrorToUserMessage(err));
   }
-
-  throw new Error(mapErrorToUserMessage(lastProviderError));
 }
 
 function recoverTruncatedJsonArray(text: string): unknown[] | null {
@@ -1182,7 +489,6 @@ export function extractJsonFromLlmResponse<T = unknown>(rawText: string): T | nu
   const startBrace = trimmed.indexOf('{');
   const endBrace = trimmed.lastIndexOf('}');
 
-  // Si un tableau commence avant un objet (ou s'il n'y a pas d'objet)
   if (startBracket !== -1 && endBracket > startBracket && (startBrace === -1 || startBracket < startBrace)) {
     const candidate = trimmed.slice(startBracket, endBracket + 1);
     try {
@@ -1190,7 +496,6 @@ export function extractJsonFromLlmResponse<T = unknown>(rawText: string): T | nu
     } catch {}
   }
 
-  // Si un objet commence avant un tableau
   if (startBrace !== -1 && endBrace > startBrace) {
     const candidate = trimmed.slice(startBrace, endBrace + 1);
     try {
@@ -1198,7 +503,6 @@ export function extractJsonFromLlmResponse<T = unknown>(rawText: string): T | nu
     } catch {}
   }
 
-  // Fallback si tableau présent
   if (startBracket !== -1 && endBracket > startBracket) {
     const candidate = trimmed.slice(startBracket, endBracket + 1);
     try {
@@ -1232,6 +536,8 @@ export interface NormalizedAtomicConcept {
   readonly conceptFr: string;
   readonly conceptEn: string;
   readonly broaderMeshRoot?: string;
+  readonly kind?: ConceptKind;
+  readonly lockedByUser?: boolean;
   readonly synonymsTiab: readonly string[];
 }
 
@@ -1239,10 +545,6 @@ export type NormalizedPicoConceptsMap = Partial<
   Record<'p' | 'i' | 'c' | 'o' | 'not', readonly NormalizedAtomicConcept[]>
 >;
 
-/**
- * Qualification morpho-sémantique d'un axe PICO/PECO produite par l'orchestrateur LLM
- * ou par l'analyseur morphosyntaxique déterministe.
- */
 export interface AxisSemanticQualification {
   readonly axisRole: PicoAxisRole;
   readonly impliedSubheadings: readonly string[];
@@ -1266,9 +568,6 @@ export interface PicoSemanticQualifications {
   };
 }
 
-/**
- * AGENT 1 AUGMENTÉ : Extraction Clinique PICO Experte
- */
 export interface ClinicalPicoExtractionResult {
   approach?: 'pico' | 'peco';
   p: string;
@@ -1277,7 +576,7 @@ export interface ClinicalPicoExtractionResult {
   o: string;
   not: string;
   qualifications?: PicoSemanticQualifications;
-  source?: 'gemini' | 'openai' | 'anthropic' | 'rules';
+  source?: 'openai' | 'rules';
   modelUsed?: string;
   confidence?: number;
   reasoning?: string;
@@ -1304,6 +603,212 @@ const ALLOWED_NLM_SUBHEADINGS = new Set<string>([
   'administration and dosage'
 ]);
 
+const VALID_CONCEPT_KINDS: readonly ConceptKind[] = [
+  'condition',
+  'demographic',
+  'drug_class',
+  'drug_inn',
+  'procedure',
+  'outcome'
+];
+
+function isValidEnglishConceptLabel(term: string): boolean {
+  const clean = term.trim();
+  if (isValidEnglishSearchTerm(clean)) return true;
+  // Autorise les intitulés NLM inversés contenant une unique virgule (ex. "Diabetes Mellitus, Type 2")
+  if (/^[^,[\]"*]+,\s*[^,[\]"*]+$/.test(clean)) {
+    return isValidEnglishSearchTerm(clean.replace(/,/g, ' ').replace(/\s+/g, ' ').trim());
+  }
+  return false;
+}
+
+const ATOMIC_CONCEPT_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    conceptFr: { type: 'string' },
+    conceptEn: { type: 'string' },
+    broaderMeshRoot: { type: ['string', 'null'] },
+    kind: { type: 'string', enum: [...VALID_CONCEPT_KINDS] },
+    synonymsTiab: { type: 'array', items: { type: 'string' } }
+  },
+  required: ['conceptFr', 'conceptEn', 'broaderMeshRoot', 'kind', 'synonymsTiab']
+};
+
+function buildAxisQualificationSchema(allowedRoles: readonly string[]): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      axisRole: { type: 'string', enum: [...allowedRoles] },
+      impliedSubheadings: { type: 'array', items: { type: 'string' } },
+      coreClinicalConcept: { type: 'string' },
+      atomicConcepts: { type: 'array', items: ATOMIC_CONCEPT_JSON_SCHEMA }
+    },
+    required: [
+      'axisRole',
+      'impliedSubheadings',
+      'coreClinicalConcept',
+      'atomicConcepts'
+    ]
+  };
+}
+
+const PICO_EXTRACTION_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'clinical_pico_extraction',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      approach: { type: 'string', enum: ['pico', 'peco'] },
+      p: { type: 'string' },
+      i: { type: 'string' },
+      c: { type: 'string' },
+      o: { type: 'string' },
+      not: { type: 'string' },
+      qualifications: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          p: buildAxisQualificationSchema(['clinical_condition', 'demographic_unrestricted']),
+          i: buildAxisQualificationSchema(['drug_inn_list', 'iatrogenic_generic', 'clinical_condition']),
+          c: buildAxisQualificationSchema(['passive_comparator', 'clinical_condition']),
+          o: buildAxisQualificationSchema(['induced_syndrome', 'clinical_condition']),
+          not: buildAxisQualificationSchema(['clinical_condition']),
+          recommendedActivePico: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              p: { type: 'boolean' },
+              i: { type: 'boolean' },
+              c: { type: 'boolean' },
+              o: { type: 'boolean' },
+              not: { type: 'boolean' }
+            },
+            required: ['p', 'i', 'c', 'o', 'not']
+          }
+        },
+        required: ['p', 'i', 'c', 'o', 'not', 'recommendedActivePico']
+      },
+      confidence: { type: 'number' },
+      reasoning: { type: 'string' }
+    },
+    required: ['approach', 'p', 'i', 'c', 'o', 'not', 'qualifications', 'confidence', 'reasoning']
+  }
+};
+
+const PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'pico_normalized_concepts',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      p: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
+      i: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
+      c: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
+      o: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA },
+      not: { type: ['array', 'null'], items: ATOMIC_CONCEPT_JSON_SCHEMA }
+    },
+    required: ['p', 'i', 'c', 'o', 'not']
+  }
+};
+
+const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'press_audit_critique',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      observations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            severity: { type: 'string', enum: ['ok', 'info', 'warning'] },
+            text: { type: 'string' }
+          },
+          required: ['severity', 'text']
+        }
+      },
+      recommendations: { type: 'array', items: { type: 'string' } }
+    },
+    required: ['observations', 'recommendations']
+  }
+};
+
+export const QUERY_PATCH_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'query_patch_proposal',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      rationaleFr: { type: 'string' },
+      operations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            op: {
+              type: 'string',
+              enum: [
+                'add_group',
+                'add_synonyms',
+                'update_broader_root',
+                'set_axis_operator',
+                'remove_group'
+              ]
+            },
+            axis: {
+              type: ['string', 'null'],
+              enum: ['P', 'I', 'C', 'O', 'NOT', null]
+            },
+            groupId: { type: ['string', 'null'] },
+            labelFr: { type: ['string', 'null'] },
+            conceptEn: { type: ['string', 'null'] },
+            broaderMeshRoot: { type: ['string', 'null'] },
+            kind: {
+              type: ['string', 'null'],
+              enum: [
+                'condition',
+                'demographic',
+                'drug_class',
+                'drug_inn',
+                'procedure',
+                'outcome',
+                null
+              ]
+            },
+            freeTermsEn: {
+              type: ['array', 'null'],
+              items: { type: 'string' }
+            },
+            operator: {
+              type: ['string', 'null'],
+              enum: ['AND', 'OR', null]
+            },
+            reason: { type: ['string', 'null'] }
+          },
+          required: [
+            'op',
+            'axis',
+            'groupId',
+            'labelFr',
+            'conceptEn',
+            'broaderMeshRoot',
+            'kind',
+            'freeTermsEn',
+            'operator',
+            'reason'
+          ]
+        }
+      }
+    },
+    required: ['rationaleFr', 'operations']
+  }
+};
+
 /**
  * Purge stricte de tout terme d'iatrogénie / pharmacovigilance égaré dans l'Axe O (Outcome).
  * L'Axe O ne doit contenir QUE le phénotype ou la maladie clinique cible.
@@ -1323,21 +828,33 @@ export function stripIatrogenicTermsFromOutcome(rawOutcome: string): string {
   return clauses.join(', ').trim();
 }
 
+const LEADING_NEGATIVE_COMPARATOR_RE =
+  /^(?:pas\s+d(?:['’]|e\s+)|sans\s+|absence\s+d(?:['’]|e\s+)|aucun(?:e)?\s+|no\s+|without\s+)/i;
+
+const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
+  /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of)\b|,\s*[a-zàâäéèêëîïôöùûü]{3,}/i;
+
 /**
  * Détecte de façon déterministe si un texte correspond à un comparateur passif non discriminant
- * (ex: "Absence d'exposition", "Placebo", "Soins courants", "Alimentation habituelle").
  */
 export function isPassiveComparatorConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
-  return /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?)|prise\s+en\s+charge\s+(?:habituelle|standard)|traitement\s+(?:habituel|standard)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
-    clean
+  if (
+    /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?)|prise\s+en\s+charge\s+(?:habituelle|standard)|traitement\s+(?:habituel|standard)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  return (
+    LEADING_NEGATIVE_COMPARATOR_RE.test(clean) && !EXPLICIT_ACTIVE_ALTERNATIVE_RE.test(clean)
   );
 }
 
 /**
  * Détecte de façon déterministe si un texte de Population correspond à une démographie générale
- * non restreinte à une pathologie spécifique (ex: "Adultes en soins primaires", "Population générale").
+ * non restreinte à une pathologie spécifique
  */
 export function isUnrestrictedDemographicConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
@@ -1349,8 +866,6 @@ export function isUnrestrictedDemographicConcept(rawText: string): boolean {
 
 /**
  * Inférence morphosyntaxique déterministe de la qualification d'un axe PICO/PECO
- * (Zéro dictionnaire médical en dur : repose exclusivement sur les marqueurs grammaticaux
- * de causalité iatrogène, d'arité d'énumération et de comparateurs passifs).
  */
 export function inferDeterministicAxisQualification(
   axisType: 'P' | 'I' | 'C' | 'O' | 'NOT',
@@ -1367,7 +882,6 @@ export function inferDeterministicAxisQualification(
     };
   }
 
-  // 1. Court-circuit strict des comparateurs passifs (Cochrane Handbook chap. 4)
   if (axisType === 'C' && isPassiveComparatorConcept(clean)) {
     return {
       axisRole: 'passive_comparator',
@@ -1377,7 +891,6 @@ export function inferDeterministicAxisQualification(
     };
   }
 
-  // 2. Court-circuit strict d'une population démographique générale non restreinte à une pathologie
   if (axisType === 'P' && isUnrestrictedDemographicConcept(clean)) {
     return {
       axisRole: 'demographic_unrestricted',
@@ -1387,7 +900,6 @@ export function inferDeterministicAxisQualification(
     };
   }
 
-  // 3. Détection grammaticale d'une exposition générique d'iatrogénie / pharmacovigilance (Voie 2 de rattrapage)
   const isGenericIatrogenicAxis =
     axisType === 'I' &&
     (/\b(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)s?|effets?\s+ind[ée]sirables?\s+m[ée]dicamenteux|exposition\s+m[ée]dicamenteuse|m[ée]dicaments?\s+(?:commercialis[ée]s?|[àa]\s+usage\s+th[ée]rapeutique|prescrits?(?:\s+en\s+soins?\s+primaires?)?)|drug[\s-]+related\s+side\s+effects?|adverse\s+drug\s+reactions?)\b/i.test(clean) ||
@@ -1403,7 +915,6 @@ export function inferDeterministicAxisQualification(
     };
   }
 
-  // 4. Détection grammaticale d'une liste d'énumération de substances / DCI sur l'axe I/E
   const commaParts = clean
     .split(/[,;]|\s+(?:ou|or)\s+/i)
     .map(p => p.trim())
@@ -1411,7 +922,6 @@ export function inferDeterministicAxisQualification(
 
   const looksLikeMoleculeToken = (token: string): boolean => {
     const t = token.replace(/^["']+|["']+$/g, '').trim();
-    // Acide <X>ique / <X>ic acid ou lexème unique de 5 à 25 lettres
     if (/^(?:acide\s+[a-zàâäéèêëîïôöùûü]{4,20}|[a-z]{4,20}\s+acid)$/i.test(t)) return true;
     return /^[a-zàâäéèêëîïôöùûü]{5,25}$/i.test(t) && !/\b(?:adultes?|patients?|syndrome|maladie|troubles?|poids|surpoids|ob[ée]sit[ée]|mortalit[ée]|survie)\b/i.test(t);
   };
@@ -1429,12 +939,10 @@ export function inferDeterministicAxisQualification(
     };
   }
 
-  // 5. Détection morphosyntaxique d'un événement / syndrome induit chimiquement ou par un médicament
   const causalChemicallyInducedPattern =
     /\b(?:induits?\s+chimiquement|chimiquement\s+induits?|induits?\s+par\s+(?:les?\s+|des?\s+|un\s+)?m[ée]dicaments?|d['’]origine\s+m[ée]dicamenteuse|m[ée]dicamenteux|m[ée]dicamenteuses|iatrog[èe]nes?|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically\s+induced|drug[\s-]+induced|medication[\s-]+induced)\b/i;
 
   if (causalChemicallyInducedPattern.test(clean)) {
-    // Isoler le noyau nosologique pur en retirant les modificateurs causaux et les doublons génériques d'effets indésirables
     const clauses = clean
       .split(/[,;]/)
       .map(c => c.trim())
@@ -1488,14 +996,15 @@ function sanitizeAxisQualification(
   ];
 
   const rawRole = String(candidate.axisRole || '').trim() as PicoAxisRole;
-  // Priorité absolue au détecteur déterministe pour les court-circuits (passive_comparator / demographic_unrestricted)
   const axisRole: PicoAxisRole =
     deterministic.axisRole === 'passive_comparator' ||
     deterministic.axisRole === 'demographic_unrestricted'
       ? deterministic.axisRole
-      : validRoles.includes(rawRole)
-        ? rawRole
-        : deterministic.axisRole;
+      : rawRole === 'passive_comparator' || rawRole === 'demographic_unrestricted'
+        ? deterministic.axisRole
+        : validRoles.includes(rawRole)
+          ? rawRole
+          : deterministic.axisRole;
 
   if (axisRole === 'passive_comparator' || axisRole === 'demographic_unrestricted') {
     return {
@@ -1535,12 +1044,26 @@ function sanitizeAxisQualification(
         ? deterministic.coreClinicalConcept
         : rawCore;
 
+  const rawAtomics = sanitizeAtomicConceptList(candidate.atomicConcepts);
+  const atomicConcepts = rawAtomics.filter(
+    (c) =>
+      !(
+        axisType === 'O' &&
+        /\b(?:pharmacovigilance|iatrogen|adverse\s+drug\s+reactions?|side\s+effects?)\b/i.test(c.conceptEn)
+      ) &&
+      !(
+        axisType === 'I' &&
+        /^(?:pharmaceutical\s+preparations?|surgical\s+instruments?|drugs?)$/i.test(c.conceptEn)
+      )
+  );
+
   const filteredEnglishTerms = Array.isArray(candidate.englishCoreTerms)
     ? candidate.englishCoreTerms
         .map((t) => String(t || '').trim())
         .filter(
           (t) =>
             t.length > 1 &&
+            isValidEnglishConceptLabel(t) &&
             !(
               axisType === 'O' &&
               /\b(?:pharmacovigilance|iatrogen|side\s+effects?|adverse\s+reactions?)\b/i.test(t)
@@ -1553,107 +1076,100 @@ function sanitizeAxisQualification(
     : [];
 
   const englishCoreTerms =
-    filteredEnglishTerms.length > 0 ? filteredEnglishTerms : deterministic.englishCoreTerms;
+    filteredEnglishTerms.length > 0
+      ? filteredEnglishTerms
+      : atomicConcepts.length > 0
+        ? atomicConcepts.map((c) => c.conceptEn)
+        : deterministic.englishCoreTerms;
 
   return {
     axisRole,
     impliedSubheadings,
     coreClinicalConcept: coreClinicalConcept || fallbackConceptText,
-    englishCoreTerms
+    englishCoreTerms,
+    ...(atomicConcepts.length > 0 ? { atomicConcepts } : {})
   };
 }
 
+const ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES = `Règles terminologiques anglaises (anti-calques FR->EN & acronymes cliniques standards) :
+- Utilise exclusivement la terminologie biomédicale anglophone canonique (NLM/MeSH et littérature internationale PubMed) ; interdiction formelle des calques littéraux du français.
+- Emploie les acronymes cliniques anglophones standards dans synonymsTiab (jamais les sigles français tels que AVC, FA, IRC, DT2, PR, AOD, AVK, AINS, IRSN, EHPAD) ; traduis chaque sigle vers son équivalent anglais reconnu dans le domaine.
+- Pour les substances actives (DCI), utilise la dénomination internationale anglaise USAN/INN (sans suffixe orthographique français).`;
+
 /**
- * AGENT 1 AUGMENTÉ : Extraction Clinique PICO/PECO & Qualification Morpho-Sémantique par LLM
- * Respecte rigoureusement la Constitution gemini.md, PRISMA-S et le Cochrane Handbook.
+ * AGENT 1 : Extraction Clinique PICO/PECO & Qualification Morpho-Sémantique via OpenAI Structured Outputs
  */
 export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPicoExtractionResult> {
   const config = getAiConfig();
-  const activeKey =
-    config.provider === 'gemini'
-      ? cleanApiKey(config.geminiApiKey)
-      : config.provider === 'openai'
-        ? cleanApiKey(config.openaiApiKey)
-        : config.provider === 'anthropic'
-          ? cleanApiKey(config.anthropicApiKey)
-          : '';
-
-  const hasAnyKey =
-    hasConfiguredProviderKey(config, 'gemini') ||
-    hasConfiguredProviderKey(config, 'openai') ||
-    hasConfiguredProviderKey(config, 'anthropic');
-
-  if (!activeKey && !hasAnyKey) {
+  const activeKey = cleanApiKey(config.apiKey);
+  if (!activeKey) {
     throw new Error(
-      "Aucune clé API IA n'est configurée. Veuillez renseigner une clé Google Gemini, OpenAI ou Anthropic dans les Paramètres pour structurer votre question clinique."
+      "Aucune clé API OpenAI n'est configurée. Veuillez renseigner votre clé OpenAI dans les Paramètres pour structurer votre question clinique."
     );
   }
 
-  const resolvedProvider: CloudProvider =
-    activeKey
-      ? config.provider
-      : hasConfiguredProviderKey(config, 'gemini')
-        ? 'gemini'
-        : hasConfiguredProviderKey(config, 'openai')
-          ? 'openai'
-          : 'anthropic';
-  const modelUsed = resolveActiveModelForTask({ ...config, provider: resolvedProvider }, 'fast');
-
+  const primaryModel = resolveActiveModelForTask(config, 'fast');
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
-Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions entre parenthèses, avec sigles développés en toutes lettres).
+Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, mais en préservant les noms de molécules/DCI cités entre parenthèses par l'utilisateur, avec sigles développés en toutes lettres).
 Règles strictes :
 - Détermine "approach": "peco" (exposition/étiologie/risque observationnel) ou "pico" (intervention thérapeutique/préventive/diagnostique).
-- Sépare l'exposition (I/E) de l'événement clinique (O) : ne mets jamais "Pharmacovigilance" ou "Effet indésirable" dans O.
-- Pour une pathologie induite par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
-- Mets recommendedActivePico.c=false pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour un comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
-- Fournis 2 à 5 "englishCoreTerms" concis par axe actif pour la résolution NCBI Entrez.
-Réponds EXCLUSIVEMENT en JSON valide.`;
+- Sépare strictement l'intervention/exposition (I/E) du critère de jugement clinique (O) : O ne contient que les événements, pathologies ou critères cliniques évalués.
+- Pour une pathologie ou un syndrome induit par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
+- Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
+- Mets recommendedActivePico.c=false uniquement pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour tout comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
+- Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
+- Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
+  * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
+  * "demographic" : critère démographique ou d'âge explicite (ex. tranche d'âge -> conceptEn "Aged")
+  * "drug_class" : classe pharmacologique ou thérapeutique
+  * "drug_inn" : substance active / DCI individuelle nommée (conceptEn en anglais canonique)
+  * "procedure" : acte, dispositif médical ou intervention non médicamenteuse
+  * "outcome" : critère de jugement clinique distinct
+Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
-  const prompt = `Extrais la structure PICO/PECO au format JSON strict :
-{
-  "approach": "pico | peco",
-  "p": "Population / pathologie cible (ou chaîne vide)",
-  "i": "Intervention ou exposition (ou chaîne vide)",
-  "c": "Comparateur actif ou passif (ou chaîne vide)",
-  "o": "Critère(s) de jugement / pathologie cible (ou chaîne vide)",
-  "not": "Critères d'exclusion explicites (ou chaîne vide)",
-  "qualifications": {
-    "p": { "axisRole": "clinical_condition | demographic_unrestricted", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "i": { "axisRole": "drug_inn_list | iatrogenic_generic | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "c": { "axisRole": "passive_comparator | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "o": { "axisRole": "induced_syndrome | clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "not": { "axisRole": "clinical_condition", "impliedSubheadings": [], "coreClinicalConcept": "", "englishCoreTerms": [] },
-    "recommendedActivePico": { "p": true, "i": true, "c": false, "o": true, "not": false }
-  },
-  "confidence": 95,
-  "reasoning": "Justification méthodologique concise en 1 phrase."
-}
-
-Texte clinique :
+  const prompt = `Extrais la structure PICO/PECO de la question clinique suivante :
 """
 ${rawText}
 """`;
 
-  const rawResponse = await queryAiModel(prompt, system, 'fast');
-  if (!rawResponse || !rawResponse.trim()) {
-    throw new Error(
-      mapErrorToUserMessage(
-        !activeKey
-          ? 'Clé API Cloud non configurée.'
-          : "Le modèle IA a renvoyé une réponse vide lors de la structuration PICO/PECO."
-      )
+  let structuredResult: OpenAiStructuredResult<Record<string, unknown>>;
+  try {
+    structuredResult = await callOpenAiStructured<Record<string, unknown>>(
+      {
+        apiKey: activeKey,
+        model: primaryModel,
+        fallbackModels: getFallbackModelsForTier('fast', primaryModel),
+        systemPrompt: system,
+        prompt,
+        jsonSchema: PICO_EXTRACTION_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 4096,
+        timeoutMs: 35000
+      },
+      (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
     );
+  } catch (err: unknown) {
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error("Le modèle IA a renvoyé une réponse vide lors de la structuration PICO/PECO.");
+      }
+      throw new Error(
+        "La réponse du modèle IA n'a pas pu être interprétée comme une structure JSON PICO/PECO valide. Veuillez réessayer."
+      );
+    }
+    throw new Error(mapErrorToUserMessage(err));
   }
 
-  const stripParensFromExtractedPico = (val: string) =>
-    sanitizePicoConcept((val || '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim());
-
-  const parsed = extractJsonFromLlmResponse<Record<string, unknown>>(rawResponse);
+  const parsed = structuredResult.data;
   if (!parsed || (!parsed.p && !parsed.i && !parsed.o)) {
     throw new Error(
       "La réponse du modèle IA n'a pas pu être interprétée comme une structure JSON PICO/PECO valide. Veuillez réessayer."
     );
   }
+
+  const stripParensFromExtractedPico = (val: string) =>
+    sanitizePicoConcept((val || '').replace(/\s+/g, ' ').trim());
 
   const approach: 'pico' | 'peco' | undefined =
     typeof parsed.approach === 'string' && parsed.approach.toLowerCase() === 'peco'
@@ -1669,7 +1185,6 @@ ${rawText}
   const oClean = stripIatrogenicTermsFromOutcome(rawOClean);
   const notClean = stripParensFromExtractedPico(String(parsed.not || ''));
 
-  // Si l'axe I est vide alors que l'axe O contenait un terme d'iatrogénie/pharmacovigilance, le transférer dans I
   if (!iClean && /\b(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)|effets?\s+ind[ée]sirables?)\b/i.test(rawOClean)) {
     iClean = 'Effets indésirables médicamenteux, Pharmacovigilance';
   }
@@ -1690,7 +1205,6 @@ ${rawText}
       ? (rawQuals.recommendedActivePico as Record<string, unknown>)
       : null;
 
-  // COURT-CIRCUIT FORCÉ (Hard Drop) : passive_comparator et demographic_unrestricted forcent l'inactivation
   const recommendedActivePico = {
     p:
       pQual.axisRole === 'demographic_unrestricted'
@@ -1699,12 +1213,7 @@ ${rawText}
           ? rawRecActive.p
           : Boolean(pClean),
     i: Boolean(iClean),
-    c:
-      cQual.axisRole === 'passive_comparator'
-        ? false
-        : rawRecActive && typeof rawRecActive.c === 'boolean'
-          ? rawRecActive.c && Boolean(cClean)
-          : Boolean(cClean),
+    c: Boolean(cClean) && !isPassiveComparatorConcept(cClean),
     o: Boolean(oClean),
     not: Boolean(notClean)
   };
@@ -1724,8 +1233,8 @@ ${rawText}
       not: notQual,
       recommendedActivePico
     },
-    source: resolvedProvider,
-    modelUsed,
+    source: 'openai',
+    modelUsed: structuredResult.modelUsed,
     confidence: typeof parsed.confidence === 'number' ? Math.min(100, Math.max(50, parsed.confidence)) : 95,
     reasoning:
       typeof parsed.reasoning === 'string' && parsed.reasoning.trim()
@@ -1739,41 +1248,42 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
 
 1. COMPARATEUR PASSIF & DÉMOGRAPHIE OUVERTE (Cochrane Handbook, Chap. 4) :
    - Il est FORMELLEMENT INTERDIT de reprocher à une équation l'absence de l'axe Comparateur (C) lorsqu'il s'agit d'un comparateur passif ("Absence d'exposition", "Placebo", "Soins courants", "Alimentation habituelle").
-   - Il est FORMELLEMENT INTERDIT de reprocher l'absence de restriction démographique ("Adult"[Mesh], "Primary Health Care"[Mesh], "France"[Mesh]) dans une revue d'épidémiologie ou de pharmacovigilance : ces critères d'éligibilité se vérifient lors du dépouillement (screening) et jamais par un opérateur AND restrictif.
+   - Il est FORMELLEMENT INTERDIT de reprocher l'absence de restriction démographique ou géographique ("Adult"[Mesh], contexte de soins, pays) : ces critères d'éligibilité se vérifient lors du dépouillement (screening) et jamais par un opérateur AND restrictif.
 
 2. PRÉSERVATION DES NOTICES RÉCENTES & FILTRE ANIMAL NON DESTRUCTIF (Cochrane Handbook) :
    - Ne recommande JAMAIS d'ajouter 'AND "Humans"[Mesh]' ou 'AND "Adult"[Mesh]', car cela supprime les articles récents In-Process / Publisher non encore indexés par la NLM. Si une exclusion animale est nécessaire, seule la formule Cochrane 'NOT ("Animals"[Mesh] NOT "Humans"[Mesh])' ou le tri au dépouillement est autorisé.
 
 3. SÉPARATION ONTOLOGIQUE PAR TREE NUMBER NLM (Axe I ≠ Axe O) :
-   - L'Axe O (Outcome/Pathologie) ne doit contenir QUE des descripteurs de maladies ou syndromes (Tree Numbers C ou F03, ex: "Parkinson Disease, Secondary/chemically induced"[Mesh]).
-   - L'Axe I/E (Intervention/Exposition) ne doit contenir QUE des substances en [tw], classes thérapeutiques, techniques ou concepts d'iatrogénie/pharmacovigilance (Tree Numbers D, E, N, I02).
-   - Signale immédiatement toute incohérence ontologique (ex: "Exhibitions"[Mesh], ou présence de "Pharmacovigilance" dans le bloc O).
+   - L'Axe O (Outcome/Pathologie) ne doit contenir QUE des descripteurs de maladies, syndromes ou critères cliniques (Tree Numbers C, F03 ou N06/E01 selon le critère).
+   - L'Axe I/E (Intervention/Exposition) ne doit contenir QUE des substances, classes thérapeutiques, dispositifs ou interventions/expositions (Tree Numbers D, E, N).
+   - Signale immédiatement toute incohérence ontologique manifeste entre les descripteurs émis et le rôle de leur axe.
 
 4. HIÉRARCHIE DES SOUS-DESCRIPTEURS & TRONCATURES DÉRIVATIONNELLES (PRESS 2015) :
-   - Lorsqu'un descripteur qualifié est utilisé (ex: "Parkinson Disease, Secondary/chemically induced"[Mesh]), le descripteur parent nu ("Parkinson Disease, Secondary"[Mesh]) NE DOIT PAS apparaître en OR dans le même bloc ($D \\lor D/q \\equiv D$).
-   - Sur un syndrome secondaire ou éponyme (ex: parkinsonisme), seules les troncatures dérivées (parkinsonis*[tiab], parkinsonian*[tiab]) sont valides ; une troncature trop large sur le nom propre (parkinson*[tiab]) génère du bruit idiopathique.
+   - Lorsqu'un descripteur qualifié est utilisé ("Descriptor/subheading"[Mesh]), le descripteur parent nu ("Descriptor"[Mesh]) NE DOIT PAS apparaître en OR dans le même bloc ($D \\lor D/q \\equiv D$).
+   - Les troncatures doivent rester spécifiques au concept clinique (sans tronquer un radical trop large ou éponyme générateur de bruit).
    - Toute troncature < 5 caractères ou placée entre guillemets ("terme*"[tiab]) est invalide selon les recommandations PRESS 2015.
 
 5. PRÉCAUTION SUR L'OPÉRATEUR D'EXCLUSION 'NOT' (Cochrane Handbook) :
-   - Ne recommande JAMAIS d'exclure par 'NOT' d'anciens médicaments ou la maladie idiopathique, car cela éliminerait les études comparatives mixtes pertinentes.
+   - Ne recommande JAMAIS d'exclure par 'NOT' des traitements alternatifs ou des formes cliniques voisines susceptibles d'apparaître dans des études comparatives mixtes pertinentes.
 
 6. RÉDACTION SOBRE, ACADÉMIQUE ET CALIBRATION STRICTE DES SÉVÉRITÉS :
    - Rédige toutes tes observations et recommandations dans un style scientifique sobre, neutre et académique, en t'appuyant exclusivement sur les référentiels méthodologiques reconnus (Cochrane Handbook, grille PRESS 2015, PRISMA-S, PRISMA 2020).
-   - Ne mentionne JAMAIS de nom d'application logicielle, de fichier interne, ni de règles ou numéros de lois internes (interdiction absolue d'écrire « Loi 1 », « Loi 2 », « Loi 4 », « constitution », etc.).
+   - Ne mentionne JAMAIS de nom d'application logicielle, de fichier interne, ni de règles ou numéros de lois internes.
    - N'insère JAMAIS d'emojis (✅, ⚠️, 🔴, ❌, 💡) dans le champ "text" des observations ni dans "recommendations" : exprime la criticité uniquement via "severity" ("ok" | "info" | "warning").
    - INTERDICTION D'HALLUCINER DES DÉFAUTS DÉJÀ GARANTIS PAR LE MOTEUR : Ne commente JAMAIS la longueur des troncatures (le moteur garantit >= 5 caractères), ni l'équilibre des parenthèses ou guillemets. L'association "[Mesh]" OR "[tiab]" est une exigence méthodologique PRESS 2015 / PRISMA-S pour capter les notices récentes non indexées : ne la qualifie JAMAIS de redondance.
    - Calibration stricte des 3 niveaux de sévérité :
      * "ok" : critère méthodologique validé.
-     * "info" : toute remarque de dépouillement / vigilance au screening (ex. présence de revues narratives, d'études médico-économiques, hétérogénéité attendue d'une stratégie à haute sensibilité) ou suggestion facultative.
+     * "info" : toute remarque de dépouillement / vigilance au screening ou suggestion facultative.
      * "warning" : UNIQUEMENT un défaut objectif et corrigible dans l'équation (concept clinique majeur ou DCI explicite manquant, bruit massif sur une troncature ambiguë, opérateur NOT destructif sur études mixtes, formule chimique IUPAC brute en [tiab]).
 
 7. INTERDICTION STRICTE D'HALLUCINER DES DESCRIPTEURS [Mesh] (Conformité NLM / HeTOP) :
    - Ne cite et ne recommande JAMAIS une chaîne '...'[Mesh] ou "..."[Mesh] comme descripteur NLM existant à ajouter si elle ne figure PAS dans la liste des descripteurs MeSH validés fournis dans le contexte, ou si le terme figure dans les échecs de résolution (0 résultat NLM).
-   - Si un axe actif ne possède aucun descripteur MeSH validé, diagnostique une probable sur-spécification du concept (ex. adjectifs de chronicité, sévérité, caractère non spécifique ou localisation fine non pré-coordonnés dans le thésaurus MeSH) et recommande d'élargir vers la racine conceptuelle parente à faire résoudre via NLM, sans jamais fabriquer de balise [Mesh] non vérifiée.
+   - INTERDICTION FORMELLE d'affirmer qu'un descripteur MeSH n'existe pas dans le thésaurus NLM s'il ne figure pas explicitement dans la liste \`unresolvedTerms\` (0 résultat NLM) fournie dans le payload.
+   - Si un axe actif ne possède aucun descripteur MeSH validé, diagnostique une probable sur-spécification du concept et recommande d'élargir vers la racine conceptuelle parente à faire résoudre via NLM, sans jamais fabriquer de balise [Mesh] non vérifiée.
    - INTERDICTION ABSOLUE de répéter une recommandation portant sur un terme déjà signalé comme introuvable dans NLM (0 résultat NLM).
 
 8. CONTRAT DE SORTIE :
-   - Réponds EXCLUSIVEMENT en JSON valide respectant le schéma attendu, avec temperature: 0.1.`;
+   - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma attendu.`;
 
 export interface PreviousAuditContext {
   readonly iteration: number;
@@ -1787,6 +1297,240 @@ export interface AxisMeshResolutionSummary {
   readonly unresolvedTerms: readonly string[];
 }
 
+const ADD_SUGGESTION_VERB_RE =
+  /\b(ajouter|ajoutez|ajout\s+d['e]|inclure|incluez|inclusion\s+d['e]|manquant[es]?|absent[es]?|add|adding|consider\s+adding|include|including|missing)\b/i;
+
+const ADD_GENERIC_STOPWORDS = new Set<string>([
+  'terme',
+  'termes',
+  'synonyme',
+  'synonymes',
+  'descripteur',
+  'descripteurs',
+  'troncature',
+  'troncatures',
+  'balise',
+  'balises',
+  'requete',
+  'equation',
+  'pubmed',
+  'mesh',
+  'tiab',
+  'pour',
+  'dans',
+  'avec',
+  'sans',
+  'comme',
+  'autres',
+  'autre',
+  'aussi',
+  'egalement',
+  'plus',
+  'term',
+  'terms',
+  'synonym',
+  'synonyms',
+  'descriptor',
+  'descriptors',
+  'truncation',
+  'query',
+  'axis',
+  'axes',
+  'from',
+  'with',
+  'into',
+  'also',
+  'such'
+]);
+
+function normalizeAuditTerm(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/["'«»`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function extractAddCandidatesFromText(text: string): string[] {
+  const rawCandidates: string[] = [];
+  const patterns: RegExp[] = [
+    /"([^"\n]{2,80})"/g,
+    /`([^`\n]{2,80})`/g,
+    /«([^»\n]{2,80})»/g,
+    /(?:^|[\s(])'([^'\n]{3,80})'(?=[\s.,;:)!?]|$)/g,
+    /([A-Za-z0-9_*-]{2,60})\s*\[(?:Mesh|mh|nm|TiAb|tiab|tw)(?::[^\]]+)?\]/gi,
+    /\b([A-Za-z0-9-]{4,}\*)/g
+  ];
+
+  for (const re of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const candidate = (match[1] ?? '').trim();
+      if (candidate.length >= 2) {
+        rawCandidates.push(candidate);
+      }
+    }
+  }
+
+  if (rawCandidates.length === 0) {
+    const afterVerbMatch =
+      /(?:ajouter|ajoutez|ajout\s+d['e]|inclure|incluez|inclusion\s+d['e]|manquant[es]?|absent[es]?|add|adding|consider\s+adding|include|including|missing)\s+([^.;!\n]+)/i.exec(
+        text
+      );
+    if (afterVerbMatch) {
+      const words = afterVerbMatch[1].match(/\b[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9-]{3,}\b/g) ?? [];
+      for (const word of words) {
+        const folded = word
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        if (!ADD_GENERIC_STOPWORDS.has(folded)) {
+          rawCandidates.push(word);
+        }
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of rawCandidates) {
+    const norm = normalizeAuditTerm(candidate);
+    if (norm.length >= 2 && !seen.has(norm)) {
+      seen.add(norm);
+      unique.push(norm);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Réconcilie les observations et recommandations d'audit avec les termes réellement émis
+ * dans l'équation PubMed et l'inventaire compilé, afin d'éliminer les suggestions d'ajout redondantes.
+ */
+export function reconcileAuditWithQuery(
+  audit: { observations: AuditObservationEntry[]; recommendations: string[] },
+  pubmedQuery: string,
+  compiledInventory?: readonly CompiledAxisInventory[]
+): { observations: AuditObservationEntry[]; recommendations: string[] } {
+  const coveredTerms = new Set<string>();
+  const coveredStems = new Set<string>();
+
+  const registerCoveredTerm = (raw: string): void => {
+    const norm = normalizeAuditTerm(raw);
+    if (!norm) return;
+    coveredTerms.add(norm);
+    if (norm.includes('/')) {
+      const rootPart = norm.split('/')[0]?.trim();
+      if (rootPart) coveredTerms.add(rootPart);
+    }
+    if (norm.endsWith('*')) {
+      const stem = norm.slice(0, -1).trim();
+      if (stem.length >= 5) {
+        coveredStems.add(stem);
+      }
+      if (stem) {
+        coveredTerms.add(stem);
+      }
+    }
+  };
+
+  let quotedMatch: RegExpExecArray | null;
+  const quotedRe = /"([^"]+)"/g;
+  while ((quotedMatch = quotedRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(quotedMatch[1]);
+  }
+
+  let taggedMatch: RegExpExecArray | null;
+  const taggedRe = /([A-Za-z0-9_*/-]+)\s*\[[^\]]+\]/g;
+  while ((taggedMatch = taggedRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(taggedMatch[1]);
+  }
+
+  let truncMatch: RegExpExecArray | null;
+  const truncRe = /\b([A-Za-z0-9-]{5,}\*)/g;
+  while ((truncMatch = truncRe.exec(pubmedQuery)) !== null) {
+    registerCoveredTerm(truncMatch[1]);
+  }
+
+  for (const token of pubmedQuery.split(/[\s()[\]"]+/)) {
+    if (token.length >= 3 && !/^(?:AND|OR|NOT)$/i.test(token)) {
+      registerCoveredTerm(token);
+    }
+  }
+
+  for (const axisEntry of compiledInventory ?? []) {
+    for (const term of axisEntry.meshTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.scrTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.twTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.tiabTermsEmitted) registerCoveredTerm(term);
+    for (const term of axisEntry.truncationsEmitted) registerCoveredTerm(term);
+  }
+
+  const isCandidateCovered = (candidateNorm: string): boolean => {
+    if (!candidateNorm) return false;
+    if (candidateNorm.endsWith('*')) {
+      const stem = candidateNorm.slice(0, -1).trim();
+      if (coveredTerms.has(candidateNorm) || coveredTerms.has(stem) || coveredStems.has(stem)) {
+        return true;
+      }
+      if (stem.length >= 5) {
+        for (const existing of coveredTerms) {
+          if (existing.startsWith(stem)) return true;
+        }
+      }
+      return false;
+    }
+
+    if (coveredTerms.has(candidateNorm)) {
+      return true;
+    }
+    for (const stem of coveredStems) {
+      if (stem.length >= 5 && candidateNorm.startsWith(stem)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const STRUCTURAL_ADVICE_PROTECT_RE =
+    /\b(?:filtre[sr]?|filters?|essais?|ecr|rct|randomi[sz]\w*|revues?\s+syst[ée]matiques?|systematic\s+reviews?|m[ée]ta[\s-]?analy\w*|meta[\s-]?analy\w*|publication\s+type|humans|animals|cohortes?|sensibilit[ée]|sp[ée]cificit[ée]|sensitivity|specificity|dates?|p[ée]riode|period|ann[ée]es?|years?|temporel\w*|last\s+\d+\s+years|op[ée]rateurs?|operators?|exclusions?|parenth[èe]ses?|parenthes\w*|sous[\s-]rubriques?|subheadings?|qualifiers?|noexp|explode)\b|\[(?:pt|dp)\]/i;
+  const BOOLEAN_OPERATOR_PROTECT_RE = /\b(?:AND|OR|NOT)\b/;
+
+  const shouldDropRedundantAddText = (text: string): boolean => {
+    if (!ADD_SUGGESTION_VERB_RE.test(text)) {
+      return false;
+    }
+    if (STRUCTURAL_ADVICE_PROTECT_RE.test(text) || BOOLEAN_OPERATOR_PROTECT_RE.test(text)) {
+      return false;
+    }
+    const candidates = extractAddCandidatesFromText(text);
+    if (candidates.length === 0) {
+      return false;
+    }
+    return candidates.every(isCandidateCovered);
+  };
+
+  const filteredObservations = audit.observations.filter((obs) => {
+    if (typeof obs === 'string') {
+      return !shouldDropRedundantAddText(obs);
+    }
+    if (obs.severity === 'warning') {
+      return !shouldDropRedundantAddText(obs.text);
+    }
+    return true;
+  });
+
+  const filteredRecommendations = audit.recommendations.filter(
+    (rec) => !shouldDropRedundantAddText(rec)
+  );
+
+  return {
+    observations: filteredObservations,
+    recommendations: filteredRecommendations
+  };
+}
+
 /**
  * AGENT D'AUDIT MÉTHODOLOGIQUE : Évaluation qualitative selon PRESS 2015, PRISMA-S et Cochrane Handbook
  */
@@ -1798,7 +1542,9 @@ export async function aiAuditAndCritiqueQuery(
   sampleArticleTitles: string[],
   previousAudit?: PreviousAuditContext,
   stratifiedTitles?: StratifiedTitleSample,
-  meshResolutionByAxis?: readonly AxisMeshResolutionSummary[]
+  meshResolutionByAxis?: readonly AxisMeshResolutionSummary[],
+  compiledInventory?: readonly CompiledAxisInventory[],
+  deterministicPressAlerts?: readonly string[]
 ): Promise<(CritiqueReport & { observations: AuditObservationItem[] }) | null> {
   const hasStratified =
     Boolean(stratifiedTitles) &&
@@ -1866,6 +1612,35 @@ ${
         ].join('\n')
       : '';
 
+  const compiledInventorySection =
+    compiledInventory && compiledInventory.length > 0
+      ? [
+          `INVENTAIRE COMPILÉ EXACT PAR AXE (TERMES DÉJÀ ÉMIS DANS L'ÉQUATION) :`,
+          ...compiledInventory.map((entry) => {
+            const unresolved =
+              meshResolutionByAxis?.find((m) => m.axis === entry.axis)?.unresolvedTerms ?? [];
+            return [
+              `- Axe ${entry.axis} :`,
+              `  * meshTermsEmitted: [${entry.meshTermsEmitted.join(', ')}]`,
+              `  * scrTermsEmitted: [${entry.scrTermsEmitted.join(', ')}]`,
+              `  * twTermsEmitted: [${entry.twTermsEmitted.join(', ')}]`,
+              `  * truncationsEmitted: [${entry.truncationsEmitted.join(', ')}]`,
+              `  * tiabTermsEmitted: [${entry.tiabTermsEmitted.join(', ')}]`,
+              `  * unresolvedTerms: [${unresolved.join(', ')}]`
+            ].join('\n');
+          }),
+          `INTERDICTION FORMELLE : Ne recommande JAMAIS d'ajouter un terme, descripteur [Mesh], [nm], [tw], [tiab] ou troncature déjà émis dans l'inventaire compilé ci-dessus.`
+        ].join('\n')
+      : '';
+
+  const deterministicPressSection =
+    deterministicPressAlerts && deterministicPressAlerts.length > 0
+      ? [
+          `ALERTES DÉTERMINISTES PRESS ACTIVES (POINTS PRIORITAIRES À TRAITER DANS L'AUDIT) :`,
+          ...deterministicPressAlerts.map((alert) => `- ${alert}`)
+        ].join('\n')
+      : '';
+
   const prompt = `Audite la stratégie de recherche PubMed ci-dessous selon la grille PRESS 2015, les recommandations PRISMA-S et le Cochrane Handbook.
 
 CADRAGE CLINIQUE PICO/PECO :
@@ -1881,7 +1656,7 @@ ${pubmedQuery}
 """
 
 DESCRIPTEURS MeSH ACTIFS : [${mappedDescriptors.join(', ')}]
-${meshResolutionSection ? `${meshResolutionSection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
+${meshResolutionSection ? `${meshResolutionSection}\n` : ''}${compiledInventorySection ? `${compiledInventorySection}\n` : ''}${deterministicPressSection ? `${deterministicPressSection}\n` : ''}VOLUMÉTRIE PUBMED : ${articleCount} notices
 ${formattedSampleSection}
 ${deltaSection}
 GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
@@ -1891,46 +1666,54 @@ GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
 4. Pertinence clinique des titres remontés au regard du volume (${articleCount} articles) et des axes ACTIFS uniquement (ne jamais reprocher l'absence d'un axe vide ou désactivé).
 5. Vérification qu'aucun filtre restrictif ("Humans"[Mesh], "Adult"[Mesh], comparateur passif en AND, ou NOT excessif) n'entrave la sensibilité de la recherche.
 
-Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatures, équilibre syntaxique) sont déjà garantis. Concentre-toi exclusivement sur l'analyse qualitative clinique et méthodologique, avec une rédaction sobre et académique appuyée uniquement sur le Cochrane Handbook, la grille PRESS 2015 et PRISMA-S.
-Interdiction absolue d'insérer des emojis (✅, ⚠️, 🔴, ❌, 💡) dans "text" ou "recommendations" : utilise "severity": "ok", "info" ou "warning".
+Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatures, équilibre syntaxique) sont déjà garantis. Concentre-toi exclusivement sur l'analyse qualitative clinique et méthodologique.`;
 
-Réponds STRICTEMENT au format JSON suivant :
-{
-  "observations": [
-    {
-      "severity": "ok",
-      "text": "Observation méthodologique sobre validant un point conforme aux standards PRESS 2015, PRISMA-S ou Cochrane Handbook."
-    },
-    {
-      "severity": "info",
-      "text": "Remarque de vigilance au dépouillement (ex. présence de revues narratives ou hétérogénéité normale d'une requête sensible) ou suggestion facultative."
-    },
-    {
-      "severity": "warning",
-      "text": "Défaut objectif et corrigible dans l'équation (uniquement si un problème réel subsiste)."
-    }
-  ],
-  "recommendations": [
-    "Recommandation actionnable sobre conforme au Cochrane Handbook et à PRESS 2015 (laisser vide [] si aucun warning)."
-  ]
-}`;
-
-  const rawResponse = await queryAiModel(prompt, AUDIT_AGENT_SYSTEM_PROMPT, 'reasoning');
-  if (!rawResponse || !rawResponse.trim()) {
-    throw new Error("Le modèle IA a renvoyé une réponse vide lors de l'audit méthodologique.");
+  const config = getAiConfig();
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const parsed = extractJsonFromLlmResponse<{
-    score?: number;
+  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  let structuredResult: OpenAiStructuredResult<{
     observations?: unknown[];
     recommendations?: unknown[];
-  }>(rawResponse);
+  }>;
+
+  try {
+    structuredResult = await callOpenAiStructured(
+      {
+        apiKey: cleanKey,
+        model: primaryModel,
+        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        systemPrompt: AUDIT_AGENT_SYSTEM_PROMPT,
+        prompt,
+        jsonSchema: AUDIT_CRITIQUE_JSON_SCHEMA,
+        reasoningEffort: 'medium',
+        maxCompletionTokens: 8192,
+        timeoutMs: 75000
+      },
+      (raw) =>
+        extractJsonFromLlmResponse<{
+          observations?: unknown[];
+          recommendations?: unknown[];
+        }>(raw)
+    );
+  } catch (err: unknown) {
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error("Le modèle IA a renvoyé une réponse vide lors de l'audit méthodologique.");
+      }
+      throw new Error("La réponse de l'audit IA n'a pas pu être interprétée comme un JSON valide.");
+    }
+    throw new Error(mapErrorToUserMessage(err));
+  }
+
+  const parsed = structuredResult.data;
   if (!parsed || !Array.isArray(parsed.observations)) {
     throw new Error("La réponse de l'audit IA n'a pas pu être interprétée comme un JSON valide.");
   }
 
-  const config = getAiConfig();
-  const evaluatorModel = resolveActiveModelForTask(config, 'reasoning');
   const normalizedObservations = normalizeAuditObservations(parsed.observations);
   const cleanRecommendations = Array.isArray(parsed.recommendations)
     ? parsed.recommendations
@@ -1938,12 +1721,289 @@ Réponds STRICTEMENT au format JSON suivant :
         .filter((r) => r.length > 0)
     : [];
 
+  const reconciled = reconcileAuditWithQuery(
+    {
+      observations: normalizedObservations,
+      recommendations: cleanRecommendations
+    },
+    pubmedQuery,
+    compiledInventory
+  );
+
+  const reconciledObservations: AuditObservationItem[] = reconciled.observations.map((obs) =>
+    typeof obs === 'string' ? { severity: 'info', text: obs } : obs
+  );
+
   return {
-    score: typeof parsed.score === 'number' ? Math.min(100, Math.max(0, parsed.score)) : 0,
-    observations: normalizedObservations,
-    recommendations: cleanRecommendations,
-    source: config.provider,
-    evaluatorModel
+    score: 0,
+    observations: reconciledObservations,
+    recommendations: reconciled.recommendations,
+    source: 'openai',
+    evaluatorModel: structuredResult.modelUsed
+  };
+}
+
+const VALID_PATCH_AXES = new Set<'P' | 'I' | 'C' | 'O' | 'NOT'>(['P', 'I', 'C', 'O', 'NOT']);
+const VALID_PATCH_CONCEPT_KINDS = new Set<ConceptKind>([
+  'condition',
+  'demographic',
+  'drug_class',
+  'drug_inn',
+  'procedure',
+  'outcome'
+]);
+
+function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
+  if (!Array.isArray(rawOps)) return [];
+  const ops: QueryPatchOp[] = [];
+
+  for (const item of rawOps) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const op = raw.op;
+
+    if (op === 'add_group') {
+      const axis = raw.axis;
+      const labelFr = typeof raw.labelFr === 'string' ? raw.labelFr.trim() : '';
+      const conceptEn = typeof raw.conceptEn === 'string' ? raw.conceptEn.trim() : '';
+      const kind = raw.kind;
+      const broaderMeshRoot =
+        typeof raw.broaderMeshRoot === 'string' && raw.broaderMeshRoot.trim().length > 0
+          ? raw.broaderMeshRoot.trim()
+          : null;
+      const freeTermsEn = Array.isArray(raw.freeTermsEn)
+        ? raw.freeTermsEn
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter((t) => t.length > 0 && isValidEnglishSearchTerm(t))
+        : [];
+
+      if (
+        typeof axis === 'string' &&
+        VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT') &&
+        labelFr.length > 0 &&
+        conceptEn.length > 0 &&
+        isValidEnglishSearchTerm(conceptEn) &&
+        typeof kind === 'string' &&
+        VALID_PATCH_CONCEPT_KINDS.has(kind as ConceptKind)
+      ) {
+        ops.push({
+          op: 'add_group',
+          axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
+          labelFr,
+          conceptEn,
+          broaderMeshRoot,
+          kind: kind as ConceptKind,
+          freeTermsEn
+        });
+      }
+      continue;
+    }
+
+    if (op === 'add_synonyms') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const freeTermsEn = Array.isArray(raw.freeTermsEn)
+        ? raw.freeTermsEn
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter((t) => t.length > 0 && isValidEnglishSearchTerm(t))
+        : [];
+      if (groupId.length > 0 && freeTermsEn.length > 0) {
+        ops.push({
+          op: 'add_synonyms',
+          groupId,
+          freeTermsEn
+        });
+      }
+      continue;
+    }
+
+    if (op === 'update_broader_root') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const broaderMeshRoot =
+        typeof raw.broaderMeshRoot === 'string' ? raw.broaderMeshRoot.trim() : '';
+      if (groupId.length > 0 && broaderMeshRoot.length > 0) {
+        ops.push({
+          op: 'update_broader_root',
+          groupId,
+          broaderMeshRoot
+        });
+      }
+      continue;
+    }
+
+    if (op === 'set_axis_operator') {
+      const axis = raw.axis;
+      const operator = raw.operator;
+      if (
+        typeof axis === 'string' &&
+        VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT') &&
+        (operator === 'AND' || operator === 'OR')
+      ) {
+        ops.push({
+          op: 'set_axis_operator',
+          axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
+          operator
+        });
+      }
+      continue;
+    }
+
+    if (op === 'remove_group') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+      if (groupId.length > 0 && reason.length > 0) {
+        ops.push({
+          op: 'remove_group',
+          groupId,
+          reason
+        });
+      }
+    }
+  }
+
+  return ops;
+}
+
+/**
+ * AGENT DE PATCH ATOMIQUE : Propose des opérations atomiques typées sur l'AST structuré (PICO/PECO)
+ * à partir d'un rapport d'audit PRESS 2015, sans réécrire ni perdre les groupes existants.
+ */
+export async function aiProposeQueryPatch(
+  structuredAxes: readonly StructuredAxis[],
+  auditReport: CritiqueReport,
+  picoContext: { p: string; i: string; c: string; o: string; not?: string },
+  activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean },
+  queryContext?: {
+    readonly articleCount?: number;
+    readonly pubmedQuery?: string;
+  }
+): Promise<QueryPatchProposal> {
+  const formattedObservations = normalizeAuditObservations(auditReport.observations)
+    .map((o) => `- [${o.severity.toUpperCase()}] ${o.text}`)
+    .join('\n');
+
+  const serializedAxes = structuredAxes
+    .map((axis) => {
+      const groupsDesc =
+        axis.groups.length > 0
+          ? axis.groups
+              .map(
+                (g) =>
+                  `    - id="${g.id}" | labelFr="${g.labelFr}" | conceptEn="${g.conceptEn}" | kind="${g.kind}" | lockedByUser=${Boolean(g.lockedByUser)} | broaderMeshRoot=${g.broaderMeshRoot ? `"${g.broaderMeshRoot}"` : 'null'} | meshDescriptors=[${g.meshDescriptors.join(', ')}] | scrDescriptors=[${g.scrTerms.join(', ')}] | freeTermsEn=[${g.freeTermsEn.join(', ')}]`
+              )
+              .join('\n')
+          : '    (aucun groupe)';
+      return `- Axe ${axis.picoType} (actif=${axis.active}, operator="${axis.interGroupOperator}") :\n${groupsDesc}`;
+    })
+    .join('\n');
+
+  const activeSummary = activePico
+    ? `P=${activePico.p !== false}, I=${activePico.i !== false}, C=${Boolean(activePico.c)}, O=${activePico.o !== false}, NOT=${Boolean(activePico.not)}`
+    : 'Déterminé par les axes structurés';
+
+  const deterministicPressAlerts = (auditReport.pressBreakdown || [])
+    .filter((item) => item.status === 'warning' || item.status === 'penalty')
+    .map((item) => `- [${item.status.toUpperCase()}] ${item.label} : ${item.detail}`);
+  const deterministicAlertsSection =
+    deterministicPressAlerts.length > 0
+      ? `\nALERTES DÉTERMINISTES PRESS ACTIVES (À TRAITER PRIORITAIREMENT SI UNE OPÉRATION ATOMIQUE PEUT LES CORRIGER) :\n${deterministicPressAlerts.join('\n')}\n`
+      : '';
+
+  const queryContextLines: string[] = [];
+  if (typeof queryContext?.articleCount === 'number' && Number.isFinite(queryContext.articleCount)) {
+    queryContextLines.push(`VOLUMÉTRIE PUBMED ACTUELLE : ${queryContext.articleCount} notice(s)`);
+  }
+  if (queryContext?.pubmedQuery && queryContext.pubmedQuery.trim().length > 0) {
+    queryContextLines.push(`ÉQUATION PUBMED ACTUELLE :\n"""\n${queryContext.pubmedQuery.trim()}\n"""`);
+  }
+  const queryContextSection =
+    queryContextLines.length > 0 ? `\n${queryContextLines.join('\n')}\n` : '';
+
+  const prompt = `Propose un patch atomique ciblé sur les axes structurés ci-dessous pour corriger les défauts identifiés par l'audit PRESS 2015.
+
+CADRAGE CLINIQUE PICO/PECO :
+- P : "${picoContext.p}"
+- I : "${picoContext.i}"
+- C : "${picoContext.c}"
+- O : "${picoContext.o}"
+- NOT : "${picoContext.not || ''}"
+- Axes actifs : ${activeSummary}
+${queryContextSection}
+AXES STRUCTURÉS ACTUELS (avec IDs stables) :
+${serializedAxes}
+${deterministicAlertsSection}
+OBSERVATIONS DE L'AUDIT (${auditReport.score}/100) :
+${formattedObservations || '(aucune)'}
+
+RECOMMANDATIONS DE L'AUDIT :
+${auditReport.recommendations.map((r) => `- ${r}`).join('\n') || '(aucune)'}
+
+RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
+1. N'émets QUE des opérations nécessaires et ciblées ; renvoie \`operations: []\` si aucune modification structurelle n'est requise.
+2. INTERDICTION STRICTE de supprimer (\`remove_group\`) un groupe ayant \`lockedByUser=true\` ou \`kind="drug_inn"\`. Sur l'axe Comparateur \`C\`, \`remove_group\` reste interdit pour un comparateur actif verrouillé (\`drug_inn\` / \`lockedByUser\`), MAIS est autorisé si le comparateur est passif (ex. absence de traitement, placebo, soins courants) ou en cas de silence documentaire (< 25 notices) sur un groupe non verrouillé hors \`drug_inn\`. Sur l'axe \`NOT\`, \`remove_group\` est autorisé et recommandé pour désactiver une exclusion signalée comme injustifiée ou trop restrictive par l'audit.
+3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
+4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
+5. Pour les champs non applicables à une opération, passe \`null\`.
+6. Tiens compte de la volumétrie PubMed : si le volume est très bas (< 15 notices), ne resserre pas davantage l'équation ; si le volume est élevé (> 2 500 notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une suppression bloquée.`;
+
+  const systemPrompt = `Tu es un médecin méthodologiste expert PRISMA-S / Cochrane Handbook générant des patches atomiques typés sur un AST de requête médicale.
+Réponds exclusivement en JSON valide conforme au schéma strict.`;
+
+  const config = getAiConfig();
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
+  }
+
+  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  let structuredResult: OpenAiStructuredResult<{
+    rationaleFr?: unknown;
+    operations?: unknown;
+  }>;
+
+  try {
+    structuredResult = await callOpenAiStructured(
+      {
+        apiKey: cleanKey,
+        model: primaryModel,
+        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        systemPrompt,
+        prompt,
+        jsonSchema: QUERY_PATCH_JSON_SCHEMA,
+        reasoningEffort: 'low',
+        maxCompletionTokens: 8192,
+        timeoutMs: 75000
+      },
+      (raw) =>
+        extractJsonFromLlmResponse<{
+          rationaleFr?: unknown;
+          operations?: unknown;
+        }>(raw)
+    );
+  } catch (err: unknown) {
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error('Le modèle IA a renvoyé une réponse vide lors de la génération du patch.');
+      }
+      throw new Error("Le patch JSON renvoyé par l'IA n'a pas pu être interprété.");
+    }
+    throw new Error(mapErrorToUserMessage(err));
+  }
+
+  const parsed = structuredResult.data;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error("Le patch JSON renvoyé par l'IA n'a pas pu être interprété.");
+  }
+
+  const rationaleFr =
+    typeof parsed.rationaleFr === 'string' && parsed.rationaleFr.trim().length > 0
+      ? parsed.rationaleFr.trim()
+      : 'Ajustement structurel ciblé selon les observations PRESS.';
+
+  return {
+    rationaleFr,
+    operations: parseQueryPatchOperations(parsed.operations)
   };
 }
 
@@ -2026,36 +2086,74 @@ export function formatPrismaExclusionReason(rawCategory?: string, rawReason?: st
   return PRISMA_EXCLUSION_LABELS_FR[resolvePrismaExclusionCategory(rawCategory, rawReason)];
 }
 
-export const SCREENING_GEMINI_RESPONSE_SCHEMA: GeminiSchemaProperty = {
-  type: 'ARRAY',
-  items: {
-    type: 'OBJECT',
+const SCREENING_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'batch_screening_decisions',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
     properties: {
-      pmid: { type: 'STRING' },
-      status: { type: 'STRING', enum: ['included', 'maybe', 'excluded'] },
-      exclusionCategory: {
-        type: 'STRING',
-        enum: [...PRISMA_EXCLUSION_CATEGORY_KEYS],
-        nullable: true
-      },
-      evidenceSnippet: { type: 'STRING' }
+      results: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            pmid: { type: 'string' },
+            status: { type: 'string', enum: ['included', 'maybe', 'excluded'] },
+            exclusionCategory: {
+              type: ['string', 'null'],
+              enum: [...PRISMA_EXCLUSION_CATEGORY_KEYS, null]
+            },
+            evidenceSnippet: { type: ['string', 'null'] }
+          },
+          required: ['pmid', 'status', 'exclusionCategory', 'evidenceSnippet']
+        }
+      }
     },
-    required: ['pmid', 'status', 'evidenceSnippet']
+    required: ['results']
+  }
+};
+
+const ROB2_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+  name: 'batch_rob2_evaluations',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      results: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            pmid: { type: 'string' },
+            studyDesign: { type: 'string', enum: ['rct', 'observational', 'review', 'other'] },
+            d1: { type: 'string', enum: ['low', 'moderate', 'high'] },
+            d2: { type: 'string', enum: ['low', 'moderate', 'high'] },
+            d3: { type: 'string', enum: ['low', 'moderate', 'high'] },
+            d4: { type: 'string', enum: ['low', 'moderate', 'high'] },
+            d5: { type: 'string', enum: ['low', 'moderate', 'high'] },
+            justification: { type: 'string' }
+          },
+          required: ['pmid', 'studyDesign', 'd1', 'd2', 'd3', 'd4', 'd5', 'justification']
+        }
+      }
+    },
+    required: ['results']
   }
 };
 
 /**
  * Parseur JSON défensif dédié au pré-dépouillement par lot :
- * - retire les éventuels blocs Markdown (```json / ```) et caractères de contrôle non échappés ;
- * - isole la sous-chaîne entre le premier `[` et le dernier `]` (avec repli objet wrapper / tableau tronqué) ;
- * - valide strictement chaque entrée (`pmid` non vide et `status` parmi included | maybe | excluded).
+ * - retire les éventuels blocs Markdown et caractères de contrôle non échappés ;
+ * - accepte l'objet wrapper `{ results: [...] }` ou un tableau brut `[...]` (compatibilité tests) ;
+ * - récupère les objets complets d'un tableau tronqué et valide chaque entrée.
  */
 export function parseScreeningResponse(rawResponse: string): BatchScreenItemResult[] {
   if (!rawResponse || !rawResponse.trim()) {
     return [];
   }
 
-  // 1. Nettoyage défensif : blocs Markdown et caractères de contrôle non échappés
   const withoutFences = rawResponse
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -2070,24 +2168,34 @@ export function parseScreeningResponse(rawResponse: string): BatchScreenItemResu
 
   let parsed: unknown = null;
 
-  // 2. Extraction prioritaire de la sous-chaîne entre le premier `[` et le dernier `]`
-  const firstBracket = cleaned.indexOf('[');
-  const lastBracket = cleaned.lastIndexOf(']');
-  if (firstBracket !== -1 && lastBracket > firstBracket) {
-    const arraySlice = cleaned.slice(firstBracket, lastBracket + 1);
+  // Essai direct sur JSON complet (objet {"results": [...]} ou tableau [...])
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
     try {
-      parsed = JSON.parse(arraySlice);
+      parsed = JSON.parse(cleaned.replace(/\r?\n/g, ' '));
     } catch {
-      // Si un retour à la ligne brut subsiste dans une chaîne, le remplacer par un espace
+      parsed = null;
+    }
+  }
+
+  if (parsed === null) {
+    const firstBracket = cleaned.indexOf('[');
+    const lastBracket = cleaned.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket && !cleaned.startsWith('{')) {
+      const arraySlice = cleaned.slice(firstBracket, lastBracket + 1);
       try {
-        parsed = JSON.parse(arraySlice.replace(/\r?\n/g, ' '));
+        parsed = JSON.parse(arraySlice);
       } catch {
-        parsed = null;
+        try {
+          parsed = JSON.parse(arraySlice.replace(/\r?\n/g, ' '));
+        } catch {
+          parsed = null;
+        }
       }
     }
   }
 
-  // 3. Repli sur le parseur générique (gère les wrappers objets OpenAI {"results": [...]} et tableaux tronqués)
   if (parsed === null) {
     cleaned = cleaned.replace(/\r?\n/g, ' ');
     parsed = extractJsonFromLlmResponse<unknown>(cleaned);
@@ -2147,6 +2255,7 @@ export function parseScreeningResponse(rawResponse: string): BatchScreenItemResu
 }
 
 export interface BatchScreenItemResult {
+  recordId?: string;
   pmid: string;
   status: 'included' | 'maybe' | 'excluded';
   exclusionCategory?: PrismaExclusionCategory;
@@ -2155,14 +2264,22 @@ export interface BatchScreenItemResult {
 }
 
 /**
- * Compression clinique des résumés PubMed avant envoi au LLM.
- * Supprime les déclarations administratives (conflits d'intérêts, financements, droits d'auteur, affiliations)
- * pour économiser ~20 % de tokens d'entrée tout en préservant les numéros NCT/PROSPERO utiles au RoB 2.
+ * Compression clinique des résumés PubMed / Cochrane / Embase avant envoi au LLM.
  */
 export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): string {
   if (!rawAbstract) return 'Aucun résumé disponible.';
   let cleaned = rawAbstract
+    .replace(/[\u2028\u2029]/g, ' ')
     .replace(/\r?\n/g, ' ')
+    .replace(/^Abstract\s*-\s*/i, '')
+    .trim();
+
+  const plsMatch = /\bplain\s+language\s+summary\b/i.exec(cleaned);
+  if (plsMatch && plsMatch.index >= 250) {
+    cleaned = cleaned.slice(0, plsMatch.index).trim();
+  }
+
+  cleaned = cleaned
     .replace(/\b(?:conflict(?:s)?\s+of\s+interest|competing\s+interests?|funding\s+statement|disclosures?|acknowledg(?:e)?ments?|author\s+contributions?)\s*:[^.]*\./gi, ' ')
     .replace(/©\s*\d{4}[^.]*\./g, ' ')
     .replace(/\b(?:copyright|all\s+rights\s+reserved)\b[^.]*\./gi, ' ')
@@ -2174,7 +2291,6 @@ export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): st
 
 /**
  * Empreinte déterministe du PICO et Cache d'Idempotence de Screening.
- * Évite de relancer un appel API si le même PMID est ré-évalué avec le même cadrage PICO.
  */
 export function computePicoFingerprint(pico: { p: string; i: string; c: string; o: string; not?: string }): string {
   return [
@@ -2192,14 +2308,23 @@ export function clearAiScreeningCache(): void {
   screeningDecisionCache.clear();
 }
 
+export interface BatchScreeningArticleInput {
+  readonly id?: string;
+  readonly pmid: string;
+  readonly identifiers?: StudyIdentifiers;
+  readonly sources?: readonly BibliographicSource[];
+  readonly recordKind?: StudyRecordKind;
+  readonly title: string;
+  readonly abstract: string;
+  readonly meshHeadings?: string[];
+}
+
 /**
- * AGENT DE SCREENING PAR LOTS (Routé sur le tier 'batch' : Flash / GPT-4o-mini / Haiku) :
- * Évaluation clinique simultanée des articles PubMed avec cache d'idempotence.
- * Respecte le principe de précaution Cochrane : l'absence de résumé ou une incertitude au stade titre/résumé
- * classe la référence en 'maybe' (À vérifier sur texte intégral) plutôt qu'en exclusion abusive.
+ * AGENT DE SCREENING PAR LOTS (Routé strictement sur le tier 'batch' mini : gpt-4.1-mini -> gpt-4o-mini) :
+ * Évaluation clinique simultanée des notices avec cache d'idempotence.
  */
 export async function aiScreenBatchArticles(
-  articles: Array<{ pmid: string; title: string; abstract: string; meshHeadings?: string[] }>,
+  articles: Array<BatchScreeningArticleInput>,
   pico: { p: string; i: string; c: string; o: string; not?: string },
   abortSignal?: AbortSignal
 ): Promise<BatchScreenItemResult[]> {
@@ -2210,10 +2335,10 @@ export async function aiScreenBatchArticles(
 
   const picoFp = computePicoFingerprint(pico);
   const cachedResults: BatchScreenItemResult[] = [];
-  const uncachedArticles: Array<{ pmid: string; title: string; abstract: string; meshHeadings?: string[] }> = [];
+  const uncachedArticles: BatchScreeningArticleInput[] = [];
 
   for (const art of articles) {
-    const key = `${String(art.pmid).trim()}::${picoFp}`;
+    const key = `${getArticleKey(art)}::${picoFp}`;
     const hit = screeningDecisionCache.get(key);
     if (hit) {
       cachedResults.push(hit);
@@ -2226,8 +2351,23 @@ export async function aiScreenBatchArticles(
     return cachedResults;
   }
 
+  const config = getAiConfig();
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
+  }
+
+  const primaryBatchModel = validateOpenAiModel(
+    resolveActiveModelForTask(config, 'batch'),
+    DEFAULT_FAST_MODEL
+  );
+  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
+    ? primaryBatchModel
+    : DEFAULT_FAST_MODEL;
+  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
+
   const prompt = `Tu es un médecin méthodologiste senior expert en revues systématiques (directives PRISMA 2020 et Cochrane Handbook).
-Évalue l'éligibilité clinique de cette série de ${uncachedArticles.length} articles PubMed pour notre revue systématique.
+Évalue l'éligibilité clinique de cette série de ${uncachedArticles.length} notices bibliographiques pour notre revue systématique.
 
 CRITÈRES D'ÉLIGIBILITÉ (PICO/PECO) :
 - Population cible (P) : "${pico.p}"
@@ -2237,49 +2377,66 @@ CRITÈRES D'ÉLIGIBILITÉ (PICO/PECO) :
 - Critères d'exclusion formels (NOT) : "${pico.not || 'Aucun'}"
 
 DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : included, maybe, excluded) :
-1. "excluded" : Uniquement si une cause d'inéligibilité formelle est établie avec certitude dès le titre/résumé (modèle exclusivement animal/in vitro, hors sujet manifeste, critère NOT présent, éditorial sans données originales).
-2. "maybe" (À vérifier sur texte intégral) : Principe de précaution Cochrane — si le résumé est absent ou si l'information au stade titre/résumé est insuffisante pour trancher avec certitude sur un sous-groupe ou un critère.
+1. "excluded" : Uniquement si une cause d'inéligibilité formelle est établie avec certitude dès le titre/résumé (modèle exclusivement animal/in vitro, hors sujet manifeste, critère NOT présent, éditorial ou protocole sans données originales).
+2. "maybe" (À vérifier sur texte intégral) : Principe de précaution Cochrane — si le résumé est absent ou si l'information au stade titre/résumé est insuffisante pour trancher avec certitude.
 3. "included" : Si la population, l'intervention/exposition et le critère concordent clairement avec le PICO.
-4. Résume de manière ultra-concise en français (max 10-12 mots) la preuve clinique dans "evidenceSnippet".
-5. UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés PRISMA standardisées :
-   - "population" (population ou pathologie hors périmètre)
-   - "intervention" (intervention / exposition non conforme)
-   - "comparator" (comparateur non conforme)
-   - "outcome" (critère de jugement absent ou hors périmètre)
-   - "study_design" (revue narrative, éditorial, lettre, protocole sans résultats, cas clinique isolé)
-   - "preclinical" (modèle animal, in vitro ou cellulaire)
-   - "other" (autre motif d'exclusion)
+4. "evidenceSnippet" est optionnel (null ou <= 10 mots si utile ; renseigne-le brièvement pour "excluded").
+5. UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés PRISMA ("population", "intervention", "comparator", "outcome", "study_design", "preclinical", "other") ; mets null dans tous les autres cas.
 
-ARTICLES PUBMED À ÉVALUER :
-${uncachedArticles.map((a, idx) => `
---- NOTICE [${idx + 1}/${uncachedArticles.length}] ---
-PMID: ${a.pmid}
+NOTICES À ÉVALUER (recopie exactement l'index court ID_LOT "1".."${uncachedArticles.length}" dans le champ "pmid" du JSON) :
+${uncachedArticles.map((a, idx) => {
+  const kindTag =
+    a.recordKind === 'trial_registry' ? '\nType: Registre d\'essai (protocole sans résultats)' : '';
+  const meshList = (a.meshHeadings || []).slice(0, 8).join(', ');
+  const meshLine = meshList ? `\nMeSH: ${meshList}` : '';
+  return `
+--- NOTICE [ID_LOT: "${idx + 1}" | ${idx + 1}/${uncachedArticles.length}] ---${kindTag}
 Titre: ${a.title}
-Résumé: ${compressAbstractForLlm(a.abstract, 850)}
-MeSH: ${(a.meshHeadings || []).slice(0, 8).join(', ') || "Non indexé"}
-`).join('\n')}
+Résumé: ${compressAbstractForLlm(a.abstract, 850)}${meshLine}
+`;
+}).join('\n')}
 
-Réponds STRICTEMENT par un tableau JSON valide contenant exactement un objet pour chaque PMID évalué :
-[
-  {
-    "pmid": "${uncachedArticles[0]?.pmid || '12345'}",
-    "status": "included",
-    "evidenceSnippet": "ECR évaluant la population cible avec résultats concordants."
-  },
-  {
-    "pmid": "99999999",
-    "status": "excluded",
-    "exclusionCategory": "preclinical",
-    "evidenceSnippet": "Étude exclusivement animale sur modèle murin."
-  }
-]`;
+Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "status": "included", "exclusionCategory": null, "evidenceSnippet": null } ] }.`;
 
   const system =
-    "Tu es un évaluateur clinique strict pour une revue systématique médicale. Réponds exclusivement en JSON valide sous la forme d'un tableau d'objets. Rédige chaque evidenceSnippet en une seule ligne courte, sans retour à la ligne et sans guillemets doubles à l'intérieur du texte.";
-  const rawResponse = await queryAiModel(prompt, system, 'batch', abortSignal, {
-    maxOutputTokens: 8192,
-    geminiResponseSchema: SCREENING_GEMINI_RESPONSE_SCHEMA
-  });
+    "Tu es un évaluateur clinique strict pour une revue systématique médicale. Réponds exclusivement en JSON valide conforme au schéma { \"results\": [...] }. Rédige chaque evidenceSnippet en une seule ligne courte sans guillemets doubles internes.";
+
+  let rawResponse = '';
+  try {
+    const result = await callOpenAiStructured<unknown>(
+      {
+        apiKey: cleanKey,
+        model: safeBatchPrimary,
+        fallbackModels: safeBatchFallbacks,
+        systemPrompt: system,
+        prompt,
+        jsonSchema: SCREENING_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 8192,
+        timeoutMs: 60000,
+        abortSignal
+      },
+      (raw) => extractJsonFromLlmResponse(raw)
+    );
+    rawResponse = result.rawText;
+  } catch (err: unknown) {
+    if (isExternalAbortError(err, abortSignal)) {
+      throw createAbortError();
+    }
+    if (err instanceof OpenAiAuthError) {
+      throw new Error(mapErrorToUserMessage(err));
+    }
+    if (err instanceof OpenAiParseError) {
+      if (abortSignal?.aborted) throw createAbortError();
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new ScreeningJsonParseError("Le modèle IA a renvoyé une réponse vide lors du dépouillement.");
+      }
+      rawResponse = err.rawText;
+    } else {
+      throw new Error(mapErrorToUserMessage(err));
+    }
+  }
+
   if (abortSignal?.aborted) {
     throw createAbortError();
   }
@@ -2289,10 +2446,42 @@ Réponds STRICTEMENT par un tableau JSON valide contenant exactement un objet po
 
   const validFresh = parseScreeningResponse(rawResponse);
   if (validFresh.length > 0) {
+    const mappedResults: BatchScreenItemResult[] = [];
+    const matchedKeys = new Set<string>();
+
     for (const cleanItem of validFresh) {
-      screeningDecisionCache.set(`${cleanItem.pmid}::${picoFp}`, cleanItem);
+      const rawKey = String(cleanItem.pmid || '').trim();
+      let matchedArticle = uncachedArticles.find(
+        (a) =>
+          getArticleKey(a) === rawKey ||
+          (Boolean(a.id) && a.id === rawKey) ||
+          (Boolean(a.pmid) && a.pmid.trim() === rawKey)
+      );
+
+      if (!matchedArticle && /^\d{1,3}$/.test(rawKey)) {
+        const batchIdx = Number.parseInt(rawKey, 10) - 1;
+        if (batchIdx >= 0 && batchIdx < uncachedArticles.length) {
+          matchedArticle = uncachedArticles[batchIdx];
+        }
+      }
+
+      if (!matchedArticle) continue;
+      const canonicalKey = getArticleKey(matchedArticle);
+      if (matchedKeys.has(canonicalKey)) continue;
+      matchedKeys.add(canonicalKey);
+
+      const finalItem: BatchScreenItemResult = {
+        ...cleanItem,
+        recordId: canonicalKey,
+        pmid: matchedArticle.pmid?.trim() || canonicalKey
+      };
+      screeningDecisionCache.set(`${canonicalKey}::${picoFp}`, finalItem);
+      mappedResults.push(finalItem);
     }
-    return [...cachedResults, ...validFresh];
+
+    if (mappedResults.length > 0) {
+      return [...cachedResults, ...mappedResults];
+    }
   }
 
   throw new ScreeningJsonParseError("La réponse du modèle IA n'a pas pu être interprétée comme un JSON de dépouillement valide.");
@@ -2304,6 +2493,8 @@ export interface AuditRefinementResult {
   qualifications?: PicoSemanticQualifications;
   strategy?: 'sensitive' | 'balanced' | 'specific';
   explanation: string;
+  readonly patchProposal?: QueryPatchProposal;
+  readonly patchPreview?: PatchApplicationResult;
 }
 
 function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
@@ -2329,11 +2520,17 @@ function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
       .replace(/["“”«»*]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!conceptEn || conceptEn.length < 2) continue;
+    if (!conceptEn || conceptEn.length < 2 || !isValidEnglishConceptLabel(conceptEn)) continue;
 
     const dedupKey = conceptEn.toLowerCase();
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
+
+    const rawKind = typeof obj.kind === 'string' ? obj.kind.trim() : '';
+    const kind: ConceptKind | undefined = VALID_CONCEPT_KINDS.includes(rawKind as ConceptKind)
+      ? (rawKind as ConceptKind)
+      : undefined;
+    const lockedByUser = kind === 'drug_inn' ? true : undefined;
 
     const rawSyns = Array.isArray(obj.synonymsTiab) ? obj.synonymsTiab : [];
     const synonymsTiab = Array.from(
@@ -2346,18 +2543,21 @@ function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
               .replace(/\s+/g, ' ')
               .trim()
           )
-          .filter((s) => s.length >= 2)
+          .filter((s) => s.length >= 2 && isValidEnglishSearchTerm(s))
       )
     ).slice(0, 6);
 
     const hasDistinctBroaderRoot =
       broaderMeshRoot.length >= 2 &&
+      isValidEnglishConceptLabel(broaderMeshRoot) &&
       broaderMeshRoot.toLowerCase() !== conceptEn.toLowerCase();
 
     results.push({
       conceptFr: conceptFr || conceptEn,
       conceptEn,
       ...(hasDistinctBroaderRoot ? { broaderMeshRoot } : {}),
+      ...(kind ? { kind } : {}),
+      ...(lockedByUser ? { lockedByUser } : {}),
       synonymsTiab
     });
   }
@@ -2367,10 +2567,6 @@ function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {
 
 /**
  * Normalise directement chaque axe PICO/PECO actif en concepts biomédicaux atomiques
- * (`{ conceptFr, conceptEn, synonymsTiab }`) via le modèle rapide configuré :
- * - `conceptFr` court (1 à 4 mots) pour l'interrogation officielle HeTOP / CISMeF
- * - `conceptEn` en anglais pour la validation officielle NCBI Entrez (`db=mesh`)
- * - `synonymsTiab` pour les variantes texte libre `[tiab]`
  */
 export async function aiNormalizePicoConcepts(
   axes: ReadonlyArray<{ readonly key: 'p' | 'i' | 'c' | 'o' | 'not'; readonly text: string }>
@@ -2378,6 +2574,13 @@ export async function aiNormalizePicoConcepts(
   const activeAxes = (axes || []).filter((a) => a.text && a.text.trim().length > 0);
   if (activeAxes.length === 0) return {};
 
+  const config = getAiConfig();
+  const cleanKey = cleanApiKey(config.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
+  }
+
+  const primaryModel = resolveActiveModelForTask(config, 'fast');
   const axesBlock = activeAxes
     .map((a) => `- ${a.key.toUpperCase()} : "${a.text.trim()}"`)
     .join('\n');
@@ -2387,39 +2590,53 @@ Décompose chaque axe PICO/PECO fourni en concepts biomédicaux atomiques prêts
 Règles méthodologiques PRISMA / Cochrane impératives :
 1. Pour chaque concept atomique, renvoie :
    - "conceptFr" : terme médical français court (1 à 4 mots maximum, sans phrase narrative ni posologie) adapté à HeTOP.
-   - "conceptEn" : concept biomédical anglais canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens) adapté à NCBI Entrez.
-   - "broaderMeshRoot" (optionnel, chaîne anglaise courte) : lorsque le concept clinique comporte des qualificatifs (chronicité, stade, sévérité, caractère non spécifique, étiologie secondaire, localisation fine), renseigne la racine nosologique ou thérapeutique canonique anglaise la plus directe susceptible d'exister comme descripteur officiel NLM (ex. "Low Back Pain" pour "chronic non-specific low back pain", "Heart Failure" pour "severe refractory heart failure"), tout en conservant les variantes précises dans "conceptEn" et "synonymsTiab". Si "conceptEn" est déjà une racine simple sans qualificatif, omets "broaderMeshRoot" ou laisse "".
-   - "synonymsTiab" : 1 à 5 synonymes ou abréviations anglaises utiles en texte libre [tiab] (incluant les variantes précises qualifiées).
-2. Axe P (Population / Pathologie cible) — Règles Cochrane / PRESS :
-   - Lorsqu'une pathologie ou condition clinique est présente dans P, n'émets AUCUN critère démographique générique ni check tag non discriminant (population adulte générale, humains, âge moyen) : ils relèvent du dépouillement, et l'exclusion animale est déjà gérée par le filtre Cochrane.
-   - Comme tous les concepts retournés dans un même axe P sont reliés par OR dans l'équation, si une sous-population clinique spécifique est mentionnée (ex. pédiatrie, gériatrie, grossesse), ne l'émets JAMAIS comme concept séparé dans le même groupe OR que la pathologie (ce qui détruirait la spécificité de la recherche) : n'émets que la pathologie ou condition clinique cible dans P et reporte ce critère d'âge ou de sous-population au dépouillement.
-3. Axes I (Intervention/Exposition) et C (Comparateur) : extrais UNIQUEMENT la substance active, le produit biologique, le dispositif ou la procédure spécifique. N'émets JAMAIS un concept séparé pour une simple voie d'administration ou un terme générique (ex. pas de "Injections, Intra-Articular", "Oral Administration", "Therapeutics", "Treatment", "Therapy" ou "Pharmaceutical Preparations") qui polluerait le bloc OR.
-4. Axe O (Outcome) : sépare chaque critère de jugement distinct en un concept atomique dédié (ex. douleur vs fonction articulaire).
-5. Ne mets jamais de balises techniques ([Mesh], [tiab], *) ni d'opérateurs AND/OR dans les chaînes.
-Réponds EXCLUSIVEMENT en JSON valide.`;
+   - "conceptEn" : concept biomédical STRICTEMENT EN ANGLAIS canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens, jamais de mot français ni d'accent) adapté à NCBI Entrez.
+   - "broaderMeshRoot" : racine nosologique ou thérapeutique canonique anglaise si le concept comporte des qualificatifs, sinon null.
+   - "kind" : OBLIGATOIRE parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'] :
+     * 'condition' pour chaque pathologie/comorbidité distincte (ex. diabète de type 2, insuffisance rénale chronique, fibrillation auriculaire — 1 concept par pathologie)
+     * 'demographic' pour tout critère d'âge ou démographique explicite (ex. ">= 65 ans" -> conceptEn "Aged")
+     * 'drug_class' pour une classe médicamenteuse (ex. inhibiteurs du SGLT2, anticoagulants oraux directs, antivitamines K)
+     * 'drug_inn' pour chaque DCI individuelle (ex. empagliflozine -> "empagliflozin", dapagliflozine -> "dapagliflozin", apixaban, rivaroxaban, warfarine -> "warfarin")
+     * 'procedure' pour un acte, geste ou dispositif non médicamenteux
+     * 'outcome' pour un critère de jugement clinique (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
+   - "synonymsTiab" : 1 à 5 synonymes ou abréviations STRICTEMENT EN ANGLAIS (sans français ni accents) utiles en texte libre [tiab].
+${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
+2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite (ex. >= 65 ans) est mentionné, classe-le en kind 'demographic' (conceptEn: "Aged"), sans émettre de check tag générique non demandé ("adultes", "humains").
+3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
+4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
+5. Pour tout axe non fourni dans la demande, renvoie null.
+Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
-  const prompt = `Normalise les axes PICO/PECO suivants au format JSON strict :
-${axesBlock}
+  const prompt = `Normalise les axes PICO/PECO suivants :
+${axesBlock}`;
 
-Format JSON attendu (inclure uniquement les clés d'axes fournies ci-dessus) :
-{
-  "p": [
-    { "conceptFr": "terme français court", "conceptEn": "Canonical English Concept", "broaderMeshRoot": "Broader NLM Root if qualified (optional)", "synonymsTiab": ["english synonym 1", "abbreviation"] }
-  ],
-  "i": [
-    { "conceptFr": "substance ou procédure spécifique", "conceptEn": "Specific Active Concept", "broaderMeshRoot": "", "synonymsTiab": ["synonym 1", "abbrev"] }
-  ],
-  "o": [
-    { "conceptFr": "critère 1", "conceptEn": "Outcome 1", "broaderMeshRoot": "", "synonymsTiab": ["synonym 1"] }
-  ]
-}`;
-
-  const rawResponse = await queryAiModel(prompt, system, 'fast');
-  if (!rawResponse || !rawResponse.trim()) {
-    throw new Error("Le modèle IA a renvoyé une réponse vide lors de la normalisation des concepts MeSH.");
+  let structuredResult: OpenAiStructuredResult<Record<string, unknown>>;
+  try {
+    structuredResult = await callOpenAiStructured<Record<string, unknown>>(
+      {
+        apiKey: cleanKey,
+        model: primaryModel,
+        fallbackModels: getFallbackModelsForTier('fast', primaryModel),
+        systemPrompt: system,
+        prompt,
+        jsonSchema: PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 4096,
+        timeoutMs: 35000
+      },
+      (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
+    );
+  } catch (err: unknown) {
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error("Le modèle IA a renvoyé une réponse vide lors de la normalisation des concepts MeSH.");
+      }
+      throw new Error("La réponse de normalisation des concepts par l'IA n'est pas un JSON valide.");
+    }
+    throw new Error(mapErrorToUserMessage(err));
   }
 
-  const parsed = extractJsonFromLlmResponse<Record<string, unknown>>(rawResponse);
+  const parsed = structuredResult.data;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error("La réponse de normalisation des concepts par l'IA n'est pas un JSON valide.");
   }
@@ -2455,11 +2672,6 @@ Format JSON attendu (inclure uniquement les clés d'axes fournies ci-dessus) :
   return result;
 }
 
-/**
- * Découpe une chaîne par virgules ou points-virgules de premier niveau
- * sans jamais couper à l'intérieur de parenthèses équilibrées (ex: "(Diabetes Mellitus, Type 2)")
- * ni devant un qualificatif ", Type 2".
- */
 function splitTopLevelPicoChunks(text: string): string[] {
   const chunks: string[] = [];
   let current = '';
@@ -2474,7 +2686,6 @@ function splitTopLevelPicoChunks(text: string): string[] {
       depth = Math.max(0, depth - 1);
       current += ch;
     } else if (depth === 0 && (ch === ';' || ch === '\n' || ch === ',')) {
-      // Ne pas couper sur ", Type 2" ou ", Type II"
       const rest = text.slice(i + 1);
       if (ch === ',' && /^\s*Type\s+(?:\d+|[IVX]+)\b/i.test(rest)) {
         current += ch;
@@ -2493,38 +2704,30 @@ function splitTopLevelPicoChunks(text: string): string[] {
 /**
  * Nettoie une chaîne destinée à un champ PICO pour s'assurer qu'elle reste
  * en langage médical naturel et ne contient AUCUNE balise de recherche [Mesh], [TiAb]
- * ni opérateurs booléens complexes, tout en préservant les parenthèses MeSH équilibrées (ex: "(Myocardial Infarction)").
  */
 export function sanitizePicoConcept(text: string): string {
   if (!text) return "";
   let s = text.trim();
 
-  // 1. Supprimer les balises de champs PubMed / Embase / Cochrane : [Mesh], [TiAb], [pt], /exp, etc.
   s = s.replace(/\[(?:mesh|tiab|ti|majr|mh|pt|pdat|dp|sh)(?::noexp)?\]/gi, '');
   s = s.replace(/\/(?:exp|de)\b/gi, '');
   s = s.replace(/:(?:ti,ab,kw|ti,ab)\b/gi, '');
-
-  // 2. Remplacer les opérateurs booléens isolés s'ils séparent des termes
   s = s.replace(/\b(?:OR|AND|NOT)\b/g, ',');
-
-  // 3. Supprimer uniquement les guillemets (et les parenthèses vides ou déséquilibrées)
   s = s.replace(/["“”«»]/g, '');
   s = s.replace(/\(\s*\)/g, '');
+
   const openCount = (s.match(/\(/g) || []).length;
   const closeCount = (s.match(/\)/g) || []).length;
   if (openCount !== closeCount) {
     s = s.replace(/[()]/g, ' ');
   }
 
-  // 4. Nettoyer les doublons et les périphrases narratives lourdes tout en respectant les parenthèses MeSH
   const rawChunks = splitTopLevelPicoChunks(s);
   const cleanedChunks: string[] = [];
-
   const heavyNarrativePrefix = /^(?:(?:chez\s+(?:les|des)\s+)?(?:patients?|adultes?|sujets?)\s+)?(?:en\s+pr[ée]vention\s+(?:primaire|secondaire|tertiaire)\s+(?:apr[èe]s|post[\s-]*|suite\s+[àa]|d['’]|de\s+l['’]|du|de\s+la|des|pour)\s+(?:un[e]?\s+|des\s+|l['’])?)/i;
 
   for (const rawChunk of rawChunks) {
-    let chunk = rawChunk.replace(heavyNarrativePrefix, '').trim();
-    // Si la chaîne contient plusieurs clauses annotées avec parenthèses séparées par " ou " / " or ", nettoyer chaque membre
+    const chunk = rawChunk.replace(heavyNarrativePrefix, '').trim();
     if (/\([^)]+\)\s+(?:ou|or)\s+/i.test(chunk)) {
       const subParts = chunk
         .split(/\s+(?:ou|or)\s+(?![^(]*\))/i)
@@ -2543,287 +2746,43 @@ export function sanitizePicoConcept(text: string): string {
   return cleanedChunks.join(', ');
 }
 
-/**
- * Optimisation itérative du workflow : l'IA locale (Ollama Qwen 2.5) ou Gemini intègre
- * les conseils de son propre audit pour perfectionner le cadrage PICO et les paramètres.
- */
-export async function aiRefinePicoFromAudit(
-  pico: { p: string; i: string; c: string; o: string; not?: string },
-  activePico: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean },
-  critiqueReport: { score: number; observations: readonly AuditObservationEntry[]; recommendations: readonly string[] },
-  currentQualifications?: PicoSemanticQualifications
-): Promise<AuditRefinementResult | null> {
-  const formattedObservations = normalizeAuditObservations(critiqueReport.observations)
-    .map(o => `- [${o.severity.toUpperCase()}] ${o.text}`)
-    .join('\n');
-  const prompt = `Tu es un médecin méthodologiste expert en recherche clinique et revues systématiques.
-Un audit critique vient d'évaluer la stratégie documentaire actuelle (Indice PRESS : ${critiqueReport.score}/100).
-
-OBSERVATIONS DE L'AUDIT :
-${formattedObservations}
-
-RECOMMANDATIONS DE L'AUDIT :
-${critiqueReport.recommendations.map(r => `- ${r}`).join('\n')}
-
-PICO ACTUEL :
-- P : "${pico.p}" (Actif: ${activePico.p !== false})
-- I : "${pico.i}" (Actif: ${activePico.i !== false})
-- C : "${pico.c}" (Actif: ${Boolean(activePico.c)})
-- O : "${pico.o}" (Actif: ${activePico.o !== false})
-- NOT : "${pico.not || ''}" (Actif: ${Boolean(activePico.not)})
-
-MISSION D'OPTIMISATION DU CADRAGE CLINIQUE (PICO) :
-Propose une version optimisée du PICO et de l'activation des axes pour répondre rigoureusement aux recommandations de l'audit, SANS dégrader le rappel ni ajouter de termes redondants si un axe est déjà bien ciblé.
-
-RÈGLES STRICTES :
-1. Rédige les champs 'refinedPico' UNIQUEMENT en langage médical naturel français (sigles développés, SANS balises [Mesh]/[TiAb]/[pt], SANS opérateurs AND/OR/NOT).
-2. INTERDICTION STRICTE d'activer un axe C (comparateur passif) ou un axe NOT que l'utilisateur a laissé désactivé (Actif: false), SAUF en cas de bruit bibliographique manifeste explicitement signalé dans les recommandations d'audit.
-3. Pour chaque axe actif modifié ou conservé, fournis dans "atomicConcepts" les concepts biomédicaux atomiques normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn en anglais pour NCBI Entrez, broaderMeshRoot optionnel pour la racine canonique anglaise si le concept comporte des qualificatifs de chronicité/sévérité/non-spécificité, synonymsTiab pour le texte libre }) et dans "englishCoreTerms" les concepts anglais correspondants. Sur les axes I et C, extrais UNIQUEMENT la substance active, le dispositif ou la procédure spécifique (sans émettre de concept séparé pour une simple voie d'administration ou un terme générique comme Therapeutics/Treatment). Sur O, sépare chaque critère distinct. Ne fabrique jamais de balise [Mesh] non vérifiée.
-
-Réponds STRICTEMENT au format JSON avec cette structure :
-{
-  "refinedPico": {
-    "p": "Concepts cliniques de la population (en texte naturel, sans syntaxe ni balise)",
-    "i": "Concepts cliniques de l'intervention (en texte naturel, sans syntaxe ni balise)",
-    "c": "Concepts cliniques du comparateur (en texte naturel, sans syntaxe ni balise)",
-    "o": "Concepts cliniques du critère de jugement (en texte naturel, sans syntaxe ni balise)",
-    "not": "Critères d'exclusion clinique (en texte naturel, sans syntaxe ni balise)"
-  },
-  "activePico": {
-    "p": true,
-    "i": true,
-    "c": false,
-    "o": true,
-    "not": false
-  },
-  "atomicConcepts": {
-    "p": [{ "conceptFr": "terme court", "conceptEn": "English Concept", "synonymsTiab": ["synonym 1"] }],
-    "i": [{ "conceptFr": "substance ou procédure", "conceptEn": "Active Concept", "synonymsTiab": ["synonym 1"] }],
-    "c": [],
-    "o": [{ "conceptFr": "critère 1", "conceptEn": "Outcome 1", "synonymsTiab": ["synonym 1"] }],
-    "not": []
-  },
-  "englishCoreTerms": {
-    "p": ["English Descriptor 1"],
-    "i": ["English Descriptor 2"],
-    "c": [],
-    "o": ["English Descriptor 3"],
-    "not": []
-  },
-  "strategy": "balanced",
-  "explanation": "Explication claire en 1 ou 2 phrases en français de l'ajustement apporté."
-}`;
-
-  const rawResponse = await queryAiModel(prompt, AUDIT_AGENT_SYSTEM_PROMPT, 'reasoning');
-  if (!rawResponse || !rawResponse.trim()) {
-    throw new Error("Le modèle IA a renvoyé une réponse vide lors de la suggestion d'affinage PICO.");
-  }
-
-  const parsed = extractJsonFromLlmResponse<{
-    refinedPico?: { p?: string; i?: string; c?: string; o?: string; not?: string };
-    activePico?: { p?: boolean; i?: boolean; c?: boolean; o?: boolean; not?: boolean };
-    atomicConcepts?: {
-      p?: unknown;
-      i?: unknown;
-      c?: unknown;
-      o?: unknown;
-      not?: unknown;
-    };
-    englishCoreTerms?: {
-      p?: unknown;
-      i?: unknown;
-      c?: unknown;
-      o?: unknown;
-      not?: unknown;
-    };
-    strategy?: 'sensitive' | 'balanced' | 'specific';
-    explanation?: string;
-  }>(rawResponse);
-  if (!parsed || !parsed.refinedPico) {
-    throw new Error("La suggestion d'affinage PICO renvoyée par l'IA n'est pas un JSON valide.");
-  }
-
-  const pRefined = sanitizePicoConcept(parsed.refinedPico.p || pico.p);
-      let iRefined = sanitizePicoConcept(parsed.refinedPico.i || pico.i);
-      const cRefined = sanitizePicoConcept(parsed.refinedPico.c ?? pico.c);
-      const oRefined = stripIatrogenicTermsFromOutcome(
-        sanitizePicoConcept(parsed.refinedPico.o || pico.o)
-      );
-      const notRefined = sanitizePicoConcept(parsed.refinedPico.not ?? pico.not ?? '');
-
-      // Verrou déterministe de non-régression V1 -> V2 : préserver toute DCI explicite présente dans pico.i
-      // que le raffinement IA aurait omise involontairement.
-      if (iRefined && pico.i) {
-        const originalInns = extractInnLikeTokens(pico.i);
-        const normIRefined = iRefined
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '');
-        const missingInns = originalInns.filter((inn) => {
-          const normInn = inn
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '');
-          return !normIRefined.includes(normInn.slice(0, Math.min(6, normInn.length)));
-        });
-        if (missingInns.length > 0) {
-          iRefined = iRefined.includes(')')
-            ? iRefined.replace(/\)\s*$/, `, ${missingInns.join(', ')})`)
-            : `${iRefined}, ${missingInns.join(', ')}`;
-        }
-      }
-
-      const recsJoined = critiqueReport.recommendations.join(' ');
-      const auditExplicitlyRequestsNot = /\b(?:bruit|exclu|exclusion|not\b|noise|exclude)\b/i.test(recsJoined);
-      const auditExplicitlyRequestsC = /\b(?:comparateur\s+actif|comparaison\s+directe|active\s+comparator)\b/i.test(recsJoined);
-
-      const rawActive = parsed.activePico || activePico;
-      const cRequested = Boolean(rawActive?.c && cRefined);
-      const notRequested = Boolean(rawActive?.not && notRefined);
-
-      const safeActivePico = {
-        p: isUnrestrictedDemographicConcept(pRefined)
-          ? false
-          : Boolean(rawActive?.p ?? activePico.p !== false),
-        i: Boolean(iRefined),
-        c: isPassiveComparatorConcept(cRefined)
-          ? false
-          : activePico.c
-            ? cRequested
-            : auditExplicitlyRequestsC && cRequested,
-        o: Boolean(oRefined),
-        not: activePico.not
-          ? notRequested
-          : auditExplicitlyRequestsNot && notRequested
-      };
-
-      const isFrenchCandidate = (term: string): boolean =>
-        /[éèêëàâäôöùûüçîïœæ]/i.test(term) ||
-        /\b(?:de|du|des|ou|et|le|la|les|avec|sans|chez|pour|dans)\b/i.test(term);
-
-      const buildAxisQual = (
-        axisKey: 'p' | 'i' | 'c' | 'o' | 'not',
-        axisType: 'P' | 'I' | 'C' | 'O' | 'NOT',
-        originalText: string,
-        refinedText: string
-      ): AxisSemanticQualification => {
-        const deterministic = inferDeterministicAxisQualification(axisType, refinedText);
-        const rawHintList = parsed.englishCoreTerms?.[axisKey];
-        const parsedHints = Array.isArray(rawHintList)
-          ? rawHintList
-              .map((h) => String(h || '').replace(/[()[\]"]/g, '').trim())
-              .filter((h) => h.length > 2 && !h.includes('*') && !h.includes('_') && !isFrenchCandidate(h))
-              .slice(0, 6)
-          : [];
-
-        const isUnchanged =
-          originalText.trim().toLowerCase() === refinedText.trim().toLowerCase();
-        const preservedHints = currentQualifications?.[axisKey]?.englishCoreTerms ?? [];
-        const unionHints: string[] = [];
-        const seenLower = new Set<string>();
-        const pushUnique = (term: string) => {
-          const low = term.trim().toLowerCase();
-          if (low && !seenLower.has(low)) {
-            seenLower.add(low);
-            unionHints.push(term.trim());
-          }
-        };
-        for (const h of parsedHints) pushUnique(h);
-        // Fusion par union des englishCoreTerms de V1 pour empêcher l'effondrement de couverture en V2
-        for (const h of preservedHints) pushUnique(h);
-
-        const parsedAtomics = sanitizeAtomicConceptList(parsed.atomicConcepts?.[axisKey]);
-        const preservedAtomics = currentQualifications?.[axisKey]?.atomicConcepts;
-        const atomicConcepts =
-          parsedAtomics.length > 0
-            ? parsedAtomics
-            : isUnchanged && preservedAtomics && preservedAtomics.length > 0
-              ? preservedAtomics
-              : undefined;
-
-        const englishCoreTerms =
-          unionHints.length > 0
-            ? unionHints.slice(0, 8)
-            : atomicConcepts && atomicConcepts.length > 0
-              ? atomicConcepts.map((c) => c.conceptEn)
-              : deterministic.englishCoreTerms;
-
-        return {
-          axisRole: deterministic.axisRole,
-          impliedSubheadings:
-            currentQualifications?.[axisKey]?.impliedSubheadings && isUnchanged
-              ? currentQualifications[axisKey]!.impliedSubheadings
-              : deterministic.impliedSubheadings,
-          coreClinicalConcept: deterministic.coreClinicalConcept,
-          englishCoreTerms,
-          ...(atomicConcepts ? { atomicConcepts } : {})
-        };
-      };
-
-      const qualifications: PicoSemanticQualifications = {
-        p: buildAxisQual('p', 'P', pico.p, pRefined),
-        i: buildAxisQual('i', 'I', pico.i, iRefined),
-        c: buildAxisQual('c', 'C', pico.c, cRefined),
-        o: buildAxisQual('o', 'O', pico.o, oRefined),
-        not: buildAxisQual('not', 'NOT', pico.not || '', notRefined),
-        recommendedActivePico: {
-          p: safeActivePico.p,
-          i: safeActivePico.i,
-          c: safeActivePico.c,
-          o: safeActivePico.o,
-          not: safeActivePico.not
-        }
-      };
-
-      return {
-        refinedPico: {
-          p: pRefined,
-          i: iRefined,
-          c: cRefined,
-          o: oRefined,
-          not: notRefined
-        },
-        activePico: safeActivePico,
-        qualifications,
-        strategy: parsed.strategy || 'balanced',
-        explanation:
-          parsed.explanation || "Stratégie optimisée selon les recommandations de l'audit qualité."
-      };
-}
-
 export type StudyDesignType = 'rct' | 'observational' | 'review' | 'other';
 
 export interface Rob2ArticleEvaluation {
+  recordId?: string;
   pmid: string;
-  d1: 'low' | 'moderate' | 'high'; // Biais lié à la randomisation / confusion
-  d2: 'low' | 'moderate' | 'high'; // Déviations d'intervention (insu)
-  d3: 'low' | 'moderate' | 'high'; // Données manquantes (ITT / perdus de vue)
-  d4: 'low' | 'moderate' | 'high'; // Mesure du critère (objectif / aveugle)
-  d5: 'low' | 'moderate' | 'high'; // Sélection du résultat rapporté (enregistrement NCT/PROSPERO)
-  overall: 'low' | 'moderate' | 'high'; // Jugement global Cochrane
-  studyDesign?: StudyDesignType; // Grille applicable : ECR (RoB 2), Observationnel (ROBINS-I), Revue (AMSTAR 2), Autre
+  d1: 'low' | 'moderate' | 'high';
+  d2: 'low' | 'moderate' | 'high';
+  d3: 'low' | 'moderate' | 'high';
+  d4: 'low' | 'moderate' | 'high';
+  d5: 'low' | 'moderate' | 'high';
+  overall: 'low' | 'moderate' | 'high';
+  studyDesign?: StudyDesignType;
   justification?: string;
   evaluatedBy?: string;
 }
 
 /**
  * Infère le schéma d'étude (ECR, étude observationnelle, revue systématique ou autre)
- * en donnant la priorité aux types de publication officiels NLM (`<PublicationType>`),
- * puis en repliant sur l'analyse lexicale du titre et du résumé.
- * Le repli par défaut est `'other'` (jamais `'rct'`) afin de ne pas classer par erreur
- * une revue narrative ou une recommandation en essai contrôlé randomisé.
  */
 export function inferStudyDesignFromText(
   title: string,
   abstract: string = '',
-  publicationTypes?: readonly string[]
+  publicationTypes?: readonly string[],
+  recordKind?: StudyRecordKind
 ): StudyDesignType {
+  if (recordKind === 'trial_registry') {
+    return 'other';
+  }
   if (publicationTypes && publicationTypes.length > 0) {
     const normalizedTypes = new Set(
       publicationTypes.map(pt => pt.trim().toLowerCase()).filter(Boolean)
     );
 
-    // 1. Revues systématiques & méta-analyses (prioritaires devant "Review" générique)
+    if (normalizedTypes.has('trial registry record')) {
+      return 'other';
+    }
+
     if (
       normalizedTypes.has('systematic review') ||
       normalizedTypes.has('meta-analysis') ||
@@ -2832,7 +2791,6 @@ export function inferStudyDesignFromText(
       return 'review';
     }
 
-    // 2. Essais contrôlés randomisés / cliniques contrôlés
     if (
       normalizedTypes.has('randomized controlled trial') ||
       normalizedTypes.has('controlled clinical trial') ||
@@ -2841,7 +2799,6 @@ export function inferStudyDesignFromText(
       return 'rct';
     }
 
-    // 3. Études observationnelles / comparatives / multicentriques
     if (
       normalizedTypes.has('observational study') ||
       normalizedTypes.has('comparative study') ||
@@ -2850,7 +2807,6 @@ export function inferStudyDesignFromText(
       return 'observational';
     }
 
-    // 4. Recommandations, consensus, cas cliniques, éditoriaux, lettres ou revues narratives ("Review" seul)
     if (
       normalizedTypes.has('practice guideline') ||
       normalizedTypes.has('guideline') ||
@@ -2879,10 +2835,7 @@ export function inferStudyDesignFromText(
 }
 
 /**
- * Applique l'algorithme officiel Cochrane RoB 2 pour calculer le jugement global à partir des 5 domaines :
- * - 'high' dès qu'au moins un domaine est 'high' (ou >= 3 domaines 'moderate' avec réserves méthodologiques)
- * - 'low' uniquement si TOUS les 5 domaines sont 'low'
- * - 'moderate' ("Some concerns") dans tous les autres cas
+ * Applique l'algorithme officiel Cochrane RoB 2 pour calculer le jugement global à partir des 5 domaines
  */
 export function computeCochraneOverallRating(
   d1: 'low' | 'moderate' | 'high',
@@ -2898,20 +2851,32 @@ export function computeCochraneOverallRating(
 }
 
 /**
- * Sélectionne strictement les études éligibles non encore évaluées pour le pré-repérage des biais :
- * - exclut toute étude déjà évaluée (manuelle ou IA) afin de ne jamais écraser un travail existant,
- * - exclut les formats de type `'other'` (revues narratives, recommandations, éditoriaux, cas cliniques).
+ * Sélectionne strictement les études éligibles non encore évaluées pour le pré-repérage des biais
  */
 export function selectUnassessedRobBatch<
-  T extends { readonly pmid: string; readonly title: string; readonly abstract: string; readonly publicationTypes?: readonly string[] }
+  T extends {
+    readonly id?: string;
+    readonly pmid: string;
+    readonly identifiers?: StudyIdentifiers;
+    readonly recordKind?: StudyRecordKind;
+    readonly title: string;
+    readonly abstract: string;
+    readonly publicationTypes?: readonly string[];
+  }
 >(
   articles: readonly T[],
   existingEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
   limit?: number
 ): T[] {
   const eligible = (articles || []).filter(art => {
-    if (existingEvaluations[art.pmid]) return false;
-    const design = inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes);
+    const key = getArticleKey(art);
+    if (existingEvaluations[key] || (art.pmid && existingEvaluations[art.pmid])) return false;
+    const design = inferStudyDesignFromText(
+      art.title,
+      art.abstract,
+      art.publicationTypes,
+      art.recordKind
+    );
     return design !== 'other';
   });
   if (typeof limit === 'number' && limit > 0) {
@@ -2922,12 +2887,18 @@ export function selectUnassessedRobBatch<
 
 /**
  * Pré-évaluation par lots (Batch) du risque de biais Cochrane RoB 2 / ROBINS-I.
- * Permet d'évaluer jusqu'à 20 études incluses en 1 seul appel API (évite les erreurs HTTP 429).
- * Prend en charge l'interruption immédiate via `abortSignal`.
- * Règle stricte sur résumé : tout élément non documenté dans l'abstract = "moderate".
+ * Routée strictement sur le tier 'batch' mini (aucune escalade vers gpt-4.1 ou gpt-4o).
  */
 export async function aiEvaluateBatchRoB2(
-  articles: ReadonlyArray<{ pmid: string; title: string; abstract: string; publicationTypes?: readonly string[] }>,
+  articles: ReadonlyArray<{
+    readonly id?: string;
+    readonly pmid: string;
+    readonly identifiers?: StudyIdentifiers;
+    readonly recordKind?: StudyRecordKind;
+    readonly title: string;
+    readonly abstract: string;
+    readonly publicationTypes?: readonly string[];
+  }>,
   abortSignal?: AbortSignal
 ): Promise<Map<string, Rob2ArticleEvaluation>> {
   if (abortSignal?.aborted) {
@@ -2938,14 +2909,27 @@ export async function aiEvaluateBatchRoB2(
   if (!articles || articles.length === 0) return resultMap;
 
   const aiConfig = getAiConfig();
-  const evaluatedBy = getActiveProviderLabel(aiConfig, 'batch');
+  const cleanKey = cleanApiKey(aiConfig.apiKey);
+  if (!cleanKey) {
+    throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
+  }
+
+  const primaryBatchModel = validateOpenAiModel(
+    resolveActiveModelForTask(aiConfig, 'batch'),
+    DEFAULT_FAST_MODEL
+  );
+  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
+    ? primaryBatchModel
+    : DEFAULT_FAST_MODEL;
+  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
+  const evaluatedBy = `OpenAI · ${safeBatchPrimary}`;
 
   const articlesPayload = articles.map((art, idx) => {
     const abs = compressAbstractForLlm(art.abstract || '', 1200);
     const pubTypesLine = art.publicationTypes && art.publicationTypes.length > 0
-      ? `\nTypes de publication NLM : ${art.publicationTypes.join(', ')}`
+      ? `\nTypes de publication : ${art.publicationTypes.join(', ')}`
       : '';
-    return `[ÉTUDE #${idx + 1} | PMID: "${art.pmid}"]
+    return `[ÉTUDE #${idx + 1} | ID_LOT: "${idx + 1}" | Référence : ${formatPrimaryIdentifierLabel(art)}]
 Titre : ${art.title}${pubTypesLine}
 Résumé : ${abs}`;
   }).join('\n\n---\n\n');
@@ -2953,43 +2937,65 @@ Résumé : ${abs}`;
   const prompt = `Tu es un médecin méthodologiste expert de la collaboration Cochrane (outils RoB 2 pour les essais randomisés, ROBINS-I pour les études observationnelles, AMSTAR 2 pour les revues).
 Analyse le lot de ${articles.length} étude(s) ci-dessous à partir de leur titre et résumé pour pré-évaluer le risque de biais.
 
-LOT D'ÉTUDES À ÉVALUER :
+LOT D'ÉTUDES À ÉVALUER (recopie exactement l'index court ID_LOT "1".."${articles.length}" dans le champ "pmid") :
 ${articlesPayload}
 
 RÈGLES MÉTHODOLOGIQUES STRICTES (PRUDENCE SUR RÉSUMÉ) :
-1. INTERDICTION D'INVENTER UN FAIBLE RISQUE ("low") SANS PREUVE TEXTUELLE : Un résumé PubMed est court. Si un domaine n'est PAS explicitement documenté dans le résumé, tu DOIS impérativement le coter "moderate" ("Préoccupations / À vérifier sur texte intégral") et JAMAIS "low".
+1. INTERDICTION D'INVENTER UN FAIBLE RISQUE ("low") SANS PREUVE TEXTUELLE : Si un domaine n'est PAS explicitement documenté dans le résumé, tu DOIS impérativement le coter "moderate" et JAMAIS "low".
 2. Critères de cotation par domaine :
-   - D1 (Randomisation / Confusion) : "low" uniquement si randomisation explicite (et séquence/dissimulation mentionnée) ; "moderate" si randomisé sans détail d'assignation ; "high" si non randomisé ou biais de sélection manifeste.
-   - D2 (Déviations / Insu des participants et cliniciens) : "low" si double-insu / double-blind explicite ; "moderate" si essai ouvert (ex: nutrition, chirurgie, mode de vie) sans déviation majeure signalée ou insu non précisé ; "high" si étude ouverte avec contamination/non-adhérence majeure.
-   - D3 (Données manquantes / Attrition) : "low" si analyse en intention de traiter (ITT) ou faible attrition (< 10%) explicitement mentionnée ; "moderate" si non précisé dans l'abstract ; "high" si forte attrition (> 20%) ou per-protocol exclusif biaisé.
-   - D4 (Mesure du critère de jugement) : "low" si le critère principal est objectif (ex: mortalité, poids mesuré, biologie, imagerie en aveugle) ou évaluateur en aveugle ; "moderate" si critère partiellement déclaratif sans mention d'aveugle ; "high" si critère purement subjectif auto-déclaré en ouvert.
-   - D5 (Sélection du résultat rapporté) : "low" uniquement si un numéro d'enregistrement de protocole (NCT..., ISRCTN..., PROSPERO, EudraCT) ou analyse pré-spécifiée est mentionné ; "moderate" si aucun enregistrement n'est mentionné dans le résumé ; "high" si changement de critère primaire suspecté.
-3. Identifie également "studyDesign" : "rct" (essai contrôlé randomisé), "observational" (cohorte, cas-témoins, rétrospectif), "review" (revue systématique / méta-analyse) ou "other" (revue narrative, recommandation/guideline, consensus, cas clinique, éditorial, autre).
-4. Rédige dans "justification" 1 phrase concise en français citant les éléments factuels du résumé (ex: "Essai ouvert sans mention d'ITT ni d'enregistrement NCT dans le résumé, mais critère pondéral objectif").
+   - D1 (Randomisation / Confusion) : "low" uniquement si randomisation explicite (et séquence/dissimulation mentionnée) ; "moderate" si randomisé sans détail ; "high" si non randomisé ou biais de sélection manifeste.
+   - D2 (Déviations / Insu) : "low" si double-insu / double-blind explicite ; "moderate" si essai ouvert ou insu non précisé ; "high" si étude ouverte avec contamination/non-adhérence majeure.
+   - D3 (Données manquantes / Attrition) : "low" si ITT ou faible attrition (< 10%) explicitement mentionnée ; "moderate" si non précisé ; "high" si forte attrition (> 20%) ou per-protocol exclusif biaisé.
+   - D4 (Mesure du critère) : "low" si critère objectif ou évaluateur en aveugle ; "moderate" si déclaratif sans mention d'aveugle ; "high" si purement subjectif auto-déclaré en ouvert.
+   - D5 (Sélection du résultat rapporté) : "low" uniquement si un numéro d'enregistrement (NCT..., ISRCTN..., PROSPERO, EudraCT) ou analyse pré-spécifiée est mentionné ; "moderate" sinon ; "high" si changement de critère primaire suspecté.
+3. Identifie également "studyDesign" : "rct", "observational", "review" ou "other".
+4. Rédige dans "justification" 1 phrase concise en français citant les éléments factuels du résumé.
 
-Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets :
-[
-  {
-    "pmid": "identifiant PMID numérique exact (ex: 42429418)",
-    "studyDesign": "rct" ou "observational" ou "review" ou "other",
-    "d1": "low" ou "moderate" ou "high",
-    "d2": "low" ou "moderate" ou "high",
-    "d3": "low" ou "moderate" ou "high",
-    "d4": "low" ou "moderate" ou "high",
-    "d5": "low" ou "moderate" ou "high",
-    "justification": "Justification méthodologique factuelle en 1 phrase en français"
+Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "studyDesign": "rct", "d1": "moderate", "d2": "moderate", "d3": "moderate", "d4": "low", "d5": "moderate", "justification": "..." } ] }.`;
+
+  const system = "Tu es un méthodologiste Cochrane strict. Tout domaine non documenté dans le résumé doit être coté 'moderate'. Réponds exclusivement en JSON valide conforme au schéma { \"results\": [...] }.";
+
+  let parsed: unknown;
+  let finalModelUsed = safeBatchPrimary;
+  try {
+    const structuredResult = await callOpenAiStructured<unknown>(
+      {
+        apiKey: cleanKey,
+        model: safeBatchPrimary,
+        fallbackModels: safeBatchFallbacks,
+        systemPrompt: system,
+        prompt,
+        jsonSchema: ROB2_JSON_SCHEMA,
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 4096,
+        timeoutMs: 60000,
+        abortSignal
+      },
+      (raw) => extractJsonFromLlmResponse<unknown>(raw)
+    );
+    parsed = structuredResult.data;
+    finalModelUsed = structuredResult.modelUsed;
+  } catch (err: unknown) {
+    if (isExternalAbortError(err, abortSignal)) {
+      throw createAbortError();
+    }
+    if (err instanceof OpenAiAuthError) {
+      throw new Error(mapErrorToUserMessage(err));
+    }
+    if (err instanceof OpenAiParseError) {
+      if (!err.rawText || !err.rawText.trim()) {
+        throw new Error("Le modèle IA a renvoyé une réponse vide lors de l'évaluation du risque de biais.");
+      }
+      throw new Error("La réponse du modèle IA n'a pas pu être interprétée comme un JSON RoB 2 valide.");
+    }
+    throw new Error(mapErrorToUserMessage(err));
   }
-]`;
 
-  const system = "Tu es un méthodologiste Cochrane strict. Tout domaine non documenté dans le résumé doit être coté 'moderate'. Réponds exclusivement avec un tableau JSON valide.";
-  const rawResponse = await queryAiModel(prompt, system, 'batch', abortSignal);
   if (abortSignal?.aborted) {
     throw createAbortError();
   }
-  if (!rawResponse || !rawResponse.trim()) {
-    throw new Error("Le modèle IA a renvoyé une réponse vide lors de l'évaluation du risque de biais.");
-  }
 
+  const resolvedEvaluatedBy = finalModelUsed ? `OpenAI · ${finalModelUsed}` : evaluatedBy;
   const validRatings = ['low', 'moderate', 'high'];
   const safeRating = (val: unknown): 'low' | 'moderate' | 'high' => {
     const normalized = String(val || '').toLowerCase().trim();
@@ -3002,32 +3008,50 @@ Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets :
       : fallback;
   };
 
-  const parsed = extractJsonFromLlmResponse<unknown>(rawResponse);
   let items: Array<Record<string, unknown>> = [];
   if (Array.isArray(parsed)) {
     items = parsed as Array<Record<string, unknown>>;
   } else if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.evaluations)) items = obj.evaluations as Array<Record<string, unknown>>;
-    else if (Array.isArray(obj.results)) items = obj.results as Array<Record<string, unknown>>;
+    if (Array.isArray(obj.results)) items = obj.results as Array<Record<string, unknown>>;
+    else if (Array.isArray(obj.evaluations)) items = obj.evaluations as Array<Record<string, unknown>>;
     else if (Array.isArray(obj.studies)) items = obj.studies as Array<Record<string, unknown>>;
     else if ('d1' in obj) items = [obj];
   }
 
   for (let idx = 0; idx < items.length; idx++) {
     const item = items[idx];
-    const rawPmid = String(item?.pmid || '').replace(/\D+/g, '').trim();
-    const matchedArticle =
-      articles.find(a => String(a.pmid).trim() === rawPmid) ||
-      (items.length === articles.length ? articles[idx] : undefined) ||
-      (articles.length === 1 ? articles[0] : undefined);
+    const rawKey = String(item?.pmid ?? item?.recordId ?? '').trim();
+
+    let matchedArticle = articles.find(
+      (a) =>
+        getArticleKey(a) === rawKey ||
+        (Boolean(a.id) && a.id === rawKey) ||
+        (Boolean(a.pmid) && a.pmid.trim() === rawKey)
+    );
+
+    if (!matchedArticle && /^\d{1,3}$/.test(rawKey)) {
+      const batchIdx = Number.parseInt(rawKey, 10) - 1;
+      if (batchIdx >= 0 && batchIdx < articles.length) {
+        matchedArticle = articles[batchIdx];
+      }
+    }
+
+    if (!matchedArticle) {
+      matchedArticle =
+        (items.length === articles.length ? articles[idx] : undefined) ||
+        (articles.length === 1 ? articles[0] : undefined);
+    }
 
     if (!matchedArticle) continue;
-    const pmid = String(matchedArticle.pmid).trim();
+    const recordKey = getArticleKey(matchedArticle);
+    const mapKey = matchedArticle.id?.trim() || matchedArticle.pmid?.trim() || recordKey;
+    const pmid = matchedArticle.pmid?.trim() || mapKey;
     const fallbackDesign = inferStudyDesignFromText(
       matchedArticle.title || '',
       matchedArticle.abstract || '',
-      matchedArticle.publicationTypes
+      matchedArticle.publicationTypes,
+      matchedArticle.recordKind
     );
 
     const d1 = safeRating(item.d1);
@@ -3037,7 +3061,8 @@ Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets :
     const d5 = safeRating(item.d5);
     const overall = computeCochraneOverallRating(d1, d2, d3, d4, d5);
 
-    resultMap.set(pmid, {
+    resultMap.set(mapKey, {
+      recordId: recordKey,
       pmid,
       d1,
       d2,
@@ -3049,20 +3074,13 @@ Réponds STRICTEMENT au format JSON sous forme d'un tableau d'objets :
       justification: typeof item.justification === 'string' && item.justification.trim().length > 0
         ? item.justification.trim()
         : "Pré-évaluation sur résumé (domaines non documentés cotés 'Modéré' à vérifier sur texte intégral)",
-      evaluatedBy
+      evaluatedBy: resolvedEvaluatedBy
     });
   }
 
   if (resultMap.size === 0) {
     throw new Error("La réponse du modèle IA n'a pas pu être interprétée comme un JSON RoB 2 valide.");
   }
-  if (resultMap.size < articles.length) {
-    throw new Error(
-      `Évaluation du risque de biais incomplète : ${resultMap.size} / ${articles.length} étude(s) couverte(s) par le modèle IA.`
-    );
-  }
 
   return resultMap;
 }
-
-

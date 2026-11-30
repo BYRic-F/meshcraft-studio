@@ -13,6 +13,7 @@ import {
   hasMeaningfulDraftContent,
   resetInMemoryReviewStoreForTests
 } from '../../src/services/reviewStorageService';
+import { buildQuerySyntax } from '../../src/services/multiAgentWorkflow';
 
 function buildSampleSnapshot(id: string, title: string, updatedAt = Date.now()): SavedReviewSnapshot {
   return {
@@ -185,6 +186,7 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
       ...base,
       searchSettings: {
         ...base.searchSettings,
+        apiKey: 'sk-SECRET_SHOULD_NEVER_EXPORT',
         geminiApiKey: 'AIzaSySECRET_SHOULD_NEVER_EXPORT',
         ncbiApiKey: 'NCBI_SECRET_KEY',
         hetopPassword: 'SUPER_SECRET_PASSWORD'
@@ -192,9 +194,11 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     } as unknown as SavedReviewSnapshot;
 
     const json = serializeReviewToJson(polluted);
+    expect(json).not.toContain('sk-SECRET_SHOULD_NEVER_EXPORT');
     expect(json).not.toContain('AIzaSySECRET_SHOULD_NEVER_EXPORT');
     expect(json).not.toContain('NCBI_SECRET_KEY');
     expect(json).not.toContain('SUPER_SECRET_PASSWORD');
+    expect(json).not.toContain('"apiKey"');
     expect(json).not.toContain('geminiApiKey');
 
     const parsed = parseAndValidateReviewJson(json);
@@ -204,7 +208,7 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
       expect(parsed.snapshot.resultData?.pubmedQuery).toContain('"Heart Failure"[Mesh]');
       expect(parsed.snapshot.screenedArticles).toHaveLength(2);
       expect(parsed.snapshot.screenedArticles[0].status).toBe('included');
-      expect(parsed.snapshot.robEvaluations['40111222']?.overall).toBe('low');
+      expect(parsed.snapshot.robEvaluations['pmid:40111222']?.overall).toBe('low');
     }
   });
 
@@ -229,10 +233,159 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     expect(missingPicoRes.ok).toBe(false);
   });
 
+  it('doit migrer de façon transparente un snapshot JSON v1.0.2 (schemaVersion 1) vers schemaVersion 2 sans perdre robEvaluations ni les statuts', async () => {
+    const legacyJson = JSON.stringify(buildSampleSnapshot('rev-legacy-v1', 'Revue v1.0.2'));
+    const parsed = parseAndValidateReviewJson(legacyJson);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.snapshot.schemaVersion).toBe(2);
+      expect(parsed.snapshot.screenedArticles[0].id).toBe('pmid:40111222');
+      expect(parsed.snapshot.screenedArticles[0].sources).toEqual(['pubmed']);
+      expect(parsed.snapshot.screenedArticles[0].identifiers?.pmid).toBe('40111222');
+      expect(parsed.snapshot.screenedArticles[0].identifiers?.doi).toBe('10.1056/nejmoa2107038');
+      expect(parsed.snapshot.screenedArticles[0].recordKind).toBe('article');
+      expect(parsed.snapshot.screenedArticles[0].status).toBe('included');
+      expect(parsed.snapshot.robEvaluations['40111222']).toBeUndefined();
+      expect(parsed.snapshot.robEvaluations['pmid:40111222']?.overall).toBe('low');
+      expect(parsed.snapshot.robEvaluations['pmid:40111222']?.recordId).toBe('pmid:40111222');
+
+      const withMultiBase = await saveReview({
+        ...parsed.snapshot,
+        importBatches: [
+          {
+            batchId: 'b1',
+            source: 'embase',
+            fileName: 'records.ris',
+            importedAt: 123456,
+            rawRecordCount: 6,
+            registryRecordCount: 0
+          }
+        ],
+        deduplicationStats: {
+          rawBySource: {
+            pubmed: 2,
+            embase: 6,
+            cochrane_reviews: 0,
+            cochrane_central: 0,
+            other_ris: 0
+          },
+          totalIdentifiedDatabases: 8,
+          totalIdentifiedRegisters: 0,
+          totalIdentified: 8,
+          duplicatesRemoved: 1,
+          uniqueCorpusCount: 7
+        }
+      });
+
+      const exported = serializeReviewToJson(withMultiBase);
+      const reimported = parseAndValidateReviewJson(exported);
+      expect(reimported.ok).toBe(true);
+      if (reimported.ok) {
+        expect(reimported.snapshot.schemaVersion).toBe(2);
+        expect(reimported.snapshot.importBatches).toHaveLength(1);
+        expect(reimported.snapshot.deduplicationStats?.duplicatesRemoved).toBe(1);
+      }
+    }
+  });
+
   it('ne doit pas déclencher l\'auto-sauvegarde anti-F5 lorsque tous les axes PICO/PECO sont vides', () => {
     expect(hasMeaningfulDraftContent({ p: '', i: '', c: '', o: '', not: '' }, null)).toBe(false);
     expect(hasMeaningfulDraftContent({ p: '   ', i: '', c: '', o: '', not: '' }, null)).toBe(false);
     expect(hasMeaningfulDraftContent({ p: 'Adultes', i: '', c: '', o: '', not: '' }, null)).toBe(true);
     expect(hasMeaningfulDraftContent({ p: '', i: '', c: '', o: '', not: '' }, { pubmedQuery: '"X"[Mesh]' })).toBe(true);
+  });
+
+  it('préserve descriptorMetadata (Map ou Record) et structuredAxis après export/import JSON pour le basculement démographique en AND', () => {
+    const base = buildSampleSnapshot('rev-structured', 'Revue avec critère démographique');
+    const metadataMap = new Map([
+      [
+        'Atrial Fibrillation',
+        {
+          descriptor: 'Atrial Fibrillation',
+          meshId: 'D001281',
+          treeNumbers: ['C14.280.067.198'],
+          allowedSubheadings: ['drug therapy', 'epidemiology']
+        }
+      ],
+      [
+        'Aged',
+        {
+          descriptor: 'Aged',
+          meshId: 'D000368',
+          treeNumbers: ['M01.060.116'],
+          allowedSubheadings: []
+        }
+      ]
+    ]);
+
+    const snapshotWithMap: SavedReviewSnapshot = {
+      ...base,
+      resultData: {
+        ...base.resultData!,
+        mappedBlocks: [
+          {
+            picoType: 'P',
+            originalText: 'Fibrillation atriale, >= 65 ans',
+            descriptor: 'Atrial Fibrillation',
+            meshId: 'D001281',
+            descriptors: [metadataMap.get('Atrial Fibrillation')!],
+            entryTerms: ['atrial fibrillation'],
+            structuredAxis: {
+              picoType: 'P',
+              active: true,
+              interGroupOperator: 'AND',
+              groups: [
+                {
+                  id: 'p-1',
+                  labelFr: 'Fibrillation atriale',
+                  conceptEn: 'Atrial Fibrillation',
+                  kind: 'condition',
+                  meshDescriptors: ['Atrial Fibrillation'],
+                  scrTerms: [],
+                  freeTermsEn: ['atrial fibrillation'],
+                  resolutionState: 'mesh'
+                },
+                {
+                  id: 'p-2',
+                  labelFr: '>= 65 ans',
+                  conceptEn: 'Aged',
+                  kind: 'demographic',
+                  meshDescriptors: ['Aged'],
+                  scrTerms: [],
+                  freeTermsEn: ['older adults'],
+                  resolutionState: 'mesh',
+                  excludedByCochraneDefault: true
+                }
+              ]
+            },
+            descriptorMetadata: metadataMap
+          }
+        ]
+      }
+    };
+
+    const json = serializeReviewToJson(snapshotWithMap);
+    const reimported = parseAndValidateReviewJson(json);
+    expect(reimported.ok).toBe(true);
+    if (!reimported.ok) return;
+
+    const restoredBlock = reimported.snapshot.resultData!.mappedBlocks[0];
+    expect(restoredBlock.descriptorMetadata).toBeDefined();
+    const restoredMetaRecord = restoredBlock.descriptorMetadata as Record<string, { meshId: string }>;
+    expect(restoredMetaRecord['Aged']?.meshId).toBe('D000368');
+
+    const toggledBlock = {
+      ...restoredBlock,
+      structuredAxis: {
+        ...restoredBlock.structuredAxis!,
+        groups: restoredBlock.structuredAxis!.groups.map((g) =>
+          g.kind === 'demographic' ? { ...g, excludedByCochraneDefault: false } : g
+        )
+      }
+    };
+    const rebuilt = buildQuerySyntax([toggledBlock], { strategy: 'balanced' });
+    expect(rebuilt.pubmedQuery).toContain('"Atrial Fibrillation"[Mesh]');
+    expect(rebuilt.pubmedQuery).toContain('"Aged"[Mesh]');
+    expect(rebuilt.pubmedQuery).toMatch(/\)\s*AND\s*\("Aged"\[Mesh\]/);
   });
 });

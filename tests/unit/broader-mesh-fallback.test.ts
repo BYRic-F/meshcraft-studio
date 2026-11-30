@@ -33,10 +33,11 @@ describe('Résolution MeSH exact-first + repli contrôlé sur broaderMeshRoot (h
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: string | URL | Request) => {
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
         if (url.pathname.endsWith('esearch.fcgi')) {
-          const term = url.searchParams.get('term') || '';
+          const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
+          const term = bodyParams?.get('term') || url.searchParams.get('term') || '';
           queriedTerms.push(term);
           if (term.toLowerCase().includes('renal insufficiency, chronic')) {
             return jsonResponse({ esearchresult: { idlist: ['68051436'] } });
@@ -91,10 +92,11 @@ describe('Résolution MeSH exact-first + repli contrôlé sur broaderMeshRoot (h
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: string | URL | Request) => {
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
         if (url.pathname.endsWith('esearch.fcgi')) {
-          const term = url.searchParams.get('term') || '';
+          const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
+          const term = bodyParams?.get('term') || url.searchParams.get('term') || '';
           queriedTerms.push(term);
           if (term.toLowerCase().includes('chronic low back pain')) {
             return jsonResponse({ esearchresult: { idlist: [] } });

@@ -7,7 +7,8 @@ import {
   RefreshCw,
   ArrowRight,
   CheckCircle2,
-  XCircle
+  XCircle,
+  Info
 } from 'lucide-react';
 import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
 import {
@@ -21,9 +22,7 @@ import {
   saveAiConfig,
   testAiConnectionLive,
   canUnlockPrerequisitesModal,
-  LiveAiConnectionResult,
-  AiProvider,
-  AiConfig
+  LiveAiConnectionResult
 } from '../services/localAiService';
 import { useTranslation } from '../i18n';
 
@@ -34,13 +33,7 @@ interface PrerequisitesModalProps {
 
 export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesModalProps) {
   const { t } = useTranslation();
-  const [initialConf] = useState<AiConfig>(() => getAiConfig());
-  const [aiProvider, setAiProvider] = useState<'gemini' | 'openai' | 'anthropic'>(() =>
-    initialConf.provider === 'openai' || initialConf.provider === 'anthropic' ? initialConf.provider : 'gemini'
-  );
-  const [geminiKey, setGeminiKey] = useState<string>(() => initialConf.geminiApiKey || '');
-  const [openaiKey, setOpenaiKey] = useState<string>(() => initialConf.openaiApiKey || '');
-  const [anthropicKey, setAnthropicKey] = useState<string>(() => initialConf.anthropicApiKey || '');
+  const [apiKey, setApiKey] = useState<string>(() => getAiConfig().apiKey || '');
 
   const [aiStatus, setAiStatus] = useState<LiveAiConnectionResult | null>(null);
   const [isTestingAi, setIsTestingAi] = useState<boolean>(false);
@@ -56,12 +49,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     setPrevIsOpen(isOpen);
     if (isOpen) {
       const conf = getAiConfig();
-      const prov: 'gemini' | 'openai' | 'anthropic' =
-        conf.provider === 'openai' || conf.provider === 'anthropic' ? conf.provider : 'gemini';
-      setAiProvider(prov);
-      setGeminiKey(conf.geminiApiKey || '');
-      setOpenaiKey(conf.openaiApiKey || '');
-      setAnthropicKey(conf.anthropicApiKey || '');
+      setApiKey(conf.apiKey || '');
       setNcbiKeyState(getNcbiApiKey() || '');
       const creds = getHetopCredentials();
       setHetopUser(creds?.username || '');
@@ -75,20 +63,14 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     if (!isOpen) return;
     let active = true;
     const conf = getAiConfig();
-    const prov: AiProvider =
-      conf.provider === 'openai' || conf.provider === 'anthropic' ? conf.provider : 'gemini';
-    const keyForProv =
-      prov === 'gemini' ? conf.geminiApiKey : prov === 'openai' ? conf.openaiApiKey : conf.anthropicApiKey;
-
-    if (!keyForProv || keyForProv.trim().length < 10) return;
+    if (!conf.apiKey || conf.apiKey.trim().length < 10) return;
 
     const autoCheck = async () => {
       setIsTestingAi(true);
       try {
         const res = await testAiConnectionLive({
           ...conf,
-          provider: prov,
-          routingMode: 'smart'
+          provider: 'openai'
         });
         if (active) setAiStatus(res);
       } finally {
@@ -101,24 +83,13 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     };
   }, [isOpen]);
 
-  const activeKey =
-    aiProvider === 'gemini'
-      ? geminiKey
-      : aiProvider === 'openai'
-        ? openaiKey
-        : anthropicKey;
-
-  const handleTestAiConnection = async (overrideProvider?: 'gemini' | 'openai' | 'anthropic') => {
-    const prov = overrideProvider || aiProvider;
+  const handleTestAiConnection = async () => {
     setIsTestingAi(true);
     try {
       const res = await testAiConnectionLive({
         ...getAiConfig(),
-        provider: prov,
-        geminiApiKey: geminiKey.trim(),
-        openaiApiKey: openaiKey.trim(),
-        anthropicApiKey: anthropicKey.trim(),
-        routingMode: 'smart'
+        provider: 'openai',
+        apiKey: apiKey.trim()
       });
       setAiStatus(res);
     } finally {
@@ -137,25 +108,24 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   };
 
   const canEnterStudio = canUnlockPrerequisitesModal({
-    activeKey,
+    activeKey: apiKey,
     testedStatus: aiStatus
   });
 
   const handleSaveAndEnter = () => {
     if (!canEnterStudio) return;
 
+    const current = getAiConfig();
     saveAiConfig({
-      provider: aiProvider,
-      geminiApiKey: geminiKey.trim(),
-      openaiApiKey: openaiKey.trim(),
-      anthropicApiKey: anthropicKey.trim(),
-      routingMode: 'smart'
+      ...current,
+      provider: 'openai',
+      apiKey: apiKey.trim()
     });
     setNcbiApiKey(ncbiKey.trim());
 
     if (hetopUser.trim() && hetopPass.trim()) {
       setHetopCredentials(hetopUser.trim(), hetopPass.trim());
-    } else if (!hetopUser.trim() && !hetopPass.trim()) {
+    } else {
       clearHetopCredentials();
     }
 
@@ -164,46 +134,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
 
   if (!isOpen) return null;
 
-  const providerTabs: ReadonlyArray<{
-    readonly id: 'gemini' | 'openai' | 'anthropic';
-    readonly label: string;
-    readonly portalUrl: string;
-    readonly portalLabel: string;
-    readonly placeholder: string;
-  }> = [
-    {
-      id: 'gemini',
-      label: 'Google Gemini',
-      portalUrl: 'https://aistudio.google.com/app/apikey',
-      portalLabel: t.prerequisitesModal.aiPortalGemini,
-      placeholder: t.prerequisitesModal.aiKeyPlaceholderGemini
-    },
-    {
-      id: 'openai',
-      label: 'OpenAI',
-      portalUrl: 'https://platform.openai.com/api-keys',
-      portalLabel: t.prerequisitesModal.aiPortalOpenai,
-      placeholder: t.prerequisitesModal.aiKeyPlaceholderOpenai
-    },
-    {
-      id: 'anthropic',
-      label: 'Anthropic',
-      portalUrl: 'https://console.anthropic.com/settings/keys',
-      portalLabel: t.prerequisitesModal.aiPortalAnthropic,
-      placeholder: t.prerequisitesModal.aiKeyPlaceholderAnthropic
-    }
-  ];
-
-  const activeTabMeta = providerTabs.find(tab => tab.id === aiProvider) || providerTabs[0];
   const hasNcbiInput = ncbiKey.trim().length >= 8;
   const hasHetopInput = Boolean(hetopUser.trim() && hetopPass.trim());
-
-  const updateActiveKey = (val: string) => {
-    setAiStatus(null);
-    if (aiProvider === 'gemini') setGeminiKey(val);
-    else if (aiProvider === 'openai') setOpenaiKey(val);
-    else setAnthropicKey(val);
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50/95 backdrop-blur-xs">
@@ -223,9 +155,9 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           </div>
         </div>
 
-        {/* Corps : 3 blocs clairs (IA requis, NCBI optionnel, HeTOP optionnel) */}
+        {/* Corps : 3 blocs clairs (OpenAI requis, NCBI optionnel, HeTOP optionnel) */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs text-slate-700">
-          {/* Bloc 1 : Fournisseur IA (Requis) */}
+          {/* Bloc 1 : Clé API OpenAI (Requis) */}
           <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3.5 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -238,50 +170,33 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
               </div>
 
               <a
-                href={activeTabMeta.portalUrl}
+                href="https://platform.openai.com/api-keys"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
               >
-                <span>{activeTabMeta.portalLabel}</span>
+                <span>{t.prerequisitesModal.aiPortalOpenai}</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200">
-              {providerTabs.map((tab) => {
-                const isSelected = aiProvider === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setAiProvider(tab.id);
-                      setAiStatus(null);
-                    }}
-                    className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200/80'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="password"
-                value={activeKey}
-                onChange={(e) => updateActiveKey(e.target.value)}
-                placeholder={activeTabMeta.placeholder}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t.prerequisitesModal.aiKeyLabelOpenai}
+                value={apiKey}
+                onChange={(e) => {
+                  setAiStatus(null);
+                  setApiKey(e.target.value);
+                }}
+                placeholder={t.prerequisitesModal.aiKeyPlaceholderOpenai}
                 className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
               />
               <button
                 type="button"
-                disabled={isTestingAi || activeKey.trim().length < 10}
+                disabled={isTestingAi || apiKey.trim().length < 10}
                 onClick={() => void handleTestAiConnection()}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
               >
@@ -309,11 +224,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
               </div>
             ) : (
               <p className="text-[11px] text-slate-500">
-                {activeKey.trim().length >= 10
+                {apiKey.trim().length >= 10
                   ? t.prerequisitesModal.aiStatusReadyHint
                   : t.prerequisitesModal.aiStatusMissingHint}
               </p>
             )}
+
+            <div className="p-2.5 rounded-lg bg-indigo-50/60 border border-indigo-200/80 flex items-start gap-2 text-[11px] text-slate-700 leading-relaxed">
+              <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+              <span>{t.prerequisitesModal.prepaidNote}</span>
+            </div>
           </div>
 
           {/* Bloc 2 : Clé API NCBI PubMed (Optionnel) */}
@@ -347,6 +267,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
 
             <input
               type="password"
+              autoComplete="off"
+              spellCheck={false}
               value={ncbiKey}
               onChange={(e) => setNcbiKeyState(e.target.value)}
               placeholder={t.prerequisitesModal.ncbiPlaceholder}
@@ -394,6 +316,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 </label>
                 <input
                   type="text"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={hetopUser}
                   onChange={(e) => {
                     setHetopUser(e.target.value);
@@ -409,6 +333,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 </label>
                 <input
                   type="password"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={hetopPass}
                   onChange={(e) => {
                     setHetopPass(e.target.value);

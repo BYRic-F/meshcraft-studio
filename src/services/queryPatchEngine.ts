@@ -1,0 +1,541 @@
+import {
+  ConceptGroup,
+  PatchApplicationResult,
+  QueryPatchOp,
+  StructuredAxis,
+  isValidEnglishSearchTerm
+} from '../types/structuredQuery';
+import { resolveConceptGroupOfficial } from './meshDatabase';
+import { MeshDescriptorItem } from './rustEngineService';
+import { isPassiveComparatorConcept } from './localAiService';
+
+export interface ApplyQueryPatchOptions {
+  readonly initialComparatorActive?: boolean;
+  readonly articleCount?: number;
+}
+
+export interface IncrementalResolutionResult {
+  resolvedAxes: StructuredAxis[];
+  rolledBackGroupIds: string[];
+  resolvedCount: number;
+}
+
+export interface IncrementalResolutionWithMetadataResult extends IncrementalResolutionResult {
+  descriptorMetadataByAxis: ReadonlyMap<'P' | 'I' | 'C' | 'O' | 'NOT', ReadonlyMap<string, MeshDescriptorItem>>;
+}
+
+interface MutableAxis {
+  picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  active: boolean;
+  interGroupOperator: 'AND' | 'OR';
+  groups: ConceptGroup[];
+}
+
+function cloneGroup(group: ConceptGroup): ConceptGroup {
+  return {
+    ...group,
+    meshDescriptors: [...group.meshDescriptors],
+    scrTerms: [...group.scrTerms],
+    freeTermsEn: [...group.freeTermsEn]
+  };
+}
+
+function cloneAxes(axes: readonly StructuredAxis[]): MutableAxis[] {
+  return axes.map((axis) => ({
+    picoType: axis.picoType,
+    active: axis.active,
+    interGroupOperator: axis.interGroupOperator,
+    groups: axis.groups.map(cloneGroup)
+  }));
+}
+
+function deduplicateEnglishTerms(
+  candidates: readonly string[],
+  existing: readonly string[] = []
+): string[] {
+  const seen = new Set(existing.map((t) => t.trim().toLowerCase()));
+  const accepted: string[] = [];
+
+  for (const raw of candidates) {
+    const trimmed = raw.trim();
+    if (!isValidEnglishSearchTerm(trimmed)) {
+      continue;
+    }
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) {
+      continue;
+    }
+    seen.add(lower);
+    accepted.push(trimmed);
+  }
+
+  return accepted;
+}
+
+function generateNextGroupId(
+  axisType: 'P' | 'I' | 'C' | 'O' | 'NOT',
+  axes: readonly MutableAxis[]
+): string {
+  const prefix = axisType.toLowerCase();
+  const idPattern = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  const existingIds = new Set<string>();
+  let maxNum = 0;
+
+  for (const axis of axes) {
+    for (const group of axis.groups) {
+      existingIds.add(group.id.toLowerCase());
+      const match = group.id.match(idPattern);
+      if (match) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNum) {
+          maxNum = parsed;
+        }
+      }
+    }
+  }
+
+  let candidateNum = maxNum + 1;
+  while (existingIds.has(`${prefix}-${candidateNum}`)) {
+    candidateNum += 1;
+  }
+  return `${prefix}-${candidateNum}`;
+}
+
+function findGroupLocation(
+  axes: readonly MutableAxis[],
+  groupId: string
+): { axisIndex: number; groupIndex: number } | null {
+  for (let axisIndex = 0; axisIndex < axes.length; axisIndex += 1) {
+    const groups = axes[axisIndex].groups;
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      if (groups[groupIndex].id === groupId) {
+        return { axisIndex, groupIndex };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Applique de façon pure, déterministe et synchrone une proposition de patch
+ * sur les axes structurés PICO/PECO en appliquant les invariants de sécurité :
+ * - Invariant 2 : Verrou DCI / `lockedByUser` sur `remove_group`
+ * - Invariant 3 : Verrou Comparateur `C` actif
+ * - Invariant 4 : Préparation du cliquet MeSH `Dxxxxxx` sur `update_broader_root`
+ * - Invariant 5 : Filtre anglais strict sur `add_group` et `add_synonyms`
+ */
+export function applyQueryPatchTransaction(
+  currentAxes: readonly StructuredAxis[],
+  proposal: {
+    readonly rationaleFr: string;
+    readonly operations: readonly QueryPatchOp[];
+  },
+  options?: ApplyQueryPatchOptions
+): PatchApplicationResult {
+  const nextAxes = cloneAxes(currentAxes);
+  const appliedOps: QueryPatchOp[] = [];
+  const rejectedOps: Array<{ op: QueryPatchOp; reason: string }> = [];
+  const dirtyGroupIds = new Set<string>();
+
+  const initialComparatorAxis = currentAxes.find((a) => a.picoType === 'C');
+  const wasComparatorActive =
+    Boolean(options?.initialComparatorActive) ||
+    Boolean(
+      initialComparatorAxis &&
+        initialComparatorAxis.active &&
+        initialComparatorAxis.groups.length >= 1
+    );
+
+  for (const op of proposal.operations) {
+    if (op.op === 'add_group') {
+      const cleanConceptEn = (op.conceptEn || '').trim();
+      if (!isValidEnglishSearchTerm(cleanConceptEn)) {
+        rejectedOps.push({
+          op,
+          reason: `Terme conceptEn non conforme au filtre anglais strict : "${op.conceptEn}".`
+        });
+        continue;
+      }
+
+      const filteredFreeTerms = deduplicateEnglishTerms(op.freeTermsEn || []);
+      const cleanBroaderRoot =
+        op.broaderMeshRoot && isValidEnglishSearchTerm(op.broaderMeshRoot)
+          ? op.broaderMeshRoot.trim()
+          : undefined;
+
+      let targetAxis = nextAxes.find((a) => a.picoType === op.axis);
+      if (!targetAxis) {
+        targetAxis = {
+          picoType: op.axis,
+          active: true,
+          interGroupOperator: op.axis === 'P' ? 'AND' : 'OR',
+          groups: []
+        };
+        nextAxes.push(targetAxis);
+      } else {
+        targetAxis.active = true;
+      }
+
+      const newId = generateNextGroupId(op.axis, nextAxes);
+      const newGroup: ConceptGroup = {
+        id: newId,
+        labelFr: (op.labelFr || cleanConceptEn).trim(),
+        conceptEn: cleanConceptEn,
+        ...(cleanBroaderRoot ? { broaderMeshRoot: cleanBroaderRoot } : {}),
+        kind: op.kind,
+        meshDescriptors: [],
+        scrTerms: [],
+        freeTermsEn: filteredFreeTerms,
+        resolutionState: 'free_text',
+        lockedByUser: op.kind === 'drug_inn'
+      };
+
+      targetAxis.groups.push(newGroup);
+      dirtyGroupIds.add(newId);
+      appliedOps.push({
+        ...op,
+        conceptEn: cleanConceptEn,
+        broaderMeshRoot: cleanBroaderRoot ?? null,
+        freeTermsEn: filteredFreeTerms
+      });
+      continue;
+    }
+
+    if (op.op === 'add_synonyms') {
+      const loc = findGroupLocation(nextAxes, op.groupId);
+      if (!loc) {
+        rejectedOps.push({
+          op,
+          reason: `Groupe introuvable pour add_synonyms : "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      const newTerms = deduplicateEnglishTerms(op.freeTermsEn || [], targetGroup.freeTermsEn);
+      if (newTerms.length === 0) {
+        rejectedOps.push({
+          op,
+          reason: `Aucun nouveau synonyme anglais valide à ajouter pour "${op.groupId}".`
+        });
+        continue;
+      }
+
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+        ...targetGroup,
+        freeTermsEn: [...targetGroup.freeTermsEn, ...newTerms]
+      };
+      appliedOps.push({
+        ...op,
+        freeTermsEn: newTerms
+      });
+      continue;
+    }
+
+    if (op.op === 'update_broader_root') {
+      const loc = findGroupLocation(nextAxes, op.groupId);
+      if (!loc) {
+        rejectedOps.push({
+          op,
+          reason: `Groupe introuvable pour update_broader_root : "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const cleanBroader = (op.broaderMeshRoot || '').trim();
+      if (!isValidEnglishSearchTerm(cleanBroader)) {
+        rejectedOps.push({
+          op,
+          reason: `Racine MeSH élargie invalide (filtre anglais strict) : "${op.broaderMeshRoot}".`
+        });
+        continue;
+      }
+
+      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      if (targetGroup.lockedByUser === true || targetGroup.kind === 'drug_inn') {
+        rejectedOps.push({
+          op,
+          reason: `Modification refusée : le groupe "${targetGroup.id}" (${targetGroup.conceptEn}) est verrouillé (DCI / lockedByUser).`
+        });
+        continue;
+      }
+
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+        ...targetGroup,
+        broaderMeshRoot: cleanBroader
+      };
+      dirtyGroupIds.add(targetGroup.id);
+      appliedOps.push({
+        ...op,
+        broaderMeshRoot: cleanBroader
+      });
+      continue;
+    }
+
+    if (op.op === 'set_axis_operator') {
+      const targetAxis = nextAxes.find((a) => a.picoType === op.axis);
+      if (!targetAxis) {
+        rejectedOps.push({
+          op,
+          reason: `Axe "${op.axis}" introuvable pour set_axis_operator.`
+        });
+        continue;
+      }
+
+      if (op.operator === 'AND' && targetAxis.picoType !== 'P') {
+        const natureCounts = new Map<string, number>();
+        for (const group of targetAxis.groups) {
+          const nature =
+            group.kind === 'drug_inn' || group.kind === 'drug_class' ? 'pharma' : group.kind;
+          natureCounts.set(nature, (natureCounts.get(nature) ?? 0) + 1);
+        }
+        const hasSubstitutiveDuplicates = Array.from(natureCounts.values()).some((count) => count >= 2);
+        if (hasSubstitutiveDuplicates) {
+          rejectedOps.push({
+            op,
+            reason: `Opérateur AND refusé sur l'axe "${targetAxis.picoType}" : l'axe contient au moins 2 groupes alternatifs de même nature (doivent rester en OR).`
+          });
+          continue;
+        }
+      }
+
+      targetAxis.interGroupOperator = op.operator;
+      appliedOps.push(op);
+      continue;
+    }
+
+    if (op.op === 'remove_group') {
+      const loc = findGroupLocation(nextAxes, op.groupId);
+      if (!loc) {
+        rejectedOps.push({
+          op,
+          reason: `Groupe introuvable pour remove_group : "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const targetAxis = nextAxes[loc.axisIndex];
+      const targetGroup = targetAxis.groups[loc.groupIndex];
+
+      if (targetGroup.lockedByUser === true || targetGroup.kind === 'drug_inn') {
+        rejectedOps.push({
+          op,
+          reason: `Suppression refusée : le groupe "${targetGroup.id}" (${targetGroup.conceptEn}) est verrouillé (DCI / lockedByUser).`
+        });
+        continue;
+      }
+
+      if (targetAxis.picoType === 'C' && wasComparatorActive && targetAxis.groups.length <= 1) {
+        const isPassiveGroup =
+          isPassiveComparatorConcept(targetGroup.labelFr) ||
+          isPassiveComparatorConcept(targetGroup.conceptEn);
+        const isCochraneSilence =
+          typeof options?.articleCount === 'number' &&
+          Number.isFinite(options.articleCount) &&
+          options.articleCount < 25;
+        if (!isPassiveGroup && !isCochraneSilence) {
+          rejectedOps.push({
+            op,
+            reason: `Suppression refusée : impossible de supprimer le dernier groupe actif de l'axe Comparateur (C).`
+          });
+          continue;
+        }
+      }
+
+      targetAxis.groups.splice(loc.groupIndex, 1);
+      if (targetAxis.groups.length === 0) {
+        targetAxis.active = false;
+      }
+      dirtyGroupIds.delete(targetGroup.id);
+      appliedOps.push(op);
+    }
+  }
+
+  return {
+    nextAxes,
+    appliedOps,
+    rejectedOps,
+    dirtyGroupIds: Array.from(dirtyGroupIds)
+  };
+}
+
+/**
+ * Résout de manière incrémentale uniquement les groupes marqués dirty dans `patchResult`,
+ * avec cliquet anti-régression MeSH `Dxxxxxx` si la résolution échoue à retrouver un descripteur MeSH.
+ */
+export async function resolveDirtyGroupsIncrementalWithMetadata(
+  previousAxes: readonly StructuredAxis[],
+  patchResult: PatchApplicationResult,
+  resolver?: (group: ConceptGroup) => Promise<ConceptGroup>
+): Promise<IncrementalResolutionWithMetadataResult> {
+  const dirtySet = new Set(patchResult.dirtyGroupIds);
+  const v1GroupsById = new Map<string, ConceptGroup>();
+  for (const axis of previousAxes) {
+    for (const group of axis.groups) {
+      v1GroupsById.set(group.id, group);
+    }
+  }
+
+  const rolledBackGroupIds: string[] = [];
+  const descriptorMetadataByAxis = new Map<
+    'P' | 'I' | 'C' | 'O' | 'NOT',
+    Map<string, MeshDescriptorItem>
+  >();
+  let resolvedCount = 0;
+
+  const resolvedAxes: StructuredAxis[] = [];
+
+  for (const axis of patchResult.nextAxes) {
+    const axisMetaMap = new Map<string, MeshDescriptorItem>();
+    const resolvedGroups: ConceptGroup[] = [];
+
+    for (const group of axis.groups) {
+      if (!dirtySet.has(group.id)) {
+        resolvedGroups.push(cloneGroup(group));
+        continue;
+      }
+
+      resolvedCount += 1;
+      let candidateGroup: ConceptGroup;
+      if (resolver) {
+        candidateGroup = await resolver(cloneGroup(group));
+      } else {
+        const officialResult = await resolveConceptGroupOfficial(
+          {
+            conceptFr: group.labelFr,
+            conceptEn: group.conceptEn,
+            broaderMeshRoot: group.broaderMeshRoot,
+            kind: group.kind,
+            lockedByUser: group.lockedByUser,
+            synonymsTiab: group.freeTermsEn
+          },
+          axis.picoType,
+          group.id
+        );
+        candidateGroup = officialResult.group;
+        for (const [key, item] of officialResult.descriptorMetadata.entries()) {
+          axisMetaMap.set(key, item);
+        }
+      }
+
+      const v1Group = v1GroupsById.get(group.id);
+      const v1HadOfficialMesh = Boolean(
+        v1Group &&
+          (v1Group.meshDescriptors.some((d) => /^D\d+$/i.test(d.meshId)) ||
+            (v1Group.resolutionState === 'mesh' && v1Group.meshDescriptors.length > 0))
+      );
+      const v1HadOfficialScr = Boolean(
+        v1Group &&
+          v1Group.resolutionState === 'supplementary_concept' &&
+          v1Group.scrTerms.some((s) => /^C\d+$/i.test(s.scrId))
+      );
+      const resolvedHasOfficialMesh =
+        candidateGroup.meshDescriptors.some((d) => /^D\d+$/i.test(d.meshId)) ||
+        (candidateGroup.resolutionState === 'mesh' && candidateGroup.meshDescriptors.length > 0);
+      const resolvedHasOfficialScr =
+        candidateGroup.resolutionState === 'supplementary_concept' &&
+        candidateGroup.scrTerms.some((s) => /^C\d+$/i.test(s.scrId));
+
+      const shouldRollbackOfficial =
+        (v1HadOfficialMesh && !resolvedHasOfficialMesh) ||
+        (v1HadOfficialScr && !resolvedHasOfficialMesh && !resolvedHasOfficialScr);
+
+      if (shouldRollbackOfficial && v1Group) {
+        const mergedFreeTerms = deduplicateEnglishTerms([
+          ...v1Group.freeTermsEn,
+          ...group.freeTermsEn,
+          ...candidateGroup.freeTermsEn
+        ]);
+        const rolledBackGroup: ConceptGroup = {
+          ...candidateGroup,
+          id: group.id,
+          meshDescriptors: [...v1Group.meshDescriptors],
+          scrTerms: [...v1Group.scrTerms],
+          ...(v1Group.broaderMeshRoot ? { broaderMeshRoot: v1Group.broaderMeshRoot } : {}),
+          resolutionState: v1Group.resolutionState,
+          freeTermsEn: mergedFreeTerms
+        };
+        if (!v1Group.broaderMeshRoot) {
+          delete (rolledBackGroup as { broaderMeshRoot?: string }).broaderMeshRoot;
+        }
+        rolledBackGroupIds.push(group.id);
+        resolvedGroups.push(rolledBackGroup);
+      } else {
+        resolvedGroups.push({
+          ...cloneGroup(candidateGroup),
+          id: group.id
+        });
+      }
+    }
+
+    if (axisMetaMap.size > 0) {
+      descriptorMetadataByAxis.set(axis.picoType, axisMetaMap);
+    }
+
+    resolvedAxes.push({
+      picoType: axis.picoType,
+      active: axis.active && resolvedGroups.length > 0,
+      interGroupOperator: axis.interGroupOperator,
+      groups: resolvedGroups
+    });
+  }
+
+  return {
+    resolvedAxes,
+    rolledBackGroupIds,
+    resolvedCount,
+    descriptorMetadataByAxis
+  };
+}
+
+/**
+ * Résolution incrémentale des seuls groupes `dirtyGroupIds` avec cliquet anti-régression MeSH.
+ */
+export async function resolveDirtyGroupsIncremental(
+  previousAxes: readonly StructuredAxis[],
+  patchResult: PatchApplicationResult,
+  resolver?: (group: ConceptGroup) => Promise<ConceptGroup>
+): Promise<IncrementalResolutionResult> {
+  const { resolvedAxes, rolledBackGroupIds, resolvedCount } =
+    await resolveDirtyGroupsIncrementalWithMetadata(previousAxes, patchResult, resolver);
+  return {
+    resolvedAxes,
+    rolledBackGroupIds,
+    resolvedCount
+  };
+}
+
+/**
+ * Reconstruit les chaînes P/I/C/O/NOT affichables à partir des groupes actifs des axes structurés.
+ */
+export function buildPicoPreviewFromAxes(
+  axes: readonly StructuredAxis[],
+  currentPico: { p: string; i: string; c: string; o: string; not?: string }
+): { p: string; i: string; c: string; o: string; not?: string } {
+  const findAxisSummary = (
+    picoType: 'P' | 'I' | 'C' | 'O' | 'NOT',
+    fallback: string
+  ): string => {
+    const axis = axes.find((a) => a.picoType === picoType);
+    if (!axis) {
+      return fallback;
+    }
+    if (!axis.active || axis.groups.length === 0) {
+      return '';
+    }
+    return axis.groups
+      .map((g) => (g.labelFr || g.conceptEn).trim())
+      .filter(Boolean)
+      .join(', ');
+  };
+
+  const nextNot = findAxisSummary('NOT', currentPico.not ?? '');
+
+  return {
+    p: findAxisSummary('P', currentPico.p),
+    i: findAxisSummary('I', currentPico.i),
+    c: findAxisSummary('C', currentPico.c),
+    o: findAxisSummary('O', currentPico.o),
+    ...(currentPico.not !== undefined || nextNot ? { not: nextNot } : {})
+  };
+}

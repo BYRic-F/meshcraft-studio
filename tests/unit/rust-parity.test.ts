@@ -5,8 +5,11 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import {
   AxisCompilationInputRust,
   CompiledAxisOutputRust,
-  compileAxisBlockRust
+  MeshDescriptorNodeRust,
+  compileAxisBlockRust,
+  compileStructuredAxisRust
 } from '../../src/services/rustEngineService';
+import { StructuredAxis } from '../../src/types/structuredQuery';
 
 const RUST_CLI_BIN = path.join(
   process.cwd(),
@@ -203,6 +206,26 @@ describe('Parité stricte TS (compileAxisBlockRust) <-> Rust (compile_axis_block
         entryTerms: ['Mortality', 'Mortalities', 'mortality rate'],
         rawClinicalTokens: [],
         customTruncations: ['mortal*', 'mortality*', 'mortalities*']
+      },
+      // 7. Déduplication Embase 'descriptor'/exp lorsque plusieurs sous-descripteurs sont actifs
+      {
+        axisRole: 'pathology_outcome',
+        impliedSubheadings: [],
+        descriptors: [
+          {
+            descriptor: 'Parkinson Disease, Secondary',
+            meshId: 'D010302',
+            allowedSubheadings: ['chemically induced', 'drug therapy'],
+            selectedSubheadings: ['chemically induced', 'drug therapy'],
+            treeNumbers: ['C10.228.140.079.862.500'],
+            isPharmacologicalSubstance: false,
+            noExp: false,
+            isMajor: false
+          }
+        ],
+        entryTerms: ['secondary parkinsonism'],
+        rawClinicalTokens: [],
+        customTruncations: []
       }
     ];
 
@@ -213,5 +236,264 @@ describe('Parité stricte TS (compileAxisBlockRust) <-> Rust (compile_axis_block
     for (let i = 0; i < payloads.length; i += 1) {
       expect(tsOutputs[i]).toEqual(rustOutputs[i]);
     }
+  });
+
+  it('doit garantir une parité stricte champ par champ sur les axes structurés (P multi-groupes AND + démographie Cochrane, I mixte D27 + SCR Cxxxxxx)', () => {
+    const structuredPayloads: AxisCompilationInputRust[] = [
+      // 8. P multi-groupes AND avec exclusion démographique Cochrane par défaut
+      {
+        axisRole: 'population',
+        impliedSubheadings: [],
+        descriptors: [],
+        entryTerms: [],
+        rawClinicalTokens: [],
+        customTruncations: [],
+        scrTerms: [],
+        interGroupOperator: 'AND',
+        groups: [
+          {
+            id: 'p-1',
+            kind: 'condition',
+            descriptors: [
+              {
+                descriptor: 'Diabetes Mellitus, Type 2',
+                meshId: 'D003924',
+                allowedSubheadings: ['complications', 'drug therapy', 'epidemiology'],
+                selectedSubheadings: [],
+                treeNumbers: ['C18.452.394.750.149', 'C19.246.300'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['type 2 diabetes', 'type 2 diabetes mellitus'],
+            excludedByCochraneDefault: false
+          },
+          {
+            id: 'p-2',
+            kind: 'condition',
+            descriptors: [
+              {
+                descriptor: 'Renal Insufficiency, Chronic',
+                meshId: 'D051436',
+                allowedSubheadings: ['complications', 'drug therapy', 'epidemiology'],
+                selectedSubheadings: [],
+                treeNumbers: ['C12.777.419.780.750'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['chronic kidney disease', 'ckd'],
+            excludedByCochraneDefault: false
+          },
+          {
+            id: 'p-3',
+            kind: 'demographic',
+            descriptors: [
+              {
+                descriptor: 'Aged',
+                meshId: 'D000368',
+                allowedSubheadings: [],
+                selectedSubheadings: [],
+                treeNumbers: ['M01.060.116.100'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['elderly', 'older adults'],
+            excludedByCochraneDefault: true
+          }
+        ]
+      },
+      // 9. P multi-groupes AND avec critère démographique activé manuellement en AND
+      {
+        axisRole: 'population',
+        impliedSubheadings: [],
+        descriptors: [],
+        entryTerms: [],
+        rawClinicalTokens: [],
+        customTruncations: [],
+        scrTerms: [],
+        interGroupOperator: 'AND',
+        groups: [
+          {
+            id: 'p-af',
+            kind: 'condition',
+            descriptors: [
+              {
+                descriptor: 'Atrial Fibrillation',
+                meshId: 'D001281',
+                allowedSubheadings: ['complications', 'drug therapy'],
+                selectedSubheadings: [],
+                treeNumbers: ['C14.280.067.198'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['atrial fibrillation'],
+            excludedByCochraneDefault: false
+          },
+          {
+            id: 'p-aged',
+            kind: 'demographic',
+            descriptors: [
+              {
+                descriptor: 'Aged',
+                meshId: 'D000368',
+                allowedSubheadings: [],
+                selectedSubheadings: [],
+                treeNumbers: ['M01.060.116.100'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['elderly', 'aged'],
+            excludedByCochraneDefault: false
+          }
+        ]
+      },
+      // 10. I mixte classe pharmacologique D27 + SCR Cxxxxxx (Empagliflozin / Dapagliflozin)
+      {
+        axisRole: 'generic_intervention',
+        impliedSubheadings: [],
+        descriptors: [],
+        entryTerms: [],
+        rawClinicalTokens: [],
+        customTruncations: [],
+        scrTerms: [],
+        interGroupOperator: 'OR',
+        groups: [
+          {
+            id: 'i-sglt2',
+            kind: 'drug_class',
+            descriptors: [
+              {
+                descriptor: 'Sodium-Glucose Transporter 2 Inhibitors',
+                meshId: 'D000077203',
+                allowedSubheadings: ['pharmacology', 'therapeutic use'],
+                selectedSubheadings: [],
+                treeNumbers: ['D27.505.519.936'],
+                isPharmacologicalSubstance: false,
+                noExp: false,
+                isMajor: false
+              }
+            ],
+            scrTerms: [],
+            freeTermsEn: ['sglt2 inhibitors'],
+            excludedByCochraneDefault: false
+          },
+          {
+            id: 'i-empa',
+            kind: 'drug_inn',
+            descriptors: [],
+            scrTerms: ['empagliflozin', 'BI 10773'],
+            freeTermsEn: ['jardiance'],
+            excludedByCochraneDefault: false
+          },
+          {
+            id: 'i-dapa',
+            kind: 'drug_inn',
+            descriptors: [],
+            scrTerms: ['dapagliflozin'],
+            freeTermsEn: [],
+            excludedByCochraneDefault: false
+          }
+        ]
+      }
+    ];
+
+    const tsOutputs = structuredPayloads.map((p) => compileAxisBlockRust(p));
+    const rustOutputs = invokeRustCliBatch(structuredPayloads);
+
+    expect(rustOutputs).toHaveLength(tsOutputs.length);
+    for (let i = 0; i < structuredPayloads.length; i += 1) {
+      expect(tsOutputs[i]).toEqual(rustOutputs[i]);
+    }
+
+    expect(tsOutputs[0].pubmedClause).not.toContain('Aged');
+    expect(tsOutputs[0].pubmedClause).toContain('"Diabetes Mellitus, Type 2"[Mesh]');
+    expect(tsOutputs[0].pubmedClause).toContain(') AND (');
+    expect(tsOutputs[0].pubmedClause).toContain('"Renal Insufficiency, Chronic"[Mesh]');
+
+    expect(tsOutputs[1].pubmedClause).toContain('"Atrial Fibrillation"[Mesh]');
+    expect(tsOutputs[1].pubmedClause).toContain(') AND (');
+    expect(tsOutputs[1].pubmedClause).toContain('"Aged"[Mesh]');
+
+    expect(tsOutputs[2].meshTermsEmitted).toContain('"Sodium-Glucose Transporter 2 Inhibitors"[Mesh]');
+    expect(tsOutputs[2].scrTermsEmitted).toEqual(['"empagliflozin"[nm]', '"dapagliflozin"[nm]']);
+    expect(tsOutputs[2].scrTermsEmitted).not.toContain('"bi 10773"[nm]');
+    expect(tsOutputs[2].tiabTermsEmitted).toContain('"empagliflozin"[tiab]');
+    expect(tsOutputs[2].tiabTermsEmitted).toContain('"dapagliflozin"[tiab]');
+
+    // Vérifie aussi compileStructuredAxisRust <-> Rust CLI sur le cas I mixte
+    const structuredAxisI: StructuredAxis = {
+      picoType: 'I',
+      active: true,
+      interGroupOperator: 'OR',
+      groups: [
+        {
+          id: 'i-sglt2',
+          labelFr: 'Inhibiteurs SGLT2',
+          conceptEn: 'Sodium-Glucose Transporter 2 Inhibitors',
+          kind: 'drug_class',
+          meshDescriptors: ['Sodium-Glucose Transporter 2 Inhibitors'],
+          scrTerms: [],
+          freeTermsEn: ['sglt2 inhibitors'],
+          resolutionState: 'mesh'
+        },
+        {
+          id: 'i-empa',
+          labelFr: 'Empagliflozine',
+          conceptEn: 'Empagliflozin',
+          kind: 'drug_inn',
+          meshDescriptors: [],
+          scrTerms: ['empagliflozin', 'BI 10773'],
+          freeTermsEn: ['jardiance'],
+          resolutionState: 'supplementary_concept',
+          lockedByUser: true
+        },
+        {
+          id: 'i-dapa',
+          labelFr: 'Dapagliflozine',
+          conceptEn: 'Dapagliflozin',
+          kind: 'drug_inn',
+          meshDescriptors: [],
+          scrTerms: ['dapagliflozin'],
+          freeTermsEn: [],
+          resolutionState: 'supplementary_concept',
+          lockedByUser: true
+        }
+      ]
+    };
+    const metaMap = new Map<string, MeshDescriptorNodeRust>([
+      [
+        'Sodium-Glucose Transporter 2 Inhibitors',
+        {
+          descriptor: 'Sodium-Glucose Transporter 2 Inhibitors',
+          meshId: 'D000077203',
+          allowedSubheadings: ['pharmacology', 'therapeutic use'],
+          selectedSubheadings: [],
+          treeNumbers: ['D27.505.519.936'],
+          isPharmacologicalSubstance: false,
+          noExp: false,
+          isMajor: false
+        }
+      ]
+    ]);
+    const compiledFromAxis = compileStructuredAxisRust(structuredAxisI, {
+      strategy: 'balanced',
+      useTruncation: true,
+      descriptorMetadata: metaMap
+    });
+    expect(compiledFromAxis).toEqual(rustOutputs[2]);
   });
 });

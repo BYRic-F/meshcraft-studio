@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
+import type { MultiBaseCheckCode } from '../services/rustEngineService';
 
 export type LocaleCode = 'fr' | 'en';
 
@@ -41,6 +42,8 @@ export interface TranslationDictionary {
     readonly extractBtn: string;
     readonly extractingBtn: string;
     readonly applyExtractionBtn: string;
+    readonly openAiSettingsBtn: string;
+    readonly aiExtractedWith: string;
     readonly sampleFasting: string;
     readonly sampleSglt2: string;
     readonly sampleParkinson: string;
@@ -89,22 +92,45 @@ export interface TranslationDictionary {
     readonly pubmedUnavailableValue: string;
     readonly auditObservationsTitle: string;
     readonly pressBreakdownTitle: string;
+    readonly auditMotherStrategyScopeHint: string;
+    readonly multiBaseCheckBadgeOffline: string;
+    readonly embaseCheckTitle: string;
+    readonly cochraneCheckTitle: string;
+    readonly multiBaseChecks: Readonly<Record<MultiBaseCheckCode, string>>;
     readonly showMoreSynonymsWord: string;
     readonly collapseSynonymsBtn: string;
     readonly freeTextConceptBadge: string;
     readonly droppedComparatorNotice: string;
     readonly unresolvedComparatorNotice: string;
+    readonly demographicDeferredNotice: string;
+    readonly demographicActiveNotice: string;
+    readonly demographicIncludeAndBtn: string;
+    readonly demographicDeferCochraneBtn: string;
     readonly optimizePicoBtn: string;
     readonly refiningPicoBtn: string;
     readonly refinePreviewTitle: string;
     readonly refineApplyBtn: string;
     readonly refineCancelBtn: string;
+    readonly refineCloseBtn: string;
     readonly refineBeforeLabel: string;
     readonly refineAfterLabel: string;
     readonly refineActivatedBadge: string;
     readonly refineDeactivatedBadge: string;
     readonly refineNoChangesNotice: string;
     readonly refinedSuccessBanner: string;
+    readonly patchOpsTitle: string;
+    readonly patchAppliedCountLabel: string;
+    readonly patchRejectedCountLabel: string;
+    readonly patchOpAddGroup: string;
+    readonly patchOpAddSynonyms: string;
+    readonly patchOpUpdateBroaderRoot: string;
+    readonly patchOpSetOperator: string;
+    readonly patchOpRemoveGroup: string;
+    readonly patchGuardrailTitle: string;
+    readonly patchIncrementalAppliedNotice: string;
+    readonly patchNoAppliedOpsNotice: string;
+    readonly patchNoChangesCompliantNotice: string;
+    readonly patchStabilizedBadge: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly saveBtn: string;
@@ -167,6 +193,7 @@ export interface TranslationDictionary {
     readonly noAbstractFallback: string;
     readonly manualNoteIncluded: string;
     readonly manualNoteMaybe: string;
+    readonly manualNoteExcluded: string;
     readonly manualNoteExcludedPrefix: string;
     readonly rayyanImportEmpty: string;
     readonly rayyanImportSuccess: string;
@@ -178,6 +205,25 @@ export interface TranslationDictionary {
     readonly cochranePrecautionNote: string;
     readonly backToStep2: string;
     readonly goToStep4: string;
+    readonly multiBaseImportTitle: string;
+    readonly multiBaseImportBtn: string;
+    readonly multiBaseImportHint: string;
+    readonly multiBaseImportEmpty: string;
+    readonly multiBaseImportDuplicate: string;
+    readonly multiBaseImportSuccess: string;
+    readonly sourceAllLabel: string;
+    readonly sourcePubmedLabel: string;
+    readonly sourceEmbaseLabel: string;
+    readonly sourceCochraneReviewsLabel: string;
+    readonly sourceCochraneCentralLabel: string;
+    readonly sourceOtherRisLabel: string;
+    readonly trialRegistryFilterLabel: string;
+    readonly trialRegistryBadge: string;
+    readonly trialRegistryAuthorsFallback: string;
+    readonly dedupDuplicateSingular: string;
+    readonly dedupDuplicatePlural: string;
+    readonly dedupSummaryBanner: string;
+    readonly dedupSummaryPartialBanner: string;
   };
   readonly step4: {
     readonly badge: string;
@@ -198,9 +244,22 @@ export interface TranslationDictionary {
     readonly phase1Tag: string;
     readonly phase1Title: string;
     readonly phase1PubmedLabel: string;
+    readonly phase1PubmedPartialDetail: string;
+    readonly phase1UnloadedNote: string;
     readonly phase1OtherLabel: string;
+    readonly phase1EmbaseLabel: string;
+    readonly phase1CochraneReviewsLabel: string;
+    readonly phase1CochraneCentralLabel: string;
+    readonly phase1RegistersLabel: string;
+    readonly phase1DedupTag: string;
+    readonly phase1DedupTitle: string;
+    readonly phase1DedupUniqueNote: string;
+    readonly phase1DedupPartialNote: string;
+    readonly robRegistryNaNote: string;
+    readonly designRegistryTag: string;
     readonly phase2Tag: string;
     readonly phase2Title: string;
+    readonly phase2PendingNote: string;
     readonly phase2CappedNote: string;
     readonly phase2ExcludedTag: string;
     readonly phase2ExcludedTitle: string;
@@ -225,6 +284,7 @@ export interface TranslationDictionary {
     readonly robDoneFeedback: string;
     readonly robStoppedFeedback: string;
     readonly robAssessedProgress: string;
+    readonly robAllAssessedBadge: string;
     readonly robColStudy: string;
     readonly robColD1: string;
     readonly robColD2: string;
@@ -268,17 +328,13 @@ export interface TranslationDictionary {
     readonly testingStatus: string;
     readonly testConnectionBtn: string;
     readonly testingConnectionBtn: string;
-    readonly sectionProvider: string;
     readonly sectionApiAndModels: string;
-    readonly apiKeyLabelGemini: string;
     readonly apiKeyLabelOpenai: string;
-    readonly apiKeyLabelAnthropic: string;
+    readonly apiKeyPlaceholderOpenai: string;
     readonly getApiKeyLink: string;
-    readonly analysisModelLabel: string;
-    readonly batchModelLabel: string;
-    readonly sectionPacing: string;
-    readonly pacingPaygLabel: string;
-    readonly pacingFreeTierLabel: string;
+    readonly prepaidNote: string;
+    readonly fastModelLabel: string;
+    readonly reasoningModelLabel: string;
     readonly sectionMedicalBases: string;
     readonly ncbiKeyLabel: string;
     readonly ncbiKeyPlaceholder: string;
@@ -296,6 +352,8 @@ export interface TranslationDictionary {
     readonly hetopStatusUnconfigured: string;
     readonly footerLocalNote: string;
     readonly footerSavedFeedback: string;
+    readonly footerClearedFeedback: string;
+    readonly clearKeysBtn: string;
     readonly closeBtn: string;
     readonly saveBtn: string;
   };
@@ -331,12 +389,10 @@ export interface TranslationDictionary {
     readonly badgeRequired: string;
     readonly badgeOptional: string;
     readonly aiBlockTitle: string;
-    readonly aiKeyPlaceholderGemini: string;
+    readonly aiKeyLabelOpenai: string;
     readonly aiKeyPlaceholderOpenai: string;
-    readonly aiKeyPlaceholderAnthropic: string;
-    readonly aiPortalGemini: string;
     readonly aiPortalOpenai: string;
-    readonly aiPortalAnthropic: string;
+    readonly prepaidNote: string;
     readonly testAiBtn: string;
     readonly testingAiBtn: string;
     readonly aiStatusReadyHint: string;
@@ -453,24 +509,61 @@ export const frDictionary: TranslationDictionary = {
     strategyConvergedBadge: 'Stratégie convergée',
     pubmedErrorBannerPrefix: 'Interrogation PubMed interrompue :',
     pubmedUnavailableValue: 'Erreur',
-    auditObservationsTitle: 'Revue qualitative (PRISMA-S / PRESS)',
-    pressBreakdownTitle: 'Contrôles techniques PRESS',
+    auditObservationsTitle: 'Revue qualitative PRISMA-S / PRESS (Stratégie mère PubMed / MEDLINE)',
+    pressBreakdownTitle: 'Contrôles techniques PRESS (Stratégie mère PubMed)',
+    auditMotherStrategyScopeHint: 'L\'indice et l\'audit PRESS portent sur la stratégie mère PubMed / MEDLINE ; sélectionnez les onglets Embase.com ou Cochrane CENTRAL pour leur contrôle syntaxique déterministe.',
+    multiBaseCheckBadgeOffline: 'Contrôle déterministe hors-ligne',
+    embaseCheckTitle: 'Contrôle de traduction Embase.com (Emtree / syntaxe)',
+    cochraneCheckTitle: 'Contrôle de traduction Cochrane CENTRAL',
+    multiBaseChecks: {
+      embase_syntax_ok: 'Syntaxe Embase équilibrée (parenthèses, crochets et apostrophes valides).',
+      embase_syntax_unbalanced: 'Déséquilibre de parenthèses, crochets ou apostrophes détecté dans l\'équation Embase.',
+      embase_pubmed_tag_leak: 'Balise PubMed détectée ([Mesh], [TiAb], [tw], [pt] ou [dp]) : syntaxe incompatible avec Embase.com.',
+      embase_emtree_candidates_info: 'PRISMA-S : les descripteurs \'/exp et \'/de sont dérivés des concepts MeSH ; vérifiez leur correspondance exacte dans le thésaurus Emtree sur Embase.com.',
+      embase_inverted_comma_warning: 'Descripteur(s) avec virgule inversée NLM détecté(s) ({examples}) : vérifiez la forme exacte du terme Emtree dans Embase.com.',
+      embase_nonhuman_ok: 'Exclusion animale Embase conforme (\'nonhuman\'/exp présent avec \'animal\'/exp).',
+      embase_nonhuman_missing_warning: 'Filtre animal Cochrane actif mais \'nonhuman\'/exp absent : utilisez NOT ((\'animal\'/exp OR \'nonhuman\'/exp) NOT \'human\'/exp).',
+      cochrane_syntax_ok: 'Syntaxe Cochrane CENTRAL équilibrée ([mh "..."], :ti,ab,kw et parenthèses valides).',
+      cochrane_syntax_unbalanced: 'Déséquilibre de parenthèses, crochets ou guillemets détecté dans l\'équation Cochrane CENTRAL.',
+      cochrane_foreign_tag_leak: 'Balise PubMed ou Embase détectée ([Mesh], [tiab], /exp ou :ti,ab,kw,de) : syntaxe incompatible avec Cochrane CENTRAL.',
+      cochrane_animal_filter_ok: 'Exclusion animale Cochrane conforme (NOT ([mh "Animals"] NOT [mh "Humans"])).',
+      cochrane_animal_filter_missing_warning: 'Filtre animal Cochrane actif mais clause NOT ([mh "Animals"] NOT [mh "Humans"]) absente de l\'équation CENTRAL.',
+      cochrane_date_range_info: 'Les bornes de dates s\'appliquent directement via le filtre « Publication Year » de l\'interface Cochrane Library.'
+    },
     showMoreSynonymsWord: 'autres synonymes',
     collapseSynonymsBtn: 'Réduire',
     freeTextConceptBadge: 'Texte libre [tiab]',
     droppedComparatorNotice: 'Comparateur passif écarté automatiquement selon les recommandations Cochrane',
     unresolvedComparatorNotice: 'Comparateur écarté automatiquement (aucun descripteur MeSH NLM associé)',
+    demographicDeferredNotice: 'Critère démographique reporté au dépouillement selon les recommandations Cochrane ({labels}).',
+    demographicActiveNotice: 'Critère démographique activé en filtre AND dans l\'équation ({labels}).',
+    demographicIncludeAndBtn: 'Activer en AND',
+    demographicDeferCochraneBtn: 'Reporter au dépouillement (Cochrane)',
     optimizePicoBtn: 'Affiner le PICO selon l\'audit',
     refiningPicoBtn: 'Préparation des suggestions d\'affinage...',
     refinePreviewTitle: 'Aperçu des ajustements proposés (Avant / Après)',
     refineApplyBtn: 'Appliquer et recalculer',
     refineCancelBtn: 'Annuler',
+    refineCloseBtn: 'Fermer',
     refineBeforeLabel: 'Avant',
     refineAfterLabel: 'Après',
     refineActivatedBadge: 'Axe activé',
     refineDeactivatedBadge: 'Axe désactivé',
     refineNoChangesNotice: 'Aucun champ textuel modifié : seul le profil de sensibilité ou les axes actifs sont ajustés.',
     refinedSuccessBanner: 'Descripteurs MeSH et équations PubMed, Embase et CENTRAL recalculés selon l\'audit.',
+    patchOpsTitle: 'Opérations atomiques proposées',
+    patchAppliedCountLabel: 'appliquée(s)',
+    patchRejectedCountLabel: 'bloquée(s) par garde-fou',
+    patchOpAddGroup: 'Ajout de concept',
+    patchOpAddSynonyms: 'Ajout de synonymes',
+    patchOpUpdateBroaderRoot: 'Élargissement MeSH',
+    patchOpSetOperator: 'Opérateur inter-groupes',
+    patchOpRemoveGroup: 'Retrait de concept',
+    patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
+    patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
+    patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
+    patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
+    patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     saveBtn: 'Sauvegarder',
@@ -483,8 +576,8 @@ export const frDictionary: TranslationDictionary = {
     benchmarkCoverageSummary: 'Couverture : {found} / {total} PMID repères présents dans l\'échantillon ({pct}%)',
     benchmarkFoundLabel: '✓ Retrouvés :',
     benchmarkMissingLabel: '⚠ Non présents dans l\'échantillon chargé :',
-    backToStep1: '← Modifier le cadrage PICO',
-    goToStep3: 'Passer à la sélection des études →'
+    backToStep1: 'Modifier le cadrage PICO',
+    goToStep3: 'Passer à la sélection des études'
   },
   step3: {
     badge: 'Étape 3 sur 4 · Sélection des études',
@@ -495,7 +588,7 @@ export const frDictionary: TranslationDictionary = {
     filterMaybe: 'À vérifier',
     filterExcluded: 'Exclues',
     filterPending: 'En attente',
-    searchPlaceholder: 'Filtrer par titre, auteur ou PMID...',
+    searchPlaceholder: 'Filtrer par titre, auteur, PMID, DOI ou ID...',
     runAiScreeningBtn: 'Pré-dépouiller par IA',
     runAiNext50Btn: 'Pré-dépouiller les {n} notices en attente suivantes',
     runAiAllPendingBtn: 'Tout pré-dépouiller ({n})',
@@ -510,7 +603,7 @@ export const frDictionary: TranslationDictionary = {
     partialSuffix: '(partiel)',
     importRayyanBtn: 'Importer décisions',
     includeAiNotesLabel: 'Inclure les notes IA dans Rayyan',
-    partialPreviewBanner: 'Aperçu limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou exportez directement depuis PubMed.gov.',
+    partialPreviewBanner: 'Aperçu PubMed limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou exportez directement depuis PubMed.gov.',
     openOnPubMedBtn: 'Ouvrir sur PubMed.gov',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
@@ -538,9 +631,10 @@ export const frDictionary: TranslationDictionary = {
       'Modèle préclinique (animal ou in vitro)',
       'Autre motif d\'exclusion'
     ],
-    noAbstractFallback: 'Aucun résumé disponible dans PubMed pour cette référence.',
+    noAbstractFallback: 'Aucun résumé disponible dans cette notice.',
     manualNoteIncluded: 'Inclus manuellement par le lecteur.',
     manualNoteMaybe: 'Retenu manuellement pour vérification sur texte intégral.',
+    manualNoteExcluded: 'Exclu manuellement par le lecteur.',
     manualNoteExcludedPrefix: 'Exclu manuellement : ',
     rayyanImportEmpty: 'Aucune décision RAYYAN-INCLUSION détectée dans ce fichier. Vérifiez qu\'il s\'agit bien d\'un export Rayyan (.csv ou .ris).',
     rayyanImportSuccess: '{n} décision(s) de double lecture importée(s) depuis Rayyan avec succès.',
@@ -550,8 +644,27 @@ export const frDictionary: TranslationDictionary = {
     showAbstract: 'Lire le résumé',
     hideAbstract: 'Masquer le résumé',
     cochranePrecautionNote: 'L\'IA agit comme co-lecteur préparatoire : la décision finale d\'inclusion repose sur la double lecture humaine du texte intégral.',
-    backToStep2: '← Retour aux équations',
-    goToStep4: 'Accéder au Bilan PRISMA, Biais & Matrice →'
+    backToStep2: 'Retour aux équations',
+    goToStep4: 'Accéder au Bilan PRISMA, Biais & Matrice',
+    multiBaseImportTitle: 'Import multi-bases (.ris Cochrane / Embase)',
+    multiBaseImportBtn: 'Importer .ris',
+    multiBaseImportHint: 'Cochrane Reviews, CENTRAL ou Embase (déduplication automatique par fusion)',
+    multiBaseImportEmpty: 'Aucune notice RIS exploitable détectée dans {file}.',
+    multiBaseImportDuplicate: 'Fichier déjà importé dans ce corpus (aucun doublon ajouté).',
+    multiBaseImportSuccess: '{added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s) depuis {source}.',
+    sourceAllLabel: 'Toutes sources',
+    sourcePubmedLabel: 'PubMed',
+    sourceEmbaseLabel: 'Embase',
+    sourceCochraneReviewsLabel: 'Cochrane Reviews',
+    sourceCochraneCentralLabel: 'CENTRAL',
+    sourceOtherRisLabel: 'RIS',
+    trialRegistryFilterLabel: 'Registres d\'essais',
+    trialRegistryBadge: 'Registre d\'essai',
+    trialRegistryAuthorsFallback: 'Enregistrement de protocole (registre)',
+    dedupDuplicateSingular: 'doublon retiré',
+    dedupDuplicatePlural: 'doublons retirés',
+    dedupSummaryBanner: '{total} identifiées → {dups} → {unique} uniques',
+    dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques'
   },
   step4: {
     badge: 'Étape 4 sur 4 · Synthèse, biais et export thèse',
@@ -572,10 +685,23 @@ export const frDictionary: TranslationDictionary = {
     phase1Tag: '1. Identification',
     phase1Title: 'Références identifiées dans les bases de données',
     phase1PubmedLabel: 'PubMed/MEDLINE',
+    phase1PubmedPartialDetail: '{loaded} chargées en aperçu',
+    phase1UnloadedNote: '{unloaded} notices PubMed non chargées en aperçu',
     phase1OtherLabel: 'Autres bases',
+    phase1EmbaseLabel: 'Embase',
+    phase1CochraneReviewsLabel: 'Cochrane Reviews',
+    phase1CochraneCentralLabel: 'Cochrane CENTRAL',
+    phase1RegistersLabel: 'Dont registres d\'essais',
+    phase1DedupTag: 'Dédoublonnage multi-bases',
+    phase1DedupTitle: 'Doublons retirés avant dépouillement',
+    phase1DedupUniqueNote: '{n} notices uniques prêtes pour le screening',
+    phase1DedupPartialNote: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques ({unloaded} notices PubMed non chargées)',
+    robRegistryNaNote: 'Enregistrement de protocole de registre sans résultats publiés (hors grille RoB).',
+    designRegistryTag: 'Registre (N/A)',
     phase2Tag: '2. Sélection (screening)',
     phase2Title: 'Notices examinées sur titre et résumé',
-    phase2CappedNote: 'Aperçu chargé dans l\'outil : {loaded} / {total} notices PubMed',
+    phase2PendingNote: '{n} en attente',
+    phase2CappedNote: 'Aperçu PubMed : {loaded} / {total} notices chargées ({unloaded} non chargées)',
     phase2ExcludedTag: 'Exclusions titre/résumé',
     phase2ExcludedTitle: 'Notices exclues d\'emblée',
     phase2OtherReasons: '+ {count} autres motifs ({records} notices)',
@@ -599,6 +725,7 @@ export const frDictionary: TranslationDictionary = {
     robDoneFeedback: 'Pré-repérage des biais terminé pour {n} étude(s) (évaluations existantes préservées).',
     robStoppedFeedback: 'Pré-repérage des biais interrompu ({n} étude(s) enregistrée(s)).',
     robAssessedProgress: '{assessed} / {eligible} évaluées',
+    robAllAssessedBadge: 'Toutes les études éligibles ont été pré-évaluées',
     robColStudy: 'Étude & grille',
     robColD1: 'D1 · Sélection / Randomisation',
     robColD2: 'D2 · Déviations / Insu',
@@ -618,7 +745,7 @@ export const frDictionary: TranslationDictionary = {
     designOtherTag: 'Autre (Hors grille)',
     matrixTitle: 'Matrice de synthèse des études',
     matrixSubtitle: 'Tableau consolidé par étude (référence, plan d\'étude, synthèse titre/résumé et risque de biais).',
-    matrixColStudy: 'Étude (Auteur, Année, Revue, PMID)',
+    matrixColStudy: 'Étude (Auteur, Année, Revue, Référence)',
     matrixColDesignStatus: 'Plan d\'étude & statut',
     matrixColSummary: 'Synthèse titre/résumé',
     matrixColRob: 'Risque de biais',
@@ -633,27 +760,23 @@ export const frDictionary: TranslationDictionary = {
     reportMatrixEmptyNote: 'Aucune étude retenue dans le périmètre actuel (aucun tableau joint).',
     copyReportBtn: 'Copier le chapitre',
     downloadReportBtn: 'Télécharger (.md)',
-    backToStep3: '← Retour à la sélection des articles'
+    backToStep3: 'Retour à la sélection des articles'
   },
   settingsModal: {
     title: 'Paramètres et API',
-    subtitle: 'Configuration du fournisseur IA, des modèles et du débit PubMed.',
+    subtitle: 'Configuration de la clé OpenAI, des modèles et du débit PubMed.',
     checkingStatus: 'Vérification de la connexion en cours…',
     testingStatus: 'Test de connexion en cours…',
     testConnectionBtn: 'Tester',
     testingConnectionBtn: 'Test en cours…',
-    sectionProvider: '1. Fournisseur IA',
-    sectionApiAndModels: '2. Clé API et modèles',
-    apiKeyLabelGemini: 'Clé API Google Gemini',
+    sectionApiAndModels: '1. Clé API OpenAI et modèles',
     apiKeyLabelOpenai: 'Clé API OpenAI',
-    apiKeyLabelAnthropic: 'Clé API Anthropic',
+    apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Obtenir une clé',
-    analysisModelLabel: 'Modèle d\'analyse (cadrage PICO et audit d\'équation)',
-    batchModelLabel: 'Modèle par lots (tri titre/résumé et pré-repérage des biais)',
-    sectionPacing: '3. Cadencement des lots au dépouillement',
-    pacingPaygLabel: 'Compte facturé (20 notices/lot, sans pause)',
-    pacingFreeTierLabel: 'Quota gratuit (12 notices/lot, pause 4 s)',
-    sectionMedicalBases: '4. Accès aux bases médicales (optionnels)',
+    prepaidNote: 'Modèle en prépaiement OpenAI : crédit prépayé sans risque de hors-forfait automatique (ex. 5 $ couvrent ~80 à 100 revues complètes ; une session ≈ 0,05 $).',
+    fastModelLabel: 'Modèle rapide & par lots (extraction, normalisation, screening, RoB 2)',
+    reasoningModelLabel: 'Modèle de raisonnement (audit PRESS et affinage)',
+    sectionMedicalBases: '2. Accès aux bases médicales (optionnels)',
     ncbiKeyLabel: 'Clé API NCBI PubMed',
     ncbiKeyPlaceholder: 'Collez votre clé NCBI (facultatif)…',
     ncbiKeyHelp: 'Facultatif — augmente le débit des requêtes PubMed de 3 à 10 req/s.',
@@ -668,8 +791,10 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopStatusConfigured: 'Identifiants enregistrés',
     hetopStatusUnconfigured: 'Non configuré',
-    footerLocalNote: 'Clés enregistrées uniquement dans votre navigateur.',
+    footerLocalNote: 'Clés conservées uniquement pour cette session (effacées à la fermeture de l\'onglet).',
     footerSavedFeedback: 'Paramètres enregistrés.',
+    footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
+    clearKeysBtn: 'Déconnecter / Effacer mes clés',
     closeBtn: 'Fermer',
     saveBtn: 'Appliquer & Enregistrer'
   },
@@ -701,20 +826,18 @@ export const frDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
-    subtitle: 'Vos clés API sont enregistrées uniquement dans votre navigateur (stockage local) et ne transitent par aucun serveur tiers.',
+    subtitle: 'Vos clés API sont conservées uniquement pour cette session navigateur (sessionStorage) et ne transitent par aucun serveur tiers.',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
-    aiBlockTitle: '1. Fournisseur IA',
-    aiKeyPlaceholderGemini: 'Collez votre clé API Google Gemini (AIzaSy…)',
-    aiKeyPlaceholderOpenai: 'Collez votre clé API OpenAI (sk-proj-…)',
-    aiKeyPlaceholderAnthropic: 'Collez votre clé API Anthropic (sk-ant-…)',
-    aiPortalGemini: 'Obtenir une clé Google AI Studio',
+    aiBlockTitle: '1. Clé API OpenAI',
+    aiKeyLabelOpenai: 'Clé API OpenAI',
+    aiKeyPlaceholderOpenai: 'sk-...',
     aiPortalOpenai: 'Obtenir une clé OpenAI',
-    aiPortalAnthropic: 'Obtenir une clé Anthropic',
+    prepaidNote: 'Modèle en prépaiement OpenAI : crédit prépayé sans risque de hors-forfait automatique (ex. 5 $ couvrent ~80 à 100 revues complètes ; une session ≈ 0,05 $).',
     testAiBtn: 'Tester la connexion',
     testingAiBtn: 'Test en cours…',
-    aiStatusReadyHint: 'Clé IA renseignée — cliquez sur « Tester la connexion » pour vérifier ou accédez directement au studio.',
-    aiStatusMissingHint: 'Renseignez une clé API valide (Google Gemini, OpenAI ou Anthropic) pour continuer.',
+    aiStatusReadyHint: 'Clé OpenAI renseignée — cliquez sur « Tester la connexion » pour vérifier ou accédez directement au studio.',
+    aiStatusMissingHint: 'Renseignez une clé API OpenAI valide (sk-...) pour continuer.',
     ncbiBlockTitle: '2. Clé API NCBI PubMed',
     ncbiPlaceholder: 'Clé API NCBI Entrez (facultatif)…',
     ncbiPortalLink: 'Créer une clé NCBI gratuite',
@@ -827,24 +950,61 @@ export const enDictionary: TranslationDictionary = {
     strategyConvergedBadge: 'Strategy converged',
     pubmedErrorBannerPrefix: 'PubMed query failed:',
     pubmedUnavailableValue: 'Error',
-    auditObservationsTitle: 'Qualitative review (PRISMA-S / PRESS)',
-    pressBreakdownTitle: 'PRESS technical checks',
+    auditObservationsTitle: 'Qualitative review PRISMA-S / PRESS (Mother strategy PubMed / MEDLINE)',
+    pressBreakdownTitle: 'PRESS technical checks (PubMed mother strategy)',
+    auditMotherStrategyScopeHint: 'The PRESS score and review evaluate the PubMed / MEDLINE mother strategy; switch to the Embase.com or Cochrane CENTRAL tabs for their deterministic syntax checks.',
+    multiBaseCheckBadgeOffline: 'Offline deterministic check',
+    embaseCheckTitle: 'Embase.com translation check (Emtree / syntax)',
+    cochraneCheckTitle: 'Cochrane CENTRAL translation check',
+    multiBaseChecks: {
+      embase_syntax_ok: 'Balanced Embase syntax (parentheses, brackets, and quotes verified).',
+      embase_syntax_unbalanced: 'Unbalanced parentheses, brackets, or single quotes detected in the Embase query.',
+      embase_pubmed_tag_leak: 'PubMed field tag detected ([Mesh], [TiAb], [tw], [pt], or [dp]): incompatible with Embase.com.',
+      embase_emtree_candidates_info: 'PRISMA-S: \'/exp and \'/de descriptors are derived from MeSH concepts; verify their exact Emtree equivalents in Embase.com.',
+      embase_inverted_comma_warning: 'Descriptor(s) with NLM inverted comma detected ({examples}): verify the exact Emtree heading in Embase.com.',
+      embase_nonhuman_ok: 'Embase animal exclusion compliant (\'nonhuman\'/exp included alongside \'animal\'/exp).',
+      embase_nonhuman_missing_warning: 'Cochrane animal filter active but \'nonhuman\'/exp is missing: use NOT ((\'animal\'/exp OR \'nonhuman\'/exp) NOT \'human\'/exp).',
+      cochrane_syntax_ok: 'Balanced Cochrane CENTRAL syntax ([mh "..."], :ti,ab,kw, and parentheses verified).',
+      cochrane_syntax_unbalanced: 'Unbalanced parentheses, brackets, or quotes detected in the Cochrane CENTRAL query.',
+      cochrane_foreign_tag_leak: 'PubMed or Embase tag detected ([Mesh], [tiab], /exp, or :ti,ab,kw,de): incompatible with Cochrane CENTRAL.',
+      cochrane_animal_filter_ok: 'Cochrane animal exclusion compliant (NOT ([mh "Animals"] NOT [mh "Humans"])).',
+      cochrane_animal_filter_missing_warning: 'Cochrane animal filter active but NOT ([mh "Animals"] NOT [mh "Humans"]) is missing from the CENTRAL query.',
+      cochrane_date_range_info: 'Date bounds are applied directly using the native Publication Year filter in the Cochrane Library interface.'
+    },
     showMoreSynonymsWord: 'more synonyms',
     collapseSynonymsBtn: 'Collapse',
     freeTextConceptBadge: 'Free text [tiab]',
     droppedComparatorNotice: 'Passive comparator automatically excluded per Cochrane recommendations',
     unresolvedComparatorNotice: 'Comparator automatically excluded (no matching NLM MeSH descriptor)',
+    demographicDeferredNotice: 'Demographic criterion deferred to screening per Cochrane recommendations ({labels}).',
+    demographicActiveNotice: 'Demographic criterion active as an AND filter in the query ({labels}).',
+    demographicIncludeAndBtn: 'Enable as AND',
+    demographicDeferCochraneBtn: 'Defer to screening (Cochrane)',
     optimizePicoBtn: 'Refine PICO from Audit',
     refiningPicoBtn: 'Preparing refinement preview...',
     refinePreviewTitle: 'Proposed PICO adjustments preview (Before / After)',
     refineApplyBtn: 'Apply and recalculate',
     refineCancelBtn: 'Cancel',
+    refineCloseBtn: 'Close',
     refineBeforeLabel: 'Before',
     refineAfterLabel: 'After',
     refineActivatedBadge: 'Axis activated',
     refineDeactivatedBadge: 'Axis deactivated',
     refineNoChangesNotice: 'No text field changed: only sensitivity profile or active axes are adjusted.',
     refinedSuccessBanner: 'MeSH descriptors and PubMed, Embase, and CENTRAL equations recalculated from audit.',
+    patchOpsTitle: 'Proposed atomic operations',
+    patchAppliedCountLabel: 'applied',
+    patchRejectedCountLabel: 'blocked by guardrail',
+    patchOpAddGroup: 'Add concept',
+    patchOpAddSynonyms: 'Add synonyms',
+    patchOpUpdateBroaderRoot: 'Broader MeSH root',
+    patchOpSetOperator: 'Inter-group operator',
+    patchOpRemoveGroup: 'Remove concept',
+    patchGuardrailTitle: 'Operations blocked by methodological guardrails',
+    patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
+    patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
+    patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
+    patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     saveBtn: 'Save',
@@ -857,8 +1017,8 @@ export const enDictionary: TranslationDictionary = {
     benchmarkCoverageSummary: 'Coverage: {found} / {total} benchmark PMIDs found in sample ({pct}%)',
     benchmarkFoundLabel: '✓ Found:',
     benchmarkMissingLabel: '⚠ Not present in loaded sample:',
-    backToStep1: '← Edit PICO Framing',
-    goToStep3: 'Proceed to Study Screening →'
+    backToStep1: 'Edit PICO Framing',
+    goToStep3: 'Proceed to Study Screening'
   },
   step3: {
     badge: 'Step 3 of 4 · Study selection',
@@ -869,7 +1029,7 @@ export const enDictionary: TranslationDictionary = {
     filterMaybe: 'Maybe',
     filterExcluded: 'Excluded',
     filterPending: 'Pending',
-    searchPlaceholder: 'Filter by title, author, or PMID...',
+    searchPlaceholder: 'Filter by title, author, PMID, DOI or ID...',
     runAiScreeningBtn: 'Run AI pre-screening',
     runAiNext50Btn: 'Pre-screen next {n} pending records',
     runAiAllPendingBtn: 'Pre-screen all ({n})',
@@ -884,7 +1044,7 @@ export const enDictionary: TranslationDictionary = {
     partialSuffix: '(partial)',
     importRayyanBtn: 'Import decisions',
     includeAiNotesLabel: 'Include AI notes in Rayyan',
-    partialPreviewBanner: 'Preview limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or export directly from PubMed.gov.',
+    partialPreviewBanner: 'PubMed preview limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or export directly from PubMed.gov.',
     openOnPubMedBtn: 'Open on PubMed.gov',
     copyQueryBtn: 'Copy query',
     copiedLabel: 'Copied!',
@@ -912,9 +1072,10 @@ export const enDictionary: TranslationDictionary = {
       'Preclinical model (animal or in vitro)',
       'Other exclusion reason'
     ],
-    noAbstractFallback: 'No abstract available in PubMed for this record.',
+    noAbstractFallback: 'No abstract available for this record.',
     manualNoteIncluded: 'Manually included by reviewer.',
     manualNoteMaybe: 'Manually marked for full-text check.',
+    manualNoteExcluded: 'Manually excluded by reviewer.',
     manualNoteExcludedPrefix: 'Manually excluded: ',
     rayyanImportEmpty: 'No RAYYAN-INCLUSION decision found in this file. Please ensure it is a valid Rayyan export (.csv or .ris).',
     rayyanImportSuccess: 'Successfully imported {n} dual-review decision(s) from Rayyan.',
@@ -924,8 +1085,27 @@ export const enDictionary: TranslationDictionary = {
     showAbstract: 'Read abstract',
     hideAbstract: 'Hide abstract',
     cochranePrecautionNote: 'AI acts as a preparatory co-screener: final inclusion relies on independent human full-text review.',
-    backToStep2: '← Back to Equations',
-    goToStep4: 'Open PRISMA Flowchart, Bias & Matrix →'
+    backToStep2: 'Back to Equations',
+    goToStep4: 'Open PRISMA Flowchart, Bias & Matrix',
+    multiBaseImportTitle: 'Multi-database import (.ris Cochrane / Embase)',
+    multiBaseImportBtn: 'Import .ris',
+    multiBaseImportHint: 'Cochrane Reviews, CENTRAL or Embase (automatic merge deduplication)',
+    multiBaseImportEmpty: 'No valid RIS records found in {file}.',
+    multiBaseImportDuplicate: 'File already imported in this corpus (no duplicates added).',
+    multiBaseImportSuccess: 'Added {added} new record(s) and merged {merged} duplicate(s) from {source}.',
+    sourceAllLabel: 'All sources',
+    sourcePubmedLabel: 'PubMed',
+    sourceEmbaseLabel: 'Embase',
+    sourceCochraneReviewsLabel: 'Cochrane Reviews',
+    sourceCochraneCentralLabel: 'CENTRAL',
+    sourceOtherRisLabel: 'RIS',
+    trialRegistryFilterLabel: 'Trial registries',
+    trialRegistryBadge: 'Trial registry',
+    trialRegistryAuthorsFallback: 'Trial registry record (protocol)',
+    dedupDuplicateSingular: 'duplicate removed',
+    dedupDuplicatePlural: 'duplicates removed',
+    dedupSummaryBanner: '{total} identified → {dups} → {unique} unique',
+    dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique'
   },
   step4: {
     badge: 'Step 4 of 4 · Synthesis, bias and thesis export',
@@ -946,10 +1126,23 @@ export const enDictionary: TranslationDictionary = {
     phase1Tag: '1. Identification',
     phase1Title: 'Records identified from databases',
     phase1PubmedLabel: 'PubMed/MEDLINE',
+    phase1PubmedPartialDetail: '{loaded} loaded in preview',
+    phase1UnloadedNote: '{unloaded} PubMed records not loaded in preview',
     phase1OtherLabel: 'Other databases',
+    phase1EmbaseLabel: 'Embase',
+    phase1CochraneReviewsLabel: 'Cochrane Reviews',
+    phase1CochraneCentralLabel: 'Cochrane CENTRAL',
+    phase1RegistersLabel: 'Trial registers included',
+    phase1DedupTag: 'Multi-database deduplication',
+    phase1DedupTitle: 'Duplicates removed before screening',
+    phase1DedupUniqueNote: '{n} unique records ready for screening',
+    phase1DedupPartialNote: '{loaded} loaded of {total} identified → {dups} → {unique} unique ({unloaded} PubMed records not loaded)',
+    robRegistryNaNote: 'Trial registry record without published results (outside RoB checklist).',
+    designRegistryTag: 'Registry (N/A)',
     phase2Tag: '2. Screening',
     phase2Title: 'Records screened on title and abstract',
-    phase2CappedNote: 'Preview loaded in tool: {loaded} / {total} PubMed records',
+    phase2PendingNote: '{n} pending',
+    phase2CappedNote: 'PubMed preview: {loaded} / {total} records loaded ({unloaded} not loaded)',
     phase2ExcludedTag: 'Title/abstract exclusions',
     phase2ExcludedTitle: 'Records excluded',
     phase2OtherReasons: '+ {count} other reasons ({records} records)',
@@ -973,6 +1166,7 @@ export const enDictionary: TranslationDictionary = {
     robDoneFeedback: 'Bias pre-assessment completed for {n} study(ies) (existing appraisals preserved).',
     robStoppedFeedback: 'Bias pre-assessment stopped ({n} study(ies) saved).',
     robAssessedProgress: '{assessed} / {eligible} assessed',
+    robAllAssessedBadge: 'All eligible studies have been pre-assessed',
     robColStudy: 'Study & tool',
     robColD1: 'D1 · Selection / Randomization',
     robColD2: 'D2 · Deviations / Blinding',
@@ -992,7 +1186,7 @@ export const enDictionary: TranslationDictionary = {
     designOtherTag: 'Other (N/A)',
     matrixTitle: 'Study synthesis matrix',
     matrixSubtitle: 'Per-study consolidated table (reference, study design, title/abstract synthesis and risk of bias).',
-    matrixColStudy: 'Study (Author, Year, Journal, PMID)',
+    matrixColStudy: 'Study (Author, Year, Journal, Reference)',
     matrixColDesignStatus: 'Study design & status',
     matrixColSummary: 'Title/abstract synthesis',
     matrixColRob: 'Risk of bias',
@@ -1007,27 +1201,23 @@ export const enDictionary: TranslationDictionary = {
     reportMatrixEmptyNote: 'No studies retained in the current scope (no table attached).',
     copyReportBtn: 'Copy section',
     downloadReportBtn: 'Download (.md)',
-    backToStep3: '← Back to study selection'
+    backToStep3: 'Back to study selection'
   },
   settingsModal: {
     title: 'Settings and API',
-    subtitle: 'Configure AI provider, models and PubMed request rate.',
+    subtitle: 'Configure OpenAI API key, models and PubMed request rate.',
     checkingStatus: 'Checking connection…',
     testingStatus: 'Testing connection…',
     testConnectionBtn: 'Test',
     testingConnectionBtn: 'Testing…',
-    sectionProvider: '1. AI provider',
-    sectionApiAndModels: '2. API key and models',
-    apiKeyLabelGemini: 'Google Gemini API key',
+    sectionApiAndModels: '1. OpenAI API key and models',
     apiKeyLabelOpenai: 'OpenAI API key',
-    apiKeyLabelAnthropic: 'Anthropic API key',
+    apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Get API key',
-    analysisModelLabel: 'Analysis model (PICO framing and query audit)',
-    batchModelLabel: 'Batch model (title/abstract screening and bias pre-screening)',
-    sectionPacing: '3. Screening batch pacing',
-    pacingPaygLabel: 'Billed account (20 records/batch, no pause)',
-    pacingFreeTierLabel: 'Free tier (12 records/batch, 4 s pause)',
-    sectionMedicalBases: '4. Medical database access (optional)',
+    prepaidNote: 'OpenAI prepaid billing: prepaid credit with no automatic overage charges (e.g. $5 covers ~80–100 full reviews; one session ≈ $0.05).',
+    fastModelLabel: 'Fast & batch model (extraction, normalization, screening, RoB 2)',
+    reasoningModelLabel: 'Reasoning model (PRESS audit and refinement)',
+    sectionMedicalBases: '2. Medical database access (optional)',
     ncbiKeyLabel: 'NCBI PubMed API key',
     ncbiKeyPlaceholder: 'Paste your NCBI key (optional)…',
     ncbiKeyHelp: 'Optional — increases PubMed request throughput from 3 to 10 req/s.',
@@ -1042,8 +1232,10 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopStatusConfigured: 'Credentials saved',
     hetopStatusUnconfigured: 'Not configured',
-    footerLocalNote: 'Keys are stored locally in your browser only.',
+    footerLocalNote: 'Keys are kept for this browser session only (cleared when the tab closes).',
     footerSavedFeedback: 'Settings saved.',
+    footerClearedFeedback: 'All API keys and accounts have been cleared.',
+    clearKeysBtn: 'Disconnect / Clear keys',
     closeBtn: 'Close',
     saveBtn: 'Apply & Save'
   },
@@ -1075,20 +1267,18 @@ export const enDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
-    subtitle: 'Your API keys are stored solely in your browser (local storage) and are never routed through any third-party server.',
+    subtitle: 'Your API keys are kept for this browser session only (sessionStorage) and are never routed through any third-party server.',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
-    aiBlockTitle: '1. AI provider',
-    aiKeyPlaceholderGemini: 'Paste your Google Gemini API key (AIzaSy…)',
-    aiKeyPlaceholderOpenai: 'Paste your OpenAI API key (sk-proj-…)',
-    aiKeyPlaceholderAnthropic: 'Paste your Anthropic API key (sk-ant-…)',
-    aiPortalGemini: 'Get Google AI Studio key',
+    aiBlockTitle: '1. OpenAI API key',
+    aiKeyLabelOpenai: 'OpenAI API key',
+    aiKeyPlaceholderOpenai: 'sk-...',
     aiPortalOpenai: 'Get OpenAI key',
-    aiPortalAnthropic: 'Get Anthropic key',
+    prepaidNote: 'OpenAI prepaid billing: prepaid credit with no automatic overage charges (e.g. $5 covers ~80–100 full reviews; one session ≈ $0.05).',
     testAiBtn: 'Test connection',
     testingAiBtn: 'Testing…',
-    aiStatusReadyHint: 'AI key entered — click "Test connection" to verify or enter the studio directly.',
-    aiStatusMissingHint: 'Enter a valid API key (Google Gemini, OpenAI or Anthropic) to continue.',
+    aiStatusReadyHint: 'OpenAI key entered — click "Test connection" to verify or enter the studio directly.',
+    aiStatusMissingHint: 'Enter a valid OpenAI API key (sk-...) to continue.',
     ncbiBlockTitle: '2. NCBI PubMed API key',
     ncbiPlaceholder: 'NCBI Entrez API key (optional)…',
     ncbiPortalLink: 'Create free NCBI key',

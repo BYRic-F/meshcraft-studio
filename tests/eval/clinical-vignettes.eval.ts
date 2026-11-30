@@ -11,13 +11,13 @@ import {
 import { fetchArticlesDetailsForIds, setNcbiApiKey } from '../../src/services/pubmedApi';
 import { clearMeshResolutionCaches } from '../../src/services/meshDatabase';
 
-const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
-const NCBI_API_KEY = (process.env.NCBI_API_KEY || process.env.VITE_NCBI_API_KEY || '').trim();
-const HAS_GEMINI_KEY = GEMINI_API_KEY.length > 0;
+const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || '').trim();
+const NCBI_API_KEY = (process.env.NCBI_API_KEY || '').trim();
+const HAS_OPENAI_KEY = OPENAI_API_KEY.length > 0;
 
-if (!HAS_GEMINI_KEY) {
+if (!HAS_OPENAI_KEY) {
   console.warn(
-    '[test:eval] Variable GEMINI_API_KEY absente — suite live clinical-vignettes.eval.ts ignorée.'
+    '[test:eval] Variable OPENAI_API_KEY absente — suite live clinical-vignettes.eval.ts ignorée.'
   );
 }
 
@@ -107,12 +107,13 @@ async function verifyPubMedEsearchLive(query: string): Promise<EsearchAuditResul
   };
 }
 
-describe.skipIf(!HAS_GEMINI_KEY)(
-  'Évaluation Live Opt-In · 4 Vignettes Cliniques + Mini-Dépouillement (Gemini + PubMed)',
+describe.skipIf(!HAS_OPENAI_KEY)(
+  'Évaluation Live Opt-In · 4 Vignettes Cliniques + Mini-Dépouillement (OpenAI + PubMed)',
   () => {
     let vignette3Pmids: readonly string[] = [];
 
     beforeAll(() => {
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
       vi.stubGlobal('localStorage', createMemoryStorage());
       clearAiScreeningCache();
       clearMeshResolutionCaches();
@@ -120,10 +121,10 @@ describe.skipIf(!HAS_GEMINI_KEY)(
         setNcbiApiKey(NCBI_API_KEY);
       }
       saveAiConfig({
-        provider: 'gemini',
-        routingMode: 'smart',
-        rateLimitMode: 'payg',
-        geminiApiKey: GEMINI_API_KEY
+        provider: 'openai',
+        apiKey: OPENAI_API_KEY,
+        fastModel: 'gpt-4.1-mini',
+        reasoningModel: 'gpt-4.1'
       });
     });
 

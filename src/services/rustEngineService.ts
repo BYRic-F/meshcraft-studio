@@ -5,6 +5,13 @@
 
 import { queryPubMedLive } from './pubmedApi';
 import { searchNcbiMesh, AtomicConceptInput } from './meshDatabase';
+import {
+  CompiledAxisInventory,
+  ConceptGroup,
+  ConceptKind,
+  StructuredAxis,
+  isValidEnglishSearchTerm,
+} from '../types/structuredQuery';
 
 export interface PubMedArticle {
   pmid: string;
@@ -78,6 +85,15 @@ export interface MeshDescriptorNodeRust {
   readonly isMajor?: boolean;
 }
 
+export interface ConceptGroupInputRust {
+  readonly id: string;
+  readonly kind: ConceptKind;
+  readonly descriptors: readonly MeshDescriptorNodeRust[];
+  readonly scrTerms: readonly string[];
+  readonly freeTermsEn: readonly string[];
+  readonly excludedByCochraneDefault?: boolean;
+}
+
 export interface AxisCompilationInputRust {
   readonly axisRole: PicoAxisRoleRust;
   readonly impliedSubheadings?: readonly string[];
@@ -85,6 +101,10 @@ export interface AxisCompilationInputRust {
   readonly entryTerms: readonly string[];
   readonly rawClinicalTokens?: readonly string[];
   readonly customTruncations?: readonly string[];
+  readonly scrTerms?: readonly string[];
+  readonly groups?: readonly ConceptGroupInputRust[];
+  readonly interGroupOperator?: 'AND' | 'OR';
+  readonly disableTruncation?: boolean;
 }
 
 export interface CompiledAxisOutputRust {
@@ -92,6 +112,7 @@ export interface CompiledAxisOutputRust {
   readonly embaseClause: string;
   readonly centralClause: string;
   readonly meshTermsEmitted: readonly string[];
+  readonly scrTermsEmitted: readonly string[];
   readonly twTermsEmitted: readonly string[];
   readonly truncationsEmitted: readonly string[];
   readonly tiabTermsEmitted: readonly string[];
@@ -268,7 +289,7 @@ export function computeDerivationalStemsRust(
       continue;
     }
     const stem = normalizeMonolexicalBaseStem(mono);
-    if (stem.length >= 5 && !NON_CLINICAL_STEMS.has(stem) && !baseStems.includes(stem)) {
+    if (stem.length >= 6 && !NON_CLINICAL_STEMS.has(stem) && !baseStems.includes(stem)) {
       baseStems.push(stem);
     }
   }
@@ -353,20 +374,20 @@ export function normalizeNlmEntryForTiabRust(raw: string): string {
 
 const RE_IUPAC_LOCANT = /\d+[a-z]?-[a-z]|[a-z]-\d+-|\(\d+[a-z]?\)|-\(\(/i;
 const RE_LAB_CODE_SHORT = /^[a-z]{2,5}[-\s]?(?:\d{3,}|\d{2,}[-\s]\d{2,})[a-z0-9-\s]*$/i;
+const RE_LAB_CODE_DECIMAL = /^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$/i;
 
 export function isIupacOrLabCodeTerm(phrase: string): boolean {
   const trimmed = phrase.trim();
   if (!trimmed) return false;
-  const openParens = (trimmed.match(/\(/g) || []).length;
-  const closeParens = (trimmed.match(/\)/g) || []).length;
-  if (openParens !== closeParens || trimmed.includes('[') || trimmed.includes(']')) {
+  if (trimmed.includes('(') || trimmed.includes(')') || trimmed.includes('[') || trimmed.includes(']')) {
     return true;
   }
   if (RE_IUPAC_LOCANT.test(trimmed)) return true;
   if (RE_LAB_CODE_SHORT.test(trimmed)) return true;
+  if (RE_LAB_CODE_DECIMAL.test(trimmed)) return true;
   const digitCount = (trimmed.match(/\d/g) || []).length;
   const hyphenCount = (trimmed.match(/-/g) || []).length;
-  if ((digitCount >= 2 && hyphenCount >= 2) || (openParens > 0 && digitCount >= 1)) {
+  if (digitCount >= 2 && hyphenCount >= 2) {
     return true;
   }
   if (trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
@@ -479,10 +500,313 @@ function isPharmacologicalClassNodeRust(
   );
 }
 
+interface StructuredGroupOutputRust {
+  readonly pubmedClause: string;
+  readonly embaseClause: string;
+  readonly centralClause: string;
+  readonly meshTermsEmitted: readonly string[];
+  readonly scrTermsEmitted: readonly string[];
+  readonly truncationsEmitted: readonly string[];
+  readonly tiabTermsEmitted: readonly string[];
+  readonly prunedBySubsumption: readonly string[];
+}
+
+function compileStructuredGroupRust(
+  group: ConceptGroupInputRust,
+  impliedSubheadings: readonly string[],
+  disableTruncation: boolean
+): StructuredGroupOutputRust | null {
+  if (group.excludedByCochraneDefault) {
+    return null;
+  }
+
+  const meshTermsEmitted: string[] = [];
+  const scrTermsEmitted: string[] = [];
+  const scrTiabTerms: string[] = [];
+  const embaseParts: string[] = [];
+  const centralParts: string[] = [];
+  const seenMesh = new Set<string>();
+  const seenEmbase = new Set<string>();
+  const seenCentral = new Set<string>();
+  const seenTiab = new Set<string>();
+  const seenScrClean = new Set<string>();
+
+  for (const node of group.descriptors) {
+    const descClean = node.descriptor.trim();
+    const meshIdClean = node.meshId.trim();
+    if (!descClean || !meshIdClean || meshIdClean.toUpperCase().startsWith('C')) {
+      continue;
+    }
+
+    const tag = node.isMajor
+      ? node.noExp
+        ? '[Majr:NoExp]'
+        : '[Majr]'
+      : node.noExp
+        ? '[Mesh:NoExp]'
+        : '[Mesh]';
+
+    const activeSh = resolveActiveSubheadingsRust(node, impliedSubheadings);
+    if (activeSh.length === 0) {
+      const formatted = `"${descClean}"${tag}`;
+      if (!seenMesh.has(formatted)) {
+        seenMesh.add(formatted);
+        meshTermsEmitted.push(formatted);
+        const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
+        if (!seenEmbase.has(embaseTerm)) {
+          seenEmbase.add(embaseTerm);
+          embaseParts.push(embaseTerm);
+        }
+        const centralTerm = `[mh ${node.noExp ? '^' : ''}"${descClean}"]`;
+        if (!seenCentral.has(centralTerm)) {
+          seenCentral.add(centralTerm);
+          centralParts.push(centralTerm);
+        }
+      }
+    } else {
+      for (const sh of activeSh) {
+        const formatted = `"${descClean}/${sh}"${tag}`;
+        if (!seenMesh.has(formatted)) {
+          seenMesh.add(formatted);
+          meshTermsEmitted.push(formatted);
+          const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
+          if (!seenEmbase.has(embaseTerm)) {
+            seenEmbase.add(embaseTerm);
+            embaseParts.push(embaseTerm);
+          }
+          const centralTerm = `[mh ${node.noExp ? '^' : ''}"${descClean}"/${subheadingToCentralCodeRust(sh)}]`;
+          if (!seenCentral.has(centralTerm)) {
+            seenCentral.add(centralTerm);
+            centralParts.push(centralTerm);
+          }
+        }
+      }
+    }
+  }
+
+  for (const rawScr of group.scrTerms) {
+    const clean = normalizeNlmEntryForTiabRust(rawScr);
+    if (
+      !clean ||
+      clean.includes(',') ||
+      isIupacOrLabCodeTerm(clean) ||
+      !isValidEnglishSearchTerm(clean)
+    ) {
+      continue;
+    }
+    if (seenScrClean.has(clean)) continue;
+    seenScrClean.add(clean);
+
+    scrTermsEmitted.push(`"${clean}"[nm]`);
+    const tiabTag = `"${clean}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      scrTiabTerms.push(tiabTag);
+    }
+    const embaseTerm = `'${clean}':ti,ab,kw,de`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    const centralTerm = `"${clean}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
+  const candidateFreeTerms: string[] = [];
+  const seenCandidate = new Set<string>();
+  for (const rawFree of group.freeTermsEn) {
+    const norm = normalizeNlmEntryForTiabRust(rawFree);
+    if (
+      !norm ||
+      norm.includes(',') ||
+      isIupacOrLabCodeTerm(norm) ||
+      !isValidEnglishSearchTerm(norm)
+    ) {
+      continue;
+    }
+    if (!seenScrClean.has(norm) && !seenCandidate.has(norm)) {
+      seenCandidate.add(norm);
+      candidateFreeTerms.push(norm);
+    }
+  }
+  for (const node of group.descriptors) {
+    if (node.isPharmacologicalSubstance) {
+      const norm = normalizeNlmEntryForTiabRust(node.descriptor);
+      if (
+        norm &&
+        !norm.includes(',') &&
+        !isIupacOrLabCodeTerm(norm) &&
+        isValidEnglishSearchTerm(norm) &&
+        !seenScrClean.has(norm) &&
+        !seenCandidate.has(norm)
+      ) {
+        seenCandidate.add(norm);
+        candidateFreeTerms.push(norm);
+      }
+    }
+  }
+
+  const effectiveDisableTruncation = disableTruncation || group.kind === 'drug_inn';
+  const activeStems = effectiveDisableTruncation
+    ? []
+    : computeDerivationalStemsRust(group.descriptors, candidateFreeTerms, []);
+
+  const truncationsEmitted = activeStems.map((stem) => `${stem}*[tiab]`);
+  for (const stem of activeStems) {
+    const embaseTerm = `'${stem}*':ti,ab,kw,de`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    const centralTerm = `${stem}*:ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
+  const { retained, pruned } = pruneByPrefixSubsumptionRust(candidateFreeTerms, activeStems);
+  const tiabTermsEmitted: string[] = [...scrTiabTerms];
+  for (const p of retained) {
+    const tiabTag = `"${p}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      tiabTermsEmitted.push(tiabTag);
+    }
+    const embaseTerm = `'${p}':ti,ab,kw,de`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    const centralTerm = `"${p}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
+  const allPubmedParts = [
+    ...meshTermsEmitted,
+    ...scrTermsEmitted,
+    ...truncationsEmitted,
+    ...tiabTermsEmitted,
+  ];
+  if (allPubmedParts.length === 0) {
+    return null;
+  }
+
+  return {
+    pubmedClause: `(${allPubmedParts.join(' OR ')})`,
+    embaseClause: embaseParts.length > 0 ? `(${embaseParts.join(' OR ')})` : '',
+    centralClause: centralParts.length > 0 ? `(${centralParts.join(' OR ')})` : '',
+    meshTermsEmitted,
+    scrTermsEmitted,
+    truncationsEmitted,
+    tiabTermsEmitted,
+    prunedBySubsumption: pruned,
+  };
+}
+
+function pushUniqueItems(
+  target: string[],
+  seen: Set<string>,
+  items: readonly string[]
+): void {
+  for (const item of items) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      target.push(item);
+    }
+  }
+}
+
 /**
  * 4. Compilation Algébrique d'un Axe PICO/PECO — Miroir exact de `compile_axis_block_rust`
  */
 export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledAxisOutputRust {
+  if (input.groups && input.groups.length > 0) {
+    const groupOutputs: StructuredGroupOutputRust[] = [];
+    for (const group of input.groups) {
+      const compiledGroup = compileStructuredGroupRust(
+        group,
+        input.impliedSubheadings ?? [],
+        Boolean(input.disableTruncation)
+      );
+      if (compiledGroup) {
+        groupOutputs.push(compiledGroup);
+      }
+    }
+
+    if (groupOutputs.length === 0) {
+      return {
+        pubmedClause: '',
+        embaseClause: '',
+        centralClause: '',
+        meshTermsEmitted: [],
+        scrTermsEmitted: [],
+        twTermsEmitted: [],
+        truncationsEmitted: [],
+        tiabTermsEmitted: [],
+        prunedBySubsumption: [],
+        rejectedByArity: [],
+      };
+    }
+
+    const op = input.interGroupOperator === 'AND' ? 'AND' : 'OR';
+    const joiner = ` ${op} `;
+    const joinClauses = (clauses: string[]): string => {
+      if (clauses.length === 0) return '';
+      if (clauses.length === 1) return clauses[0];
+      return `(${clauses.join(joiner)})`;
+    };
+
+    const pubmedClauses = groupOutputs
+      .map((g) => g.pubmedClause)
+      .filter((c) => c.length > 0);
+    const embaseClauses = groupOutputs
+      .map((g) => g.embaseClause)
+      .filter((c) => c.length > 0);
+    const centralClauses = groupOutputs
+      .map((g) => g.centralClause)
+      .filter((c) => c.length > 0);
+
+    const meshTermsEmitted: string[] = [];
+    const scrTermsEmitted: string[] = [];
+    const truncationsEmitted: string[] = [];
+    const tiabTermsEmitted: string[] = [];
+    const prunedBySubsumption: string[] = [];
+
+    const seenMesh = new Set<string>();
+    const seenScr = new Set<string>();
+    const seenTrunc = new Set<string>();
+    const seenTiab = new Set<string>();
+    const seenPruned = new Set<string>();
+
+    for (const g of groupOutputs) {
+      pushUniqueItems(meshTermsEmitted, seenMesh, g.meshTermsEmitted);
+      pushUniqueItems(scrTermsEmitted, seenScr, g.scrTermsEmitted);
+      pushUniqueItems(truncationsEmitted, seenTrunc, g.truncationsEmitted);
+      pushUniqueItems(tiabTermsEmitted, seenTiab, g.tiabTermsEmitted);
+      pushUniqueItems(prunedBySubsumption, seenPruned, g.prunedBySubsumption);
+    }
+
+    return {
+      pubmedClause: joinClauses(pubmedClauses),
+      embaseClause: joinClauses(embaseClauses),
+      centralClause: joinClauses(centralClauses),
+      meshTermsEmitted,
+      scrTermsEmitted,
+      twTermsEmitted: [],
+      truncationsEmitted,
+      tiabTermsEmitted,
+      prunedBySubsumption,
+      rejectedByArity: [],
+    };
+  }
+
   const hasPharmacologicalClass = input.descriptors.some((d) =>
     isPharmacologicalClassNodeRust(d, input.descriptors)
   );
@@ -513,6 +837,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       embaseClause,
       centralClause,
       meshTermsEmitted: [],
+      scrTermsEmitted: [],
       twTermsEmitted: arity.acceptedTwClauses,
       truncationsEmitted: [],
       tiabTermsEmitted: [],
@@ -522,9 +847,14 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
   }
 
   const meshTermsEmitted: string[] = [];
+  const scrTermsEmitted: string[] = [];
+  const scrTiabTerms: string[] = [];
   const embaseParts: string[] = [];
   const centralParts: string[] = [];
   const seenMesh = new Set<string>();
+  const seenEmbase = new Set<string>();
+  const seenScrClean = new Set<string>();
+  const seenTiab = new Set<string>();
 
   for (const node of input.descriptors) {
     const descClean = node.descriptor.trim();
@@ -543,7 +873,11 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       if (!seenMesh.has(formatted)) {
         seenMesh.add(formatted);
         meshTermsEmitted.push(formatted);
-        embaseParts.push(`'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`);
+        const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
+        if (!seenEmbase.has(embaseTerm)) {
+          seenEmbase.add(embaseTerm);
+          embaseParts.push(embaseTerm);
+        }
         centralParts.push(`[mh ${node.noExp ? '^' : ''}"${descClean}"]`);
       }
     } else {
@@ -552,7 +886,11 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
         if (!seenMesh.has(formatted)) {
           seenMesh.add(formatted);
           meshTermsEmitted.push(formatted);
-          embaseParts.push(`'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`);
+          const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
+          if (!seenEmbase.has(embaseTerm)) {
+            seenEmbase.add(embaseTerm);
+            embaseParts.push(embaseTerm);
+          }
           centralParts.push(
             `[mh ${node.noExp ? '^' : ''}"${descClean}"/${subheadingToCentralCodeRust(sh)}]`
           );
@@ -561,25 +899,56 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
     }
   }
 
+  for (const rawScr of input.scrTerms ?? []) {
+    const clean = normalizeNlmEntryForTiabRust(rawScr);
+    if (
+      !clean ||
+      clean.includes(',') ||
+      isIupacOrLabCodeTerm(clean) ||
+      !isValidEnglishSearchTerm(clean)
+    ) {
+      continue;
+    }
+    if (seenScrClean.has(clean)) continue;
+    seenScrClean.add(clean);
+
+    scrTermsEmitted.push(`"${clean}"[nm]`);
+    const tiabTag = `"${clean}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      scrTiabTerms.push(tiabTag);
+    }
+    const embaseTerm = `'${clean}':ti,ab,kw,de`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    centralParts.push(`"${clean}":ti,ab,kw`);
+  }
+
   // Garantir que les molécules individuelles présentes dans un axe mixte (classe D27 + DCI)
   // restent également émises en variantes [tiab]/[tw] en plus du [Mesh] de la classe.
-  const effectiveEntryTerms: string[] = [...input.entryTerms];
+  const effectiveEntryTerms: string[] = input.entryTerms.filter(
+    (t) => !seenScrClean.has(normalizeNlmEntryForTiabRust(t))
+  );
   const seenEntryLower = new Set(effectiveEntryTerms.map((t) => t.trim().toLowerCase()));
   for (const node of input.descriptors) {
     if (node.isPharmacologicalSubstance) {
       const lowerName = node.descriptor.trim().toLowerCase();
-      if (lowerName && !seenEntryLower.has(lowerName)) {
+      if (lowerName && !seenScrClean.has(lowerName) && !seenEntryLower.has(lowerName)) {
         seenEntryLower.add(lowerName);
         effectiveEntryTerms.push(lowerName);
       }
     }
   }
 
-  const activeStems = computeDerivationalStemsRust(
-    input.descriptors,
-    effectiveEntryTerms,
-    input.customTruncations ?? []
-  );
+  const activeStems = input.disableTruncation
+    ? []
+    : computeDerivationalStemsRust(
+        input.descriptors,
+        effectiveEntryTerms,
+        input.customTruncations ?? []
+      );
 
   const truncationsEmitted = activeStems.map((stem) => `${stem}*[tiab]`);
   for (const stem of activeStems) {
@@ -588,25 +957,155 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
   }
 
   const { retained, pruned } = pruneByPrefixSubsumptionRust(effectiveEntryTerms, activeStems);
-  const tiabTermsEmitted = retained.map((p) => `"${p}"[tiab]`);
+  const tiabTermsEmitted: string[] = [...scrTiabTerms];
   for (const p of retained) {
-    embaseParts.push(`'${p}':ti,ab,kw,de`);
+    const tiabTag = `"${p}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      tiabTermsEmitted.push(tiabTag);
+    }
+    const embaseTerm = `'${p}':ti,ab,kw,de`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
     centralParts.push(`"${p}":ti,ab,kw`);
   }
 
-  const allPubmedParts = [...meshTermsEmitted, ...truncationsEmitted, ...tiabTermsEmitted];
+  const allPubmedParts = [
+    ...meshTermsEmitted,
+    ...scrTermsEmitted,
+    ...truncationsEmitted,
+    ...tiabTermsEmitted,
+  ];
 
   return {
     pubmedClause: allPubmedParts.length > 0 ? `(${allPubmedParts.join(' OR ')})` : '',
     embaseClause: embaseParts.length > 0 ? `(${embaseParts.join(' OR ')})` : '',
     centralClause: centralParts.length > 0 ? `(${centralParts.join(' OR ')})` : '',
     meshTermsEmitted,
+    scrTermsEmitted,
     twTermsEmitted: [],
     truncationsEmitted,
     tiabTermsEmitted,
     prunedBySubsumption: pruned,
     rejectedByArity: [],
   };
+}
+
+function resolveStructuredAxisRole(axis: StructuredAxis): PicoAxisRoleRust {
+  if (axis.picoType === 'NOT') return 'exclusion';
+  if (axis.picoType === 'P') return 'population';
+  if (axis.picoType === 'C') return 'comparator';
+  if (axis.picoType === 'O') return 'pathology_outcome';
+
+  const activeGroups = axis.groups.filter((g) => !g.excludedByCochraneDefault);
+  if (activeGroups.length > 0 && activeGroups.every((g) => g.kind === 'drug_class')) {
+    return 'therapeutic_class';
+  }
+  if (activeGroups.length > 0 && activeGroups.every((g) => g.kind === 'drug_inn')) {
+    return 'drug_inn_list';
+  }
+  return 'generic_intervention';
+}
+
+function lookupDescriptorMeta(
+  name: string,
+  metadata?: ReadonlyMap<string, MeshDescriptorNodeRust>
+): MeshDescriptorNodeRust | undefined {
+  if (!metadata) return undefined;
+  const direct = metadata.get(name);
+  if (direct) return direct;
+  const lower = name.trim().toLowerCase();
+  for (const [key, value] of metadata.entries()) {
+    if (key.trim().toLowerCase() === lower) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Compile un axe structuré (`StructuredAxis`) via le moteur algébrique unifié (`compileAxisBlockRust`).
+ */
+export function compileStructuredAxisRust(
+  axis: StructuredAxis,
+  options?: {
+    readonly strategy?: 'sensitive' | 'balanced' | 'specific';
+    readonly useTruncation?: boolean;
+    readonly noExplode?: boolean;
+    readonly descriptorMetadata?: ReadonlyMap<string, MeshDescriptorNodeRust>;
+    readonly impliedSubheadings?: readonly string[];
+    readonly selectedQualifiers?: readonly string[];
+  }
+): CompiledAxisOutputRust {
+  if (!axis.active) {
+    return {
+      pubmedClause: '',
+      embaseClause: '',
+      centralClause: '',
+      meshTermsEmitted: [],
+      scrTermsEmitted: [],
+      twTermsEmitted: [],
+      truncationsEmitted: [],
+      tiabTermsEmitted: [],
+      prunedBySubsumption: [],
+      rejectedByArity: [],
+    };
+  }
+
+  const isNotAxis = axis.picoType === 'NOT';
+  const isSpecific = options?.strategy === 'specific' && !isNotAxis;
+
+  const groups: ConceptGroupInputRust[] = axis.groups.map((group) => {
+    const descriptors: MeshDescriptorNodeRust[] = [];
+    for (const descName of group.meshDescriptors) {
+      const meta = lookupDescriptorMeta(descName, options?.descriptorMetadata);
+      if (!meta || !meta.meshId.trim()) continue;
+      const combinedSubheadings = isNotAxis
+        ? []
+        : Array.from(
+            new Set([
+              ...(meta.selectedSubheadings ?? []),
+              ...(options?.selectedQualifiers ?? []),
+            ])
+          );
+      descriptors.push({
+        descriptor: meta.descriptor || descName,
+        meshId: meta.meshId,
+        allowedSubheadings: meta.allowedSubheadings ?? [],
+        selectedSubheadings: combinedSubheadings,
+        treeNumbers: meta.treeNumbers ?? [],
+        isPharmacologicalSubstance: Boolean(meta.isPharmacologicalSubstance),
+        noExp: Boolean(meta.noExp || options?.noExplode),
+        isMajor: Boolean(meta.isMajor || isSpecific),
+      });
+    }
+
+    return {
+      id: group.id,
+      kind: group.kind,
+      descriptors,
+      scrTerms: [...group.scrTerms],
+      freeTermsEn: [...group.freeTermsEn],
+      excludedByCochraneDefault: Boolean(group.excludedByCochraneDefault),
+    };
+  });
+
+  const payload: AxisCompilationInputRust = {
+    axisRole: resolveStructuredAxisRole(axis),
+    impliedSubheadings: isNotAxis ? [] : [...(options?.impliedSubheadings ?? [])],
+    descriptors: [],
+    entryTerms: [],
+    rawClinicalTokens: [],
+    customTruncations: [],
+    scrTerms: [],
+    groups,
+    interGroupOperator: axis.interGroupOperator,
+    disableTruncation: options?.useTruncation === false,
+  };
+
+  return compileAxisBlockRust(payload);
 }
 
 export type PressStatusLevel = 'compliant' | 'needs_refinement' | 'revision_required';
@@ -628,7 +1127,8 @@ export interface PressCriterionScore {
 export interface PressAuditBlockInput {
   readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
   readonly originalText?: string;
-  readonly descriptors: ReadonlyArray<{ readonly meshId: string }>;
+  readonly descriptors: ReadonlyArray<{ readonly meshId: string; readonly descriptor?: string }>;
+  readonly structuredAxis?: StructuredAxis;
 }
 
 export interface PressAuditInput {
@@ -642,6 +1142,7 @@ export interface PressAuditInput {
   readonly hasActiveComparator: boolean;
   readonly hasActiveNot: boolean;
   readonly hasStrictHumansFilter?: boolean;
+  readonly compiledInventory?: readonly CompiledAxisInventory[];
   readonly activeUserAxes?: ReadonlyArray<{
     readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
     readonly text: string;
@@ -726,7 +1227,7 @@ export interface CritiqueReport {
   pressBreakdown?: readonly PressCriterionScore[];
   pressStatus?: PressStatusLevel;
   pressAlertCount?: number;
-  source?: 'gemini' | 'openai' | 'anthropic' | 'rules';
+  source?: 'openai' | 'rules';
   evaluatorModel?: string;
   auditError?: string;
 }
@@ -872,7 +1373,7 @@ const INPUT_TERM_NOISE_WORDS = new Set<string>([
   'randomises', 'randomisee', 'randomisees', 'randomized', 'clinical', 'clinicale'
 ]);
 
-const INN_OR_COGNATE_SUFFIX_RE = /(?:ine|ines|ol|ols|ide|ides|ate|ates|mab|mabs|nib|nibs|vir|virs|stat|stats|pril|sartan|dipine|zine|mycine|cilline|prazole|gliptine|gliflozine|glutide|lukast|triptan|coxib|pamine)$/i;
+const INN_OR_COGNATE_SUFFIX_RE = /(?:ine|ines|ol|ols|ide|ides|ate|ates|mab|mabs|mabe|mabes|nib|nibs|tinib|tinibs|tinibe|tinibes|vir|virs|stat|stats|pril|prils|prile|priles|sartan|sartans|sartane|sartanes|statin|statins|statine|statines|xaban|xabans|xabane|xabanes|gatran|gatrans|gatrane|gatranes|dipine|zine|mycine|cilline|prazole|prazoles|prazol|prazols|gliptine|gliptines|gliptin|gliptins|gliflozin|gliflozins|gliflozine|gliflozines|glutide|lukast|triptan|coxib|pamine)$/i;
 
 export function extractInnLikeTokens(text: string): string[] {
   if (!text || !text.trim()) return [];
@@ -901,6 +1402,49 @@ function normalizeAsciiLower(value: string): string {
     .trim();
 }
 
+function isConceptGroupCoveredInQuery(group: ConceptGroup, normalizedQuery: string): boolean {
+  const candidates = [
+    ...group.meshDescriptors,
+    ...group.scrTerms,
+    ...group.freeTermsEn,
+    group.conceptEn
+  ];
+  for (const raw of candidates) {
+    const norm = normalizeAsciiLower(raw);
+    if (!norm) continue;
+    if (normalizedQuery.includes(norm)) return true;
+    const words = norm.split(/[\s/'’"-]+/).filter((w) => w.length >= 5);
+    if (words.length > 0 && words.every((w) => normalizedQuery.includes(w.slice(0, 5)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTokenCoveredByResolvedGroups(
+  normToken: string,
+  groups: readonly ConceptGroup[],
+  normalizedQuery: string
+): boolean {
+  for (const group of groups) {
+    if (group.excludedByCochraneDefault) continue;
+    if (!isConceptGroupCoveredInQuery(group, normalizedQuery)) continue;
+    const labelTokens = normalizeAsciiLower(group.labelFr)
+      .split(/[\s,;()/'’"-]+/)
+      .filter((t) => t.length >= 4);
+    if (
+      labelTokens.some(
+        (lt) =>
+          lt === normToken ||
+          (lt.length >= 5 && normToken.length >= 5 && (lt.startsWith(normToken.slice(0, 5)) || normToken.startsWith(lt.slice(0, 5))))
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Détecte de façon algorithmique (zéro dictionnaire médical en dur) les termes significatifs
  * saisis par l'utilisateur (notamment les molécules DCI en `-ine`, `-ol`, etc. ou clauses non couvertes)
@@ -923,6 +1467,7 @@ export function findMissingUserTermsInQuery(
 
     const blockForAxis = blocks.find((b) => b.picoType === axis.picoType);
     const resolvedDescriptorsCount = blockForAxis ? blockForAxis.descriptors.length : 0;
+    const axisGroups = blockForAxis?.structuredAxis?.groups ?? [];
 
     for (const clause of rawClauses) {
       const tokens = clause
@@ -938,8 +1483,12 @@ export function findMissingUserTermsInQuery(
       if (meaningfulTokens.length === 0) continue;
 
       const clauseMatchedInQuery = meaningfulTokens.some((tok) => {
-        const stem = normalizeAsciiLower(tok).slice(0, 5);
-        return stem.length >= 5 && normalizedQuery.includes(stem);
+        const norm = normalizeAsciiLower(tok);
+        const stem = norm.slice(0, 5);
+        return (
+          (stem.length >= 5 && normalizedQuery.includes(stem)) ||
+          isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+        );
       });
 
       for (const tok of meaningfulTokens) {
@@ -947,7 +1496,11 @@ export function findMissingUserTermsInQuery(
         const stem = norm.slice(0, 5);
         const isInnLike = INN_OR_COGNATE_SUFFIX_RE.test(norm);
 
-        if (isInnLike && !normalizedQuery.includes(stem)) {
+        if (
+          isInnLike &&
+          !normalizedQuery.includes(stem) &&
+          !isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+        ) {
           if (!missing.some((m) => normalizeAsciiLower(m) === norm)) {
             missing.push(tok);
           }
@@ -957,7 +1510,10 @@ export function findMissingUserTermsInQuery(
       if (!clauseMatchedInQuery && resolvedDescriptorsCount < rawClauses.length) {
         const fallbackTok = meaningfulTokens.find((tok) => {
           const norm = normalizeAsciiLower(tok);
-          return !normalizedQuery.includes(norm.slice(0, 5));
+          return (
+            !normalizedQuery.includes(norm.slice(0, 5)) &&
+            !isTokenCoveredByResolvedGroups(norm, axisGroups, normalizedQuery)
+          );
         });
         if (fallbackTok && !missing.some((m) => normalizeAsciiLower(m) === normalizeAsciiLower(fallbackTok))) {
           missing.push(fallbackTok);
@@ -967,6 +1523,71 @@ export function findMissingUserTermsInQuery(
   }
 
   return missing;
+}
+
+function normalizeMeshTagToBaseDescriptor(rawTag: string): string {
+  return rawTag
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/"/g, '')
+    .split('/')[0]
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Détecte une collision booléenne I ∩ C (descripteur MeSH identique émis simultanément
+ * sur l'axe Intervention I et sur l'axe Comparateur C actif).
+ */
+export function detectInterventionComparatorCollision(
+  blocks: readonly PressAuditBlockInput[],
+  compiledInventory?: readonly CompiledAxisInventory[]
+): string[] {
+  const iInv = compiledInventory?.find((inv) => inv.axis === 'I');
+  const cInv = compiledInventory?.find((inv) => inv.axis === 'C');
+
+  if (iInv && cInv) {
+    const iMeshMap = new Map<string, string>();
+    for (const tag of iInv.meshTermsEmitted) {
+      const base = normalizeMeshTagToBaseDescriptor(tag);
+      if (base) {
+        const display = tag.replace(/\[[^\]]+\]/g, '').replace(/"/g, '').split('/')[0].trim();
+        iMeshMap.set(base, display);
+      }
+    }
+    const collisions: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of cInv.meshTermsEmitted) {
+      const base = normalizeMeshTagToBaseDescriptor(tag);
+      if (base && iMeshMap.has(base) && !seen.has(base)) {
+        seen.add(base);
+        collisions.push(iMeshMap.get(base) || base);
+      }
+    }
+    return collisions;
+  }
+
+  const iBlock = blocks.find((b) => b.picoType === 'I');
+  const cBlock = blocks.find((b) => b.picoType === 'C');
+  if (!iBlock || !cBlock) return [];
+
+  const iSet = new Map<string, string>();
+  for (const d of iBlock.descriptors) {
+    if (d.descriptor && d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+      iSet.set(d.descriptor.trim().toLowerCase(), d.descriptor.trim());
+    }
+  }
+  const collisions: string[] = [];
+  const seen = new Set<string>();
+  for (const d of cBlock.descriptors) {
+    if (d.descriptor && d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+      const norm = d.descriptor.trim().toLowerCase();
+      if (iSet.has(norm) && !seen.has(norm)) {
+        seen.add(norm);
+        collisions.push(iSet.get(norm) || d.descriptor.trim());
+      }
+    }
+  }
+  return collisions;
 }
 
 /**
@@ -1189,6 +1810,17 @@ export function evaluatePressIndexDeterministic(input: PressAuditInput): Critiqu
     cochraneNotes.push('Filtre "Humans"[mh] strict : privilégier l\'exclusion animale non destructive Cochrane.');
   }
 
+  const icCollisions =
+    input.hasActiveComparator && hasCompiledC
+      ? detectInterventionComparatorCollision(input.blocks, input.compiledInventory)
+      : [];
+  if (icCollisions.length > 0) {
+    cochranePenalty += 10;
+    const collisionMsg = `Collision booléenne I ∩ C : descripteur(s) MeSH générique(s) partagé(s) entre Intervention et Comparateur (${icCollisions.join(', ')}), ce qui neutralise l'axe C.`;
+    cochraneNotes.push(collisionMsg);
+    observations.push({ severity: 'warning', text: collisionMsg });
+  }
+
   const cochraneScore = Math.max(0, 15 - cochranePenalty);
   const cochraneStatus: PressCriterionScore['status'] =
     cochranePenalty >= 10 ? 'penalty' : cochranePenalty > 0 ? 'warning' : 'ok';
@@ -1244,4 +1876,164 @@ export function shouldDisplayStrategyConverged(params: {
   if (params.hitCount <= 0) return false;
   if (params.pressStatus === 'revision_required') return false;
   return params.pressStatus === 'compliant' || params.refinementCount >= 2;
+}
+
+export type MultiBaseAuditTarget = 'embase' | 'cochrane';
+export type MultiBaseCheckSeverity = 'ok' | 'info' | 'warning';
+export type MultiBaseCheckCode =
+  | 'embase_syntax_ok'
+  | 'embase_syntax_unbalanced'
+  | 'embase_pubmed_tag_leak'
+  | 'embase_emtree_candidates_info'
+  | 'embase_inverted_comma_warning'
+  | 'embase_nonhuman_ok'
+  | 'embase_nonhuman_missing_warning'
+  | 'cochrane_syntax_ok'
+  | 'cochrane_syntax_unbalanced'
+  | 'cochrane_foreign_tag_leak'
+  | 'cochrane_animal_filter_ok'
+  | 'cochrane_animal_filter_missing_warning'
+  | 'cochrane_date_range_info';
+
+export interface MultiBaseTranslationCheck {
+  readonly code: MultiBaseCheckCode;
+  readonly severity: MultiBaseCheckSeverity;
+  readonly examples?: readonly string[];
+}
+
+export interface MultiBaseTranslationAuditResult {
+  readonly target: MultiBaseAuditTarget;
+  readonly hasWarnings: boolean;
+  readonly checks: readonly MultiBaseTranslationCheck[];
+}
+
+function areDelimitersBalanced(query: string, checkSingleQuotes: boolean): boolean {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let doubleQuotes = 0;
+  let singleQuotes = 0;
+
+  for (const ch of query) {
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') {
+      parenDepth -= 1;
+      if (parenDepth < 0) return false;
+    } else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') {
+      bracketDepth -= 1;
+      if (bracketDepth < 0) return false;
+    } else if (ch === '"') doubleQuotes += 1;
+    else if (ch === "'") singleQuotes += 1;
+  }
+
+  if (parenDepth !== 0 || bracketDepth !== 0 || doubleQuotes % 2 !== 0) {
+    return false;
+  }
+  if (checkSingleQuotes && singleQuotes % 2 !== 0) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Contrôle déterministe 100 % hors-ligne (zéro appel LLM, zéro réseau) de la traduction
+ * booléenne Embase.com ou Cochrane CENTRAL affichée à l'Étape 2.
+ */
+export function auditMultiBaseTranslationDeterministic(params: {
+  readonly target: MultiBaseAuditTarget;
+  readonly query: string;
+  readonly hasHumansCochraneFilter?: boolean;
+  readonly hasDateRange?: boolean;
+}): MultiBaseTranslationAuditResult {
+  const trimmed = (params.query || '').trim();
+  const checks: MultiBaseTranslationCheck[] = [];
+
+  if (params.target === 'embase') {
+    const hasPubMedTagLeak = /\[(mesh|mh|majr|tiab|tw|pt|dp)\b/i.test(trimmed);
+    const isBalanced = trimmed.length > 0 && areDelimitersBalanced(trimmed, true);
+
+    if (hasPubMedTagLeak) {
+      checks.push({ code: 'embase_pubmed_tag_leak', severity: 'warning' });
+    }
+    if (!isBalanced) {
+      checks.push({ code: 'embase_syntax_unbalanced', severity: 'warning' });
+    }
+    if (!hasPubMedTagLeak && isBalanced) {
+      checks.push({ code: 'embase_syntax_ok', severity: 'ok' });
+    }
+
+    const emtreeRegex = /'([^']+)'\/(?:exp|de)\b/gi;
+    let emtreeCount = 0;
+    const invertedExamples: string[] = [];
+    const seenInverted = new Set<string>();
+    let match = emtreeRegex.exec(trimmed);
+    while (match !== null) {
+      emtreeCount += 1;
+      const fullTag = match[0];
+      const termInside = match[1] ?? '';
+      if (termInside.includes(',')) {
+        const dedupKey = fullTag.toLowerCase();
+        if (!seenInverted.has(dedupKey) && invertedExamples.length < 3) {
+          seenInverted.add(dedupKey);
+          invertedExamples.push(fullTag);
+        }
+      }
+      match = emtreeRegex.exec(trimmed);
+    }
+
+    if (emtreeCount > 0) {
+      checks.push({ code: 'embase_emtree_candidates_info', severity: 'info' });
+    }
+    if (invertedExamples.length > 0) {
+      checks.push({
+        code: 'embase_inverted_comma_warning',
+        severity: 'warning',
+        examples: invertedExamples
+      });
+    }
+
+    const expectsAnimalExclusion =
+      Boolean(params.hasHumansCochraneFilter) || /'animal'\/exp/i.test(trimmed);
+    if (expectsAnimalExclusion) {
+      if (/'nonhuman'\/exp/i.test(trimmed)) {
+        checks.push({ code: 'embase_nonhuman_ok', severity: 'ok' });
+      } else {
+        checks.push({ code: 'embase_nonhuman_missing_warning', severity: 'warning' });
+      }
+    }
+  } else {
+    const hasForeignTagLeak =
+      /\[(mesh|majr|tiab|tw|pt|dp)\b/i.test(trimmed) ||
+      /'[^']+'\/(?:exp|de)\b/i.test(trimmed) ||
+      /:ti,ab,kw,de\b/i.test(trimmed);
+    const isBalanced = trimmed.length > 0 && areDelimitersBalanced(trimmed, false);
+
+    if (hasForeignTagLeak) {
+      checks.push({ code: 'cochrane_foreign_tag_leak', severity: 'warning' });
+    }
+    if (!isBalanced) {
+      checks.push({ code: 'cochrane_syntax_unbalanced', severity: 'warning' });
+    }
+    if (!hasForeignTagLeak && isBalanced) {
+      checks.push({ code: 'cochrane_syntax_ok', severity: 'ok' });
+    }
+
+    if (params.hasHumansCochraneFilter) {
+      if (/NOT\s*\(\s*\[mh\s+"Animals"\]\s+NOT\s+\[mh\s+"Humans"\]\s*\)/i.test(trimmed)) {
+        checks.push({ code: 'cochrane_animal_filter_ok', severity: 'ok' });
+      } else {
+        checks.push({ code: 'cochrane_animal_filter_missing_warning', severity: 'warning' });
+      }
+    }
+
+    if (params.hasDateRange) {
+      checks.push({ code: 'cochrane_date_range_info', severity: 'info' });
+    }
+  }
+
+  return {
+    target: params.target,
+    hasWarnings: checks.some((c) => c.severity === 'warning'),
+    checks
+  };
 }

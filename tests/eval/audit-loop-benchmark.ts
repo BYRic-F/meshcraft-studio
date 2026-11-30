@@ -5,7 +5,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   parseClinicalAbstractNLP,
   runMultiAgentPipeline,
-  serializeAxisCompilationPayload,
+  applyIncrementalPatchPipeline,
+  buildAxisCompilationPayload,
   MappedBlock,
   PipelineSettings,
   PicoInputs,
@@ -14,10 +15,11 @@ import {
   AuditObservationItem
 } from '../../src/services/multiAgentWorkflow';
 import {
-  aiRefinePicoFromAudit,
+  aiProposeQueryPatch,
   PicoSemanticQualifications,
   saveAiConfig
 } from '../../src/services/localAiService';
+import { buildPicoPreviewFromAxes } from '../../src/services/queryPatchEngine';
 import {
   AxisCompilationInputRust,
   CompiledAxisOutputRust,
@@ -100,29 +102,29 @@ interface BenchmarkCaseReport {
 }
 
 interface EnvSecrets {
-  readonly geminiApiKey: string;
+  readonly openaiApiKey: string;
   readonly ncbiApiKey: string;
   readonly hetopUser: string;
   readonly hetopPass: string;
 }
 
-interface GeminiUsageMetadata {
-  readonly promptTokenCount?: number;
-  readonly candidatesTokenCount?: number;
-  readonly thoughtsTokenCount?: number;
-  readonly totalTokenCount?: number;
+interface OpenAiUsage {
+  readonly prompt_tokens?: number;
+  readonly completion_tokens?: number;
+  readonly total_tokens?: number;
 }
 
-interface GeminiApiResponseEnvelope {
-  readonly usageMetadata?: GeminiUsageMetadata;
+interface OpenAiApiResponseEnvelope {
+  readonly model?: string;
+  readonly usage?: OpenAiUsage;
 }
 
 interface ActiveTelemetry {
   llmCalls: number;
   promptTokens: number;
-  candidateTokens: number;
-  thoughtsTokens: number;
+  completionTokens: number;
   totalTokens: number;
+  costUsd: number;
 }
 
 const RUST_CLI_BIN = path.join(
@@ -136,9 +138,23 @@ const RUST_CLI_BIN = path.join(
 const STAGE_DELAY_MS = Number(process.env.BENCHMARK_STAGE_DELAY_MS || 1500);
 const SCENARIO_DELAY_MS = Number(process.env.BENCHMARK_SCENARIO_DELAY_MS || 2200);
 
-const GEMINI_FLASH_LITE_INPUT_USD_PER_1M = 0.1;
-const GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M = 0.4;
+const OPENAI_MODEL_PRICING_USD_PER_1M: Readonly<
+  Record<string, { readonly input: number; readonly output: number }>
+> = {
+  'gpt-4.1-mini': { input: 0.40, output: 1.60 },
+  'gpt-4.1': { input: 2.00, output: 8.00 },
+  'gpt-4o-mini': { input: 0.15, output: 0.60 },
+  'gpt-4o': { input: 2.50, output: 10.00 }
+};
 const USD_TO_EUR_RATE = 0.92;
+
+function computeOpenAiCostUsd(model: string, promptTokens: number, completionTokens: number): number {
+  const pricing = OPENAI_MODEL_PRICING_USD_PER_1M[model] ?? OPENAI_MODEL_PRICING_USD_PER_1M['gpt-4.1-mini'];
+  return (
+    (promptTokens / 1_000_000) * pricing.input +
+    (completionTokens / 1_000_000) * pricing.output
+  );
+}
 
 const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
   // 1. Classe pharmacologique D27 + DCI explicites (3 cas)
@@ -323,10 +339,10 @@ function loadEnvSecrets(): EnvSecrets {
     (process.env[name] || dotEnvLocal[name] || dotEnv[name] || '').trim();
 
   return {
-    geminiApiKey: readVar('GEMINI_API_KEY') || readVar('VITE_GEMINI_API_KEY'),
-    ncbiApiKey: readVar('NCBI_API_KEY') || readVar('VITE_NCBI_API_KEY'),
-    hetopUser: readVar('HETOP_USER') || readVar('VITE_HETOP_USER'),
-    hetopPass: readVar('HETOP_PASS') || readVar('VITE_HETOP_PASS')
+    openaiApiKey: readVar('OPENAI_API_KEY'),
+    ncbiApiKey: readVar('NCBI_API_KEY'),
+    hetopUser: readVar('HETOP_USER'),
+    hetopPass: readVar('HETOP_PASS')
   };
 }
 
@@ -354,7 +370,7 @@ function checkTsRustParity(blocks: readonly MappedBlock[], settings: PipelineSet
   }
 
   const payloads: AxisCompilationInputRust[] = blocks.map(
-    (b) => JSON.parse(serializeAxisCompilationPayload(b, settings)) as AxisCompilationInputRust
+    (b) => buildAxisCompilationPayload(b, settings)
   );
   const tsOutputs = payloads.map((p) => compileAxisBlockRust(p));
   const rustOutputs = invokeRustCliBatch(payloads);
@@ -774,14 +790,15 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
   const reports: BenchmarkCaseReport[] = [];
 
   let originalFetch: typeof globalThis.fetch | null = null;
-  let originalStorage: Storage | undefined;
+  let originalSessionStorage: Storage | undefined;
+  let originalLocalStorage: Storage | undefined;
   let currentTelemetry: ActiveTelemetry | null = null;
 
   beforeAll(() => {
-    if (!secrets.geminiApiKey) {
+    if (!secrets.openaiApiKey) {
       throw new Error(
-        '[test:benchmark] GEMINI_API_KEY absente de l’environnement et de .env.local/.env. ' +
-          'Exécutez : $env:GEMINI_API_KEY="votre_cle"; npm.cmd run test:benchmark'
+        '[test:benchmark] OPENAI_API_KEY absente de l’environnement et de .env.local/.env. ' +
+          'Exécutez : $env:OPENAI_API_KEY="votre_cle"; npm.cmd run test:benchmark'
       );
     }
 
@@ -793,7 +810,13 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       );
     }
 
-    originalStorage = globalThis.localStorage;
+    originalSessionStorage = globalThis.sessionStorage;
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      writable: true,
+      value: createMemoryStorage()
+    });
+    originalLocalStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
       writable: true,
@@ -801,12 +824,10 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
     });
 
     saveAiConfig({
-      provider: 'gemini',
-      routingMode: 'economy',
-      rateLimitMode: 'payg',
-      geminiApiKey: secrets.geminiApiKey,
-      geminiModel: 'gemini-flash-lite-latest',
-      geminiBatchModel: 'gemini-flash-lite-latest'
+      provider: 'openai',
+      apiKey: secrets.openaiApiKey,
+      fastModel: 'gpt-4.1-mini',
+      reasoningModel: 'gpt-4.1-mini'
     });
 
     if (secrets.ncbiApiKey) setNcbiApiKey(secrets.ncbiApiKey);
@@ -820,19 +841,32 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       if (!originalFetch) throw new Error('originalFetch non initialisé');
       const response = await originalFetch(input, init);
 
-      if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent')) {
+      if (url.includes('api.openai.com/v1/chat/completions')) {
         const parsed = (await response
           .clone()
           .json()
-          .catch(() => null)) as GeminiApiResponseEnvelope | null;
+          .catch(() => null)) as OpenAiApiResponseEnvelope | null;
+
+        let requestedModel = 'gpt-4.1-mini';
+        if (typeof init?.body === 'string') {
+          try {
+            const reqBody = JSON.parse(init.body) as { model?: string };
+            if (reqBody.model) requestedModel = reqBody.model;
+          } catch {}
+        }
+        const invokedModel = parsed?.model || requestedModel;
+
         if (currentTelemetry) {
           currentTelemetry.llmCalls += 1;
-          const usage = parsed?.usageMetadata;
+          const usage = parsed?.usage;
           if (usage) {
-            currentTelemetry.promptTokens += usage.promptTokenCount ?? 0;
-            currentTelemetry.candidateTokens += usage.candidatesTokenCount ?? 0;
-            currentTelemetry.thoughtsTokens += usage.thoughtsTokenCount ?? 0;
-            currentTelemetry.totalTokens += usage.totalTokenCount ?? 0;
+            const pTok = usage.prompt_tokens ?? 0;
+            const cTok = usage.completion_tokens ?? 0;
+            const tTok = usage.total_tokens ?? pTok + cTok;
+            currentTelemetry.promptTokens += pTok;
+            currentTelemetry.completionTokens += cTok;
+            currentTelemetry.totalTokens += tTok;
+            currentTelemetry.costUsd += computeOpenAiCostUsd(invokedModel, pTok, cTok);
           }
         }
       }
@@ -843,11 +877,18 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
 
   afterAll(() => {
     if (originalFetch) globalThis.fetch = originalFetch;
-    if (originalStorage !== undefined) {
+    if (originalSessionStorage !== undefined) {
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        writable: true,
+        value: originalSessionStorage
+      });
+    }
+    if (originalLocalStorage !== undefined) {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,
         writable: true,
-        value: originalStorage
+        value: originalLocalStorage
       });
     }
 
@@ -904,9 +945,9 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
       const telemetry: ActiveTelemetry = {
         llmCalls: 0,
         promptTokens: 0,
-        candidateTokens: 0,
-        thoughtsTokens: 0,
-        totalTokens: 0
+        completionTokens: 0,
+        totalTokens: 0,
+        costUsd: 0
       };
       currentTelemetry = telemetry;
       const t0 = performance.now();
@@ -961,55 +1002,47 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
         v1Snapshot = buildStageSnapshot(v1Pico, v1ActivePico, v1Settings, v1Result);
         await sleep(STAGE_DELAY_MS);
 
-        // 3. Raffinement V2 selon Audit 1
-        const refined = await aiRefinePicoFromAudit(
+        // 3. Raffinement V2 selon Audit 1 via patch atomique incrémental
+        const proposal = await aiProposeQueryPatch(
+          v1Result.structuredAxes,
+          v1Result.critiqueReport,
           v1Pico,
           v1ActivePico,
-          v1Result.critiqueReport,
-          v1Settings.qualifications
+          {
+            articleCount: v1Result.liveResult?.count,
+            pubmedQuery: v1Result.pubmedQuery
+          }
         );
         await sleep(STAGE_DELAY_MS);
 
-        if (refined) {
+        if (proposal && proposal.operations.length > 0) {
           refinementApplied = true;
-          refinementExplanation = refined.explanation;
-          const v2ActivePico: Record<'p' | 'i' | 'c' | 'o' | 'not', boolean> = {
-            p: refined.activePico?.p ?? v1ActivePico.p,
-            i: refined.activePico?.i ?? v1ActivePico.i,
-            c: refined.activePico?.c ?? v1ActivePico.c,
-            o: refined.activePico?.o ?? v1ActivePico.o,
-            not: refined.activePico?.not ?? v1ActivePico.not
-          };
-          const mergedQualifications: PicoSemanticQualifications = {
-            ...(v1Settings.qualifications || {}),
-            ...(refined.qualifications || {})
-          };
+          refinementExplanation = proposal.rationaleFr;
           const v2Settings: PipelineSettings = {
             ...v1Settings,
-            qualifications:
-              Object.keys(mergedQualifications).length > 0 ? mergedQualifications : v1Settings.qualifications,
-            activePico: v2ActivePico,
-            strategy: refined.strategy || v1Settings.strategy,
             previousAudit: {
               iteration: 2,
               previousWarnings: v1Snapshot.warnings,
-              changesSummary: (['p', 'i', 'c', 'o', 'not'] as const)
-                .filter((k) => (v1Pico[k] || '').trim() !== (refined.refinedPico[k] || '').trim())
-                .map((k) => `${k.toUpperCase()}: "${v1Pico[k] || ''}" -> "${refined.refinedPico[k] || ''}"`)
-                .join(' ; ')
+              changesSummary: proposal.rationaleFr
             }
           };
-          const v2Pico: PicoInputs = {
-            p: refined.refinedPico.p,
-            i: refined.refinedPico.i,
-            c: refined.refinedPico.c,
-            o: refined.refinedPico.o,
-            not: refined.refinedPico.not
-          };
 
-          // 4. Exécution V2 + Audit 2
-          const v2Result = await runMultiAgentPipeline(v2Pico, v2Settings);
-          v2Snapshot = buildStageSnapshot(v2Pico, v2ActivePico, v2Settings, v2Result);
+          // 4. Exécution V2 incrémentale + Audit 2
+          const patchOutcome = await applyIncrementalPatchPipeline({
+            currentResult: v1Result,
+            picoInputs: v1Pico,
+            settings: v2Settings,
+            proposal
+          });
+          const v2Pico = buildPicoPreviewFromAxes(patchOutcome.result.structuredAxes, v1Pico);
+          const v2ActivePico: Record<'p' | 'i' | 'c' | 'o' | 'not', boolean> = {
+            p: patchOutcome.result.structuredAxes.find((a) => a.picoType === 'P')?.active ?? v1ActivePico.p,
+            i: patchOutcome.result.structuredAxes.find((a) => a.picoType === 'I')?.active ?? v1ActivePico.i,
+            c: patchOutcome.result.structuredAxes.find((a) => a.picoType === 'C')?.active ?? v1ActivePico.c,
+            o: patchOutcome.result.structuredAxes.find((a) => a.picoType === 'O')?.active ?? v1ActivePico.o,
+            not: patchOutcome.result.structuredAxes.find((a) => a.picoType === 'NOT')?.active ?? v1ActivePico.not
+          };
+          v2Snapshot = buildStageSnapshot(v2Pico, v2ActivePico, v2Settings, patchOutcome.result);
 
           criticDriftWarnings = detectCriticDrift(v1Snapshot.warnings, v2Snapshot.warnings);
           regressionsInV2 = detectV2Regressions(v1Snapshot, v2Snapshot);
@@ -1018,11 +1051,14 @@ describe('Benchmark Diagnostic Boucle Audit (14 cas · V1 -> Audit 1 -> V2 -> Au
         executionError = err instanceof Error ? err.message : String(err);
       } finally {
         const latencyMs = Math.round(performance.now() - t0);
-        const outputTokens = telemetry.candidateTokens + telemetry.thoughtsTokens;
-        const effectiveOut = outputTokens > 0 ? outputTokens : Math.max(0, telemetry.totalTokens - telemetry.promptTokens);
+        const effectiveOut =
+          telemetry.completionTokens > 0
+            ? telemetry.completionTokens
+            : Math.max(0, telemetry.totalTokens - telemetry.promptTokens);
         const estimatedCostEur =
-          ((telemetry.promptTokens / 1_000_000) * GEMINI_FLASH_LITE_INPUT_USD_PER_1M +
-            (effectiveOut / 1_000_000) * GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M) *
+          (telemetry.costUsd > 0
+            ? telemetry.costUsd
+            : computeOpenAiCostUsd('gpt-4.1-mini', telemetry.promptTokens, effectiveOut)) *
           USD_TO_EUR_RATE;
 
         reports.push({

@@ -39,21 +39,31 @@ export interface HetopCredentials {
 
 export function getHetopCredentials(): HetopCredentials | null {
   try {
-    const raw = localStorage.getItem(HETOP_STORAGE_KEY);
+    const raw = sessionStorage.getItem(HETOP_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed.username && parsed.password) return parsed;
+    const parsed = JSON.parse(raw) as Partial<HetopCredentials>;
+    if (parsed.username && parsed.password) {
+      return { username: parsed.username, password: parsed.password };
+    }
   } catch {}
   return null;
 }
 
 export function setHetopCredentials(username: string, password: string): void {
   try {
-    localStorage.setItem(HETOP_STORAGE_KEY, JSON.stringify({ username, password }));
+    sessionStorage.setItem(HETOP_STORAGE_KEY, JSON.stringify({ username, password }));
+    // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
+    try {
+      localStorage.removeItem(HETOP_STORAGE_KEY);
+    } catch {}
   } catch {}
 }
 
 export function clearHetopCredentials(): void {
+  resetHetopCircuitBreaker();
+  try {
+    sessionStorage.removeItem(HETOP_STORAGE_KEY);
+  } catch {}
   try {
     localStorage.removeItem(HETOP_STORAGE_KEY);
   } catch {}

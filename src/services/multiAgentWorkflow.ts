@@ -1,9 +1,10 @@
 import {
-  searchMeshRust as searchNcbiMesh,
   queryPubMedRust as queryPubMedLive,
   evaluatePressIndexDeterministic,
   finalizePressStatus,
   compileAxisBlockRust,
+  compileStructuredAxisRust,
+  CompiledAxisOutputRust,
   CritiqueReport,
   AuditObservationEntry,
   AuditObservationItem,
@@ -15,6 +16,18 @@ import {
   MeshDescriptorNodeRust,
   PicoAxisRoleRust
 } from './rustEngineService';
+import { resolveStructuredAxisMesh } from './meshDatabase';
+import {
+  StructuredAxis,
+  CompiledAxisInventory,
+  ConceptGroup,
+  QueryPatchProposal,
+  PatchApplicationResult
+} from '../types/structuredQuery';
+import {
+  applyQueryPatchTransaction,
+  resolveDirtyGroupsIncrementalWithMetadata
+} from './queryPatchEngine';
 import {
   aiExtractClinicalPico,
   aiNormalizePicoConcepts,
@@ -91,6 +104,8 @@ export interface MappedBlock {
   impliedSubheadings?: string[];
   isPharmacologicalSubstance?: boolean;
   unresolvedMeshTerms?: readonly string[];
+  readonly structuredAxis?: StructuredAxis;
+  readonly descriptorMetadata?: Readonly<Record<string, MeshDescriptorItem>> | ReadonlyMap<string, MeshDescriptorItem>;
 }
 
 export async function parseClinicalAbstractNLP(rawText: string): Promise<ClinicalPicoExtractionResult> {
@@ -100,14 +115,11 @@ export async function parseClinicalAbstractNLP(rawText: string): Promise<Clinica
   }
 
   const config = getAiConfig();
-  const hasActiveKey =
-    (config.provider === 'gemini' && Boolean(cleanApiKey(config.geminiApiKey))) ||
-    (config.provider === 'openai' && Boolean(cleanApiKey(config.openaiApiKey))) ||
-    (config.provider === 'anthropic' && Boolean(cleanApiKey(config.anthropicApiKey)));
+  const hasActiveKey = Boolean(cleanApiKey(config.apiKey));
 
   if (!hasActiveKey) {
     throw new Error(
-      "Une clé API IA (Google Gemini, OpenAI ou Anthropic) est requise pour la structuration automatique. Ouvrez les Paramètres pour configurer votre clé."
+      "Une clé API OpenAI est requise pour la structuration automatique. Ouvrez les Paramètres pour configurer votre clé."
     );
   }
 
@@ -236,16 +248,6 @@ export function buildAxisCompilationPayload(
   };
 }
 
-/**
- * Sérialise en JSON strict (`camelCase`) le payload `AxisCompilationInput` pour `compileAxisBlockWasm`.
- */
-export function serializeAxisCompilationPayload(
-  block: MappedBlock,
-  settings: PipelineSettings
-): string {
-  return JSON.stringify(buildAxisCompilationPayload(block, settings));
-}
-
 export async function runMultiAgentPipeline(
   picoInputs: PicoInputs,
   settings: PipelineSettings,
@@ -303,6 +305,8 @@ export async function runMultiAgentPipeline(
       embaseQuery: '',
       cochraneQuery: '',
       mappedBlocks: [],
+      structuredAxes: [],
+      compiledInventory: [],
       liveResult: { count: 0, queryTranslation: '', articles: [], error: 'Aucun concept clinique PICO actif sélectionné.' },
       usedFallback: false,
       critiqueReport: {
@@ -369,7 +373,12 @@ export async function runMultiAgentPipeline(
     const atomicConcepts =
       settings.qualifications?.[axisKey]?.atomicConcepts ?? normalizedConceptsMap[axisKey];
 
-    const meshDetails = await searchNcbiMesh(queryTarget, item.type, englishHints, atomicConcepts);
+    const { structuredAxis, meshDetails, descriptorMetadata } = await resolveStructuredAxisMesh(
+      queryTarget,
+      item.type,
+      englishHints,
+      atomicConcepts
+    );
 
     if (!meshDetails && item.type === 'C' && !droppedComparatorReason) {
       droppedComparatorReason = 'unresolved_mesh';
@@ -379,17 +388,19 @@ export async function runMultiAgentPipeline(
       const descriptorsList =
         meshDetails.descriptors && meshDetails.descriptors.length > 0
           ? meshDetails.descriptors
-          : [
-              {
-                descriptor: meshDetails.descriptor,
-                meshId: meshDetails.meshId,
-                noExp: false,
-                isMajor: false,
-                allowedSubheadings: meshDetails.allowedSubheadings,
-                treeNumbers: meshDetails.treeNumbers,
-                isPharmacologicalSubstance: meshDetails.isPharmacologicalSubstance
-              }
-            ];
+          : meshDetails.meshId === 'Concept-SCR'
+            ? []
+            : [
+                {
+                  descriptor: meshDetails.descriptor,
+                  meshId: meshDetails.meshId,
+                  noExp: false,
+                  isMajor: false,
+                  allowedSubheadings: meshDetails.allowedSubheadings,
+                  treeNumbers: meshDetails.treeNumbers,
+                  isPharmacologicalSubstance: meshDetails.isPharmacologicalSubstance
+                }
+              ];
 
       const hasPharmaClassDescriptor = descriptorsList.some(
         (d) =>
@@ -430,6 +441,8 @@ export async function runMultiAgentPipeline(
         axisRole: resolvedRole,
         impliedSubheadings: qualification.impliedSubheadings,
         isPharmacologicalSubstance: isPharmaAxis,
+        structuredAxis,
+        descriptorMetadata: Object.fromEntries(descriptorMetadata.entries()),
         ...(meshDetails.unresolvedMeshTerms && meshDetails.unresolvedMeshTerms.length > 0
           ? { unresolvedMeshTerms: meshDetails.unresolvedMeshTerms }
           : {})
@@ -437,8 +450,10 @@ export async function runMultiAgentPipeline(
     }
   }
 
-  const totalDescriptors = mappedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
-  const totalSynonyms = mappedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
+  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
+
+  const totalDescriptors = deduplicatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
+  const totalSynonyms = deduplicatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
   onStepProgress?.(
     2,
     'completed',
@@ -448,7 +463,7 @@ export async function runMultiAgentPipeline(
   onStepProgress?.(3, 'running', 'Compilation algébrique Rust/WASM (Filtre [tw], Dominance dérivationnelle, Subsomption)...');
   await new Promise((r) => setTimeout(r, 80));
 
-  const { pubmedQuery, embaseQuery, cochraneQuery } = buildQuerySyntax(mappedBlocks, settings);
+  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(deduplicatedBlocks, settings);
 
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases construites.');
 
@@ -466,7 +481,89 @@ export async function runMultiAgentPipeline(
     `${liveResult.count.toLocaleString('fr-FR')} article(s) trouvé(s) sur PubMed${sampleNote}.`
   );
 
-  onStepProgress?.(5, 'running', 'Calcul de l\'indice PRESS déterministe & revue qualitative...');
+  const critiqueReport = await evaluateQueryPressAndAudit({
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks: deduplicatedBlocks,
+    compiledInventory,
+    activeCoreAxesCount: coreConcepts.length,
+    liveResult,
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes: filteredConcepts.map((c) => ({ picoType: c.type, text: c.text })),
+    onStepProgress
+  });
+
+  const structuredAxes = deduplicatedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  return {
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks: deduplicatedBlocks,
+    structuredAxes,
+    compiledInventory,
+    droppedComparatorReason,
+    liveResult,
+    usedFallback: false,
+    critiqueReport
+  };
+}
+
+export type PipelineResultData = Awaited<ReturnType<typeof runMultiAgentPipeline>>;
+
+export interface ApplyIncrementalPatchPipelineInput {
+  readonly currentResult: PipelineResultData;
+  readonly picoInputs: PicoInputs;
+  readonly settings: PipelineSettings;
+  readonly proposal: QueryPatchProposal;
+  readonly onStepProgress?: (stepId: number, status: string, message: string) => void;
+  readonly resolverOverride?: (group: ConceptGroup) => Promise<ConceptGroup>;
+}
+
+export interface ApplyIncrementalPatchPipelineOutput {
+  readonly result: PipelineResultData;
+  readonly patchResult: PatchApplicationResult;
+  readonly rolledBackGroupIds: string[];
+}
+
+async function evaluateQueryPressAndAudit(params: {
+  pubmedQuery: string;
+  embaseQuery: string;
+  cochraneQuery: string;
+  mappedBlocks: MappedBlock[];
+  compiledInventory: readonly CompiledAxisInventory[];
+  activeCoreAxesCount: number;
+  liveResult: Awaited<ReturnType<typeof queryPubMedLive>>;
+  totalSynonyms: number;
+  picoInputs: PicoInputs;
+  activeBlocks: { p: boolean; i: boolean; c: boolean; o: boolean; not: boolean };
+  settings: PipelineSettings;
+  activeUserAxes: Array<{ picoType: 'P' | 'I' | 'C' | 'O' | 'NOT'; text: string }>;
+  onStepProgress?: (stepId: number, status: string, message: string) => void;
+}): Promise<CritiqueReport> {
+  const {
+    pubmedQuery,
+    embaseQuery,
+    cochraneQuery,
+    mappedBlocks,
+    compiledInventory,
+    activeCoreAxesCount,
+    liveResult,
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes,
+    onStepProgress
+  } = params;
+
+  onStepProgress?.(5, 'running', "Calcul de l'indice PRESS déterministe & revue qualitative...");
   await new Promise((r) => setTimeout(r, 100));
 
   const sampleTitles = (liveResult.articles || []).map((a) => a.title).filter(Boolean);
@@ -485,14 +582,19 @@ export async function runMultiAgentPipeline(
     embaseQuery,
     cochraneQuery,
     blocks: mappedBlocks,
-    activeCoreAxesCount: coreConcepts.length,
+    activeCoreAxesCount,
     articleCount: liveResult.count,
     totalSynonyms,
     hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
     hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
     hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
-    activeUserAxes: filteredConcepts.map((c) => ({ picoType: c.type, text: c.text }))
+    compiledInventory,
+    activeUserAxes
   });
+
+  const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
+    .filter((item) => item.status === 'warning' || item.status === 'penalty')
+    .map((item) => `${item.label} : ${item.detail}`);
 
   const aiConfig = getAiConfig();
   const providerLabel = getActiveProviderLabel(aiConfig, 'reasoning');
@@ -532,7 +634,9 @@ export async function runMultiAgentPipeline(
         sampleTitles,
         settings.previousAudit,
         liveResult.stratifiedSample,
-        meshResolutionByAxis
+        meshResolutionByAxis,
+        compiledInventory,
+        deterministicPressAlerts
       );
       if (aiCritique) {
         const finalized = finalizePressStatus(
@@ -580,13 +684,9 @@ export async function runMultiAgentPipeline(
   }
 
   const sourceLabel =
-    critiqueReport?.source === 'gemini'
-      ? `Google Gemini (${critiqueReport.evaluatorModel || 'Pro'})`
-      : critiqueReport?.source === 'openai'
-        ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4o'})`
-        : critiqueReport?.source === 'anthropic'
-          ? `Anthropic Claude (${critiqueReport.evaluatorModel || 'Sonnet'})`
-          : 'Contrôles PRESS';
+    critiqueReport?.source === 'openai'
+      ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4.1'})`
+      : 'Contrôles PRESS';
 
   const statusText =
     critiqueReport.pressStatus === 'revision_required'
@@ -596,17 +696,300 @@ export async function runMultiAgentPipeline(
         : 'Stratégie conforme';
 
   onStepProgress?.(5, 'completed', `Analyse terminée (${sourceLabel}). Statut PRESS : ${statusText}.`);
+  return critiqueReport;
+}
 
-  return {
+function buildUpdatedMappedBlocksFromAxes(
+  resolvedAxes: readonly StructuredAxis[],
+  previousBlocks: readonly MappedBlock[],
+  descriptorMetadataByAxis: ReadonlyMap<'P' | 'I' | 'C' | 'O' | 'NOT', ReadonlyMap<string, MeshDescriptorItem>>,
+  settings: PipelineSettings
+): MappedBlock[] {
+  const updatedBlocks: MappedBlock[] = [];
+
+  for (const axis of resolvedAxes) {
+    if (!axis.active || axis.groups.length === 0) {
+      continue;
+    }
+
+    const existingBlock = previousBlocks.find((b) => b.picoType === axis.picoType);
+    const mergedMetaMap = new Map<string, MeshDescriptorItem>();
+
+    if (existingBlock?.descriptorMetadata) {
+      const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+        existingBlock.descriptorMetadata instanceof Map
+          ? existingBlock.descriptorMetadata.entries()
+          : Object.entries(existingBlock.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+      for (const [key, item] of rawEntries) {
+        if (item && typeof item === 'object') {
+          mergedMetaMap.set(key, item);
+        }
+      }
+    }
+
+    for (const item of existingBlock?.descriptors || []) {
+      if (item.descriptor && !mergedMetaMap.has(item.descriptor)) {
+        mergedMetaMap.set(item.descriptor, item);
+      }
+    }
+
+    const newlyResolvedMeta = descriptorMetadataByAxis.get(axis.picoType);
+    if (newlyResolvedMeta) {
+      for (const [key, item] of newlyResolvedMeta.entries()) {
+        mergedMetaMap.set(key, item);
+      }
+    }
+
+    const activeGroups = axis.groups.filter((g) => !g.excludedByCochraneDefault);
+    const groupsForSummary = activeGroups.length > 0 ? activeGroups : axis.groups;
+
+    const descriptors: MeshDescriptorItem[] = [];
+    const seenDesc = new Set<string>();
+    for (const group of groupsForSummary) {
+      for (const descName of group.meshDescriptors) {
+        if (seenDesc.has(descName)) continue;
+        seenDesc.add(descName);
+        const meta = mergedMetaMap.get(descName);
+        if (meta) {
+          descriptors.push(meta);
+        } else {
+          descriptors.push({
+            descriptor: descName,
+            meshId: 'D-MeSH',
+            noExp: false,
+            isMajor: false
+          });
+        }
+      }
+    }
+
+    const entryTerms = Array.from(
+      new Set(groupsForSummary.flatMap((g) => [...g.freeTermsEn, ...g.scrTerms]))
+    );
+    const originalText = groupsForSummary
+      .map((g) => (g.labelFr || g.conceptEn).trim())
+      .filter(Boolean)
+      .join(', ');
+
+    const inferred = inferDeterministicAxisQualification(axis.picoType, originalText);
+    const isNotAxis = axis.picoType === 'NOT';
+    const explicitQualifiers =
+      !isNotAxis && axis.picoType !== 'C' ? [...(settings.qualifiers || [])] : [];
+    const mergedQualifiers = existingBlock?.selectedQualifiers
+      ? [...existingBlock.selectedQualifiers]
+      : Array.from(new Set([...explicitQualifiers, ...inferred.impliedSubheadings]));
+
+    const primaryDescriptor =
+      descriptors[0]?.descriptor ||
+      groupsForSummary[0]?.conceptEn ||
+      existingBlock?.descriptor ||
+      originalText;
+    const primaryMeshId =
+      descriptors[0]?.meshId ||
+      (groupsForSummary.some((g) => g.scrTerms.length > 0) ? 'Concept-SCR' : 'Concept-Libre');
+
+    updatedBlocks.push({
+      picoType: axis.picoType,
+      originalText: originalText || existingBlock?.originalText || primaryDescriptor,
+      descriptor: primaryDescriptor,
+      meshId: primaryMeshId,
+      descriptors,
+      entryTerms,
+      truncationTerms: existingBlock?.truncationTerms || [],
+      selectedQualifiers: mergedQualifiers,
+      allowedSubheadings: existingBlock?.allowedSubheadings || [],
+      axisRole: existingBlock?.axisRole ?? normalizeToRustAxisRole(axis.picoType, inferred.axisRole),
+      impliedSubheadings: existingBlock?.impliedSubheadings ?? inferred.impliedSubheadings,
+      isPharmacologicalSubstance:
+        existingBlock?.isPharmacologicalSubstance ??
+        groupsForSummary.every((g) => g.kind === 'drug_inn'),
+      structuredAxis: axis,
+      descriptorMetadata: Object.fromEntries(mergedMetaMap.entries())
+    });
+  }
+
+  return updatedBlocks;
+}
+
+/**
+ * Applique un patch atomique sur les axes existants, résout uniquement les groupes dirty
+ * (avec cliquet anti-régression MeSH), recompile les équations et relance PubMed + PRESS + Audit.
+ */
+export async function applyIncrementalPatchPipeline(
+  input: ApplyIncrementalPatchPipelineInput
+): Promise<ApplyIncrementalPatchPipelineOutput> {
+  const { currentResult, picoInputs, settings, proposal, onStepProgress, resolverOverride } = input;
+
+  const previousAxes: StructuredAxis[] =
+    currentResult.structuredAxes && currentResult.structuredAxes.length > 0
+      ? currentResult.structuredAxes
+      : currentResult.mappedBlocks
+          .map((b) => b.structuredAxis)
+          .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  onStepProgress?.(2, 'running', 'Application du patch atomique & résolution incrémentale NLM...');
+
+  const patchResult = applyQueryPatchTransaction(previousAxes, proposal, {
+    initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim()),
+    articleCount: currentResult.liveResult?.count
+  });
+
+  const {
+    resolvedAxes,
+    rolledBackGroupIds,
+    resolvedCount,
+    descriptorMetadataByAxis
+  } = await resolveDirtyGroupsIncrementalWithMetadata(previousAxes, patchResult, resolverOverride);
+
+  const updatedBlocks = buildUpdatedMappedBlocksFromAxes(
+    resolvedAxes,
+    currentResult.mappedBlocks,
+    descriptorMetadataByAxis,
+    settings
+  );
+  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(updatedBlocks);
+  const finalStructuredAxes = deduplicatedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  const totalDescriptors = deduplicatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
+  const totalSynonyms = deduplicatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
+  onStepProgress?.(
+    2,
+    'completed',
+    `${resolvedCount} groupe(s) résolu(s) de manière incrémentale (${totalDescriptors} descripteur(s) MeSH, ${totalSynonyms} termes).`
+  );
+
+  onStepProgress?.(3, 'running', 'Recompilation algébrique Rust/WASM...');
+  const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(
+    deduplicatedBlocks,
+    settings
+  );
+  onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases recompilées.');
+
+  onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match)...");
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  onStepProgress?.(
+    4,
+    'completed',
+    `${liveResult.count.toLocaleString('fr-FR')} article(s) trouvé(s) sur PubMed.`
+  );
+
+  const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
+  const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
+
+  const critiqueReport = await evaluateQueryPressAndAudit({
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
-    mappedBlocks,
-    droppedComparatorReason,
+    mappedBlocks: deduplicatedBlocks,
+    compiledInventory,
+    activeCoreAxesCount,
     liveResult,
-    usedFallback: false,
-    critiqueReport
+    totalSynonyms,
+    picoInputs,
+    activeBlocks,
+    settings,
+    activeUserAxes: deduplicatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
+    onStepProgress
+  });
+
+  return {
+    result: {
+      pubmedQuery,
+      embaseQuery,
+      cochraneQuery,
+      mappedBlocks: deduplicatedBlocks,
+      structuredAxes: finalStructuredAxes,
+      compiledInventory,
+      droppedComparatorReason: currentResult.droppedComparatorReason,
+      liveResult,
+      usedFallback: false,
+      critiqueReport
+    },
+    patchResult,
+    rolledBackGroupIds
   };
+}
+
+function buildDescriptorNodeMetadataMap(
+  block: MappedBlock
+): ReadonlyMap<string, MeshDescriptorNodeRust> {
+  const map = new Map<string, MeshDescriptorNodeRust>();
+  const toNode = (item: MeshDescriptorItem): MeshDescriptorNodeRust => ({
+    descriptor: item.descriptor,
+    meshId: item.meshId,
+    allowedSubheadings: item.allowedSubheadings,
+    selectedSubheadings: item.qualifiers,
+    treeNumbers: item.treeNumbers,
+    isPharmacologicalSubstance: item.isPharmacologicalSubstance,
+    noExp: item.noExp,
+    isMajor: item.isMajor
+  });
+
+  if (block.descriptorMetadata) {
+    const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+      block.descriptorMetadata instanceof Map
+        ? block.descriptorMetadata.entries()
+        : Object.entries(block.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+    for (const [key, item] of rawEntries) {
+      if (item && typeof item === 'object') {
+        map.set(key, toNode(item));
+      }
+    }
+  }
+
+  for (const item of block.descriptors || []) {
+    if (!item.meshId || item.meshId.startsWith('Concept-') || item.meshId === 'Custom') {
+      continue;
+    }
+    const existing = map.get(item.descriptor);
+    map.set(item.descriptor, {
+      ...(existing ?? toNode(item)),
+      noExp: Boolean(item.noExp),
+      isMajor: Boolean(item.isMajor),
+      selectedSubheadings: item.qualifiers ?? existing?.selectedSubheadings
+    });
+  }
+
+  return map;
+}
+
+/**
+ * Calcule une empreinte déterministe de l'équation PubMed courante et des paramètres
+ * d'axes/filtres afin d'éviter de relancer en boucle `aiProposeQueryPatch` après un patch nul.
+ */
+export function computeRefinementStateFingerprint(
+  pubmedQuery: string,
+  settings: PipelineSettings
+): string {
+  const normalizedQuery = (pubmedQuery || '').trim().replace(/\s+/g, ' ');
+  const activePico = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
+  const dateRange = settings.dateRange;
+  return JSON.stringify({
+    pubmedQuery: normalizedQuery,
+    strategy: settings.strategy || 'balanced',
+    useTruncation: settings.useTruncation !== false,
+    noExplode: Boolean(settings.noExplode),
+    filters: [...(settings.filters || [])].sort(),
+    qualifiers: [...(settings.qualifiers || [])].sort(),
+    activePico: {
+      p: Boolean(activePico.p),
+      i: Boolean(activePico.i),
+      c: Boolean(activePico.c),
+      o: Boolean(activePico.o),
+      not: Boolean(activePico.not)
+    },
+    dateRange: dateRange?.enabled
+      ? {
+          enabled: true,
+          startYear: String(dateRange.startYear ?? ''),
+          endYear: String(dateRange.endYear ?? ''),
+          startDate: dateRange.startDate || '',
+          endDate: dateRange.endDate || ''
+        }
+      : { enabled: false }
+  });
 }
 
 function toEmbaseDate(isoOrSlashDate: string): string {
@@ -615,6 +998,313 @@ function toEmbaseDate(isoOrSlashDate: string): string {
     return `${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[0]}`;
   }
   return isoOrSlashDate;
+}
+
+function extractGenericCollisionStem(descriptorNorm: string): string {
+  const words = descriptorNorm.split(/\s+/).filter(Boolean);
+  if (words.length !== 1) return '';
+  const word = words[0];
+  if (word.length < 6) return '';
+  return word.endsWith('s') ? word.slice(0, -1) : word;
+}
+
+function isBareGenericTermOfDescriptor(term: string, sharedNorm: string, sharedStem: string): boolean {
+  const clean = term.trim().toLowerCase();
+  if (!clean) return false;
+  if (clean === sharedNorm) return true;
+  if (sharedStem && !clean.includes(' ')) {
+    if (clean === sharedStem || clean === `${sharedStem}s` || clean.startsWith(sharedStem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function axisHasSpecificTermsBeyondDescriptor(
+  block: MappedBlock,
+  sharedNorm: string,
+  sharedStem: string
+): boolean {
+  if (block.structuredAxis) {
+    const activeGroups = block.structuredAxis.groups.filter((g) => !g.excludedByCochraneDefault);
+    for (const g of activeGroups) {
+      if (g.kind === 'drug_inn') return true;
+      if (g.scrTerms.length > 0) return true;
+      if (g.meshDescriptors.some((d) => d.trim().toLowerCase() !== sharedNorm)) return true;
+      if (g.freeTermsEn.some((t) => !isBareGenericTermOfDescriptor(t, sharedNorm, sharedStem))) return true;
+    }
+    return false;
+  }
+
+  if (block.descriptors.some((d) => d.descriptor.trim().toLowerCase() !== sharedNorm)) return true;
+  if (block.entryTerms.some((t) => !isBareGenericTermOfDescriptor(t, sharedNorm, sharedStem))) return true;
+  return false;
+}
+
+function axisUsesDescriptorAsGenericFallback(block: MappedBlock, sharedNorm: string): boolean {
+  if (!block.structuredAxis) return true;
+  return block.structuredAxis.groups.some((g) => {
+    if (g.excludedByCochraneDefault) return false;
+    const hasDesc = g.meshDescriptors.some((d) => d.trim().toLowerCase() === sharedNorm);
+    if (!hasDesc) return false;
+    const broaderMatches = (g.broaderMeshRoot || '').trim().toLowerCase() === sharedNorm;
+    const conceptDiffers = g.conceptEn.trim().toLowerCase() !== sharedNorm;
+    return broaderMatches || conceptDiffers;
+  });
+}
+
+function stripCollidingDescriptorsFromBlock(
+  block: MappedBlock,
+  collidingNorms: ReadonlyMap<string, string>
+): MappedBlock {
+  if (collidingNorms.size === 0) return block;
+
+  const isBareColliding = (term: string): boolean => {
+    for (const [sharedNorm, sharedStem] of collidingNorms.entries()) {
+      if (isBareGenericTermOfDescriptor(term, sharedNorm, sharedStem)) return true;
+    }
+    return false;
+  };
+
+  const nextDescriptors = block.descriptors.filter(
+    (d) => !collidingNorms.has(d.descriptor.trim().toLowerCase())
+  );
+  const nextEntryTerms = block.entryTerms.filter((t) => !isBareColliding(t));
+
+  if (!block.structuredAxis) {
+    return {
+      ...block,
+      descriptors: nextDescriptors,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const nextGroups = block.structuredAxis.groups.map((g) => {
+    const filteredMesh = g.meshDescriptors.filter(
+      (d) => !collidingNorms.has(d.trim().toLowerCase())
+    );
+    const meshRemoved = filteredMesh.length !== g.meshDescriptors.length;
+    const filteredFree = g.freeTermsEn.filter((t) => !isBareColliding(t));
+    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length) {
+      return g;
+    }
+    const nextState: 'mesh' | 'supplementary_concept' | 'free_text' =
+      filteredMesh.length > 0
+        ? 'mesh'
+        : g.scrTerms.length > 0
+          ? 'supplementary_concept'
+          : 'free_text';
+    return {
+      ...g,
+      meshDescriptors: filteredMesh,
+      freeTermsEn: filteredFree,
+      resolutionState: nextState
+    };
+  });
+
+  return {
+    ...block,
+    descriptors: nextDescriptors,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Résout de manière déterministe les collisions booléennes I ∩ C :
+ * lorsqu'un axe I et un axe C actifs partagent le même descripteur MeSH générique
+ * issu d'un fallback broaderMeshRoot alors que chaque axe possède ses propres DCI/termes spécifiques,
+ * ce descripteur dupliqué (et son radical générique nu) est retiré des deux axes en conflit.
+ */
+export function deduplicateInterventionComparatorCollisions(
+  mappedBlocks: readonly MappedBlock[]
+): MappedBlock[] {
+  const iBlock = mappedBlocks.find((b) => b.picoType === 'I');
+  const cBlock = mappedBlocks.find((b) => b.picoType === 'C');
+  if (!iBlock || !cBlock) return [...mappedBlocks];
+
+  const cInferred = inferDeterministicAxisQualification(
+    cBlock.picoType,
+    cBlock.originalText || cBlock.descriptor
+  );
+  const cRole = cBlock.axisRole ?? (cInferred.axisRole as PicoAxisRoleRust);
+  if (cRole === ('passive_comparator' as PicoAxisRoleRust)) {
+    return [...mappedBlocks];
+  }
+
+  const collectMeshNorms = (block: MappedBlock): Set<string> => {
+    const norms = new Set<string>();
+    if (block.structuredAxis) {
+      for (const g of block.structuredAxis.groups) {
+        if (g.excludedByCochraneDefault) continue;
+        for (const d of g.meshDescriptors) {
+          const norm = d.trim().toLowerCase();
+          if (norm) norms.add(norm);
+        }
+      }
+    } else {
+      for (const d of block.descriptors) {
+        if (d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+          const norm = d.descriptor.trim().toLowerCase();
+          if (norm) norms.add(norm);
+        }
+      }
+    }
+    return norms;
+  };
+
+  const iMeshes = collectMeshNorms(iBlock);
+  const cMeshes = collectMeshNorms(cBlock);
+
+  const collidingToStrip = new Map<string, string>();
+  for (const sharedNorm of iMeshes) {
+    if (!cMeshes.has(sharedNorm)) continue;
+    const sharedStem = extractGenericCollisionStem(sharedNorm);
+    const isGenericFallback =
+      axisUsesDescriptorAsGenericFallback(iBlock, sharedNorm) ||
+      axisUsesDescriptorAsGenericFallback(cBlock, sharedNorm);
+    const bothHaveSpecificTerms =
+      axisHasSpecificTermsBeyondDescriptor(iBlock, sharedNorm, sharedStem) &&
+      axisHasSpecificTermsBeyondDescriptor(cBlock, sharedNorm, sharedStem);
+    if (isGenericFallback && bothHaveSpecificTerms) {
+      collidingToStrip.set(sharedNorm, sharedStem);
+    }
+  }
+
+  if (collidingToStrip.size === 0) {
+    return [...mappedBlocks];
+  }
+
+  return mappedBlocks.map((block) =>
+    block.picoType === 'I' || block.picoType === 'C'
+      ? stripCollidingDescriptorsFromBlock(block, collidingToStrip)
+      : block
+  );
+}
+
+/**
+ * Ajoute un terme libre (entry term) à un MappedBlock et le synchronise
+ * dans `structuredAxis.groups` pour que `compileStructuredAxisRust` le compile.
+ */
+export function addEntryTermToBlock(block: MappedBlock, rawTerm: string): MappedBlock {
+  const clean = rawTerm.trim().toLowerCase();
+  if (!clean) return block;
+
+  const alreadyInEntryTerms = block.entryTerms.some((t) => t.trim().toLowerCase() === clean);
+  if (alreadyInEntryTerms) return block;
+
+  const nextEntryTerms = [...block.entryTerms, clean];
+
+  if (!block.structuredAxis || block.structuredAxis.groups.length === 0) {
+    return {
+      ...block,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const activeGroupIndex = block.structuredAxis.groups.findIndex((g) => !g.excludedByCochraneDefault);
+  const targetIndex = activeGroupIndex >= 0 ? activeGroupIndex : 0;
+
+  const nextGroups = block.structuredAxis.groups.map((group, idx) => {
+    if (idx !== targetIndex) return group;
+    const alreadyInFreeTerms = group.freeTermsEn.some((t) => t.trim().toLowerCase() === clean);
+    if (alreadyInFreeTerms) return group;
+    return {
+      ...group,
+      freeTermsEn: [...group.freeTermsEn, clean]
+    };
+  });
+
+  return {
+    ...block,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Retire un terme libre (insensible à la casse) d'un MappedBlock
+ * et de tous les groupes (`freeTermsEn` et `scrTerms`) de son `structuredAxis`.
+ */
+export function removeEntryTermFromBlock(block: MappedBlock, termToRemove: string): MappedBlock {
+  const targetNorm = termToRemove.trim().toLowerCase();
+  if (!targetNorm) return block;
+
+  const nextEntryTerms = block.entryTerms.filter((t) => t.trim().toLowerCase() !== targetNorm);
+
+  if (!block.structuredAxis) {
+    return {
+      ...block,
+      entryTerms: nextEntryTerms
+    };
+  }
+
+  const nextGroups = block.structuredAxis.groups.map((group) => ({
+    ...group,
+    freeTermsEn: group.freeTermsEn.filter((t) => t.trim().toLowerCase() !== targetNorm),
+    scrTerms: group.scrTerms.filter((t) => t.trim().toLowerCase() !== targetNorm)
+  }));
+
+  return {
+    ...block,
+    entryTerms: nextEntryTerms,
+    structuredAxis: {
+      ...block.structuredAxis,
+      groups: nextGroups
+    }
+  };
+}
+
+/**
+ * Inverse `noExp` ou `isMajor` sur un descripteur MeSH d'un MappedBlock
+ * et synchronise `descriptorMetadata` (sérialisé en Record via Object.fromEntries).
+ */
+export function toggleDescriptorOptionOnBlock(
+  block: MappedBlock,
+  descIdx: number,
+  field: 'noExp' | 'isMajor'
+): MappedBlock {
+  if (descIdx < 0 || descIdx >= block.descriptors.length) {
+    return block;
+  }
+
+  const targetDesc = block.descriptors[descIdx];
+  const updatedDesc: MeshDescriptorItem = {
+    ...targetDesc,
+    [field]: !targetDesc[field]
+  };
+  const nextDescriptors = block.descriptors.map((d, idx) => (idx === descIdx ? updatedDesc : d));
+
+  const nextMetaMap = new Map<string, MeshDescriptorItem>();
+  if (block.descriptorMetadata) {
+    const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+      block.descriptorMetadata instanceof Map
+        ? block.descriptorMetadata.entries()
+        : Object.entries(block.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+    for (const [key, item] of rawEntries) {
+      if (item && typeof item === 'object') {
+        nextMetaMap.set(key, item);
+      }
+    }
+  }
+
+  const existingMeta = nextMetaMap.get(targetDesc.descriptor);
+  nextMetaMap.set(targetDesc.descriptor, {
+    ...(existingMeta ?? targetDesc),
+    [field]: updatedDesc[field]
+  });
+
+  return {
+    ...block,
+    descriptors: nextDescriptors,
+    descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
+  };
 }
 
 /**
@@ -628,6 +1318,7 @@ function toEmbaseDate(isoOrSlashDate: string): string {
 export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: PipelineSettings) {
   const mode = settings.strategy || 'balanced';
   const useTrunc = settings.useTruncation !== false;
+  const sanitizedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
 
   const pubmedPositiveParts: string[] = [];
   const corePositiveParts: string[] = [];
@@ -638,8 +1329,9 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
 
   const cochranePositiveParts: string[] = [];
   const cochraneNotParts: string[] = [];
+  const compiledInventory: CompiledAxisInventory[] = [];
 
-  mappedBlocks.forEach((block) => {
+  sanitizedBlocks.forEach((block) => {
     const inferred = inferDeterministicAxisQualification(
       block.picoType,
       block.originalText || block.descriptor
@@ -653,15 +1345,45 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     }
 
     const isNotBlock = block.picoType === 'NOT';
-    const payload = buildAxisCompilationPayload(block, settings);
-    const compiled = compileAxisBlockRust(payload);
+    let compiled: CompiledAxisOutputRust;
+
+    if (block.structuredAxis) {
+      const impliedSubheadings = isNotBlock
+        ? []
+        : Array.from(new Set([...(block.impliedSubheadings ?? []), ...inferred.impliedSubheadings]));
+      const selectedQualifiers = isNotBlock ? [] : [...(block.selectedQualifiers ?? [])];
+      compiled = compileStructuredAxisRust(block.structuredAxis, {
+        strategy: mode,
+        useTruncation: useTrunc,
+        noExplode: settings.noExplode,
+        descriptorMetadata: buildDescriptorNodeMetadataMap(block),
+        impliedSubheadings,
+        selectedQualifiers
+      });
+
+      if (!compiled.pubmedClause) {
+        return;
+      }
+    } else {
+      const payload = buildAxisCompilationPayload(block, settings);
+      compiled = compileAxisBlockRust(payload);
+    }
+
+    compiledInventory.push({
+      axis: block.picoType,
+      meshTermsEmitted: compiled.meshTermsEmitted,
+      scrTermsEmitted: compiled.scrTermsEmitted,
+      twTermsEmitted: compiled.twTermsEmitted,
+      truncationsEmitted: compiled.truncationsEmitted,
+      tiabTermsEmitted: compiled.tiabTermsEmitted
+    });
 
     let pubmedBlock = compiled.pubmedClause;
     let embaseBlock = compiled.embaseClause;
     let cochraneBlock = compiled.centralClause;
 
     // Fallback si Concept-Libre (aucun descripteur NLM Dxxxxxx valide et non-médicament)
-    if (!pubmedBlock) {
+    if (!pubmedBlock && !block.structuredAxis) {
       const textTag = mode === 'specific' && !isNotBlock ? '[Ti]' : '[TiAb]';
       const rawTerms = block.entryTerms && block.entryTerms.length > 0 ? block.entryTerms : [block.descriptor];
       const validTerms = Array.from(new Set([block.descriptor.toLowerCase(), ...rawTerms.map((t) => t.toLowerCase())]))
@@ -726,6 +1448,7 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
   const embaseFilterElements: string[] = [];
   let pubmedAnimalExclusion = '';
   let embaseAnimalExclusion = '';
+  let cochraneAnimalExclusion = '';
 
   if (settings.filters && settings.filters.length > 0) {
     const pubmedStudyTypes: string[] = [];
@@ -743,7 +1466,8 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
         embaseFilterElements.push(`'human'/exp`);
       } else if (f === 'humans_cochrane') {
         pubmedAnimalExclusion = `NOT ("Animals"[Mesh] NOT "Humans"[Mesh])`;
-        embaseAnimalExclusion = `NOT ('animal'/exp NOT 'human'/exp)`;
+        embaseAnimalExclusion = `NOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)`;
+        cochraneAnimalExclusion = `NOT ([mh "Animals"] NOT [mh "Humans"])`;
       } else if (f === 'last5') {
         pubmedFilterElements.push(`"last 5 years"[dp]`);
       }
@@ -800,10 +1524,15 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     fullEmbase += `\n${embaseAnimalExclusion}`;
   }
 
+  if (cochraneAnimalExclusion && fullCochrane.trim().length > 0) {
+    fullCochrane += `\n${cochraneAnimalExclusion}`;
+  }
+
   return {
     pubmedQuery: fullPubMed,
     corePubMedQuery: corePubMed,
     embaseQuery: fullEmbase,
-    cochraneQuery: fullCochrane
+    cochraneQuery: fullCochrane,
+    compiledInventory
   };
 }

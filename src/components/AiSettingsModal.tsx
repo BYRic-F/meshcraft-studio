@@ -1,13 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2 } from 'lucide-react';
+import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2, Info } from 'lucide-react';
 import {
   getAiConfig,
   saveAiConfig,
+  clearAllCredentials,
   testAiConnectionLive,
   LocalModelStatus,
   AiConfig,
-  AiProvider
+  OPENAI_ALLOWED_MODELS,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
 } from '../services/localAiService';
+import { validateOpenAiModel } from '../services/openAiClient';
 import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
 import {
   getHetopCredentials,
@@ -37,6 +41,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const [status, setStatus] = useState<LocalModelStatus | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
+  const [clearedSuccess, setClearedSuccess] = useState<boolean>(false);
 
   const onStatusChangeRef = useRef(onStatusChange);
   useEffect(() => {
@@ -46,7 +51,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   if (isOpen !== prevIsOpen) {
     setPrevIsOpen(isOpen);
     if (isOpen) {
-      setConfig({ ...getAiConfig(), routingMode: 'smart' });
+      setConfig(getAiConfig());
       setNcbiKeyInput(getNcbiApiKey() || '');
       const creds = getHetopCredentials();
       setHetopUser(creds?.username || '');
@@ -58,7 +63,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
 
   const handleTestConnection = async (confToTest?: AiConfig) => {
     setIsChecking(true);
-    const activeConf: AiConfig = { ...(confToTest || config), routingMode: 'smart' };
+    const activeConf: AiConfig = { ...(confToTest || config), provider: 'openai' };
     try {
       const res = await testAiConnectionLive(activeConf);
       setStatus(res);
@@ -81,7 +86,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    const current: AiConfig = { ...getAiConfig(), routingMode: 'smart' };
+    const current: AiConfig = getAiConfig();
 
     const runCheck = async () => {
       setIsChecking(true);
@@ -107,30 +112,44 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const handleSave = () => {
     const updated = saveAiConfig({
       ...config,
-      routingMode: 'smart'
+      provider: 'openai'
     });
     setConfig(updated);
     setNcbiApiKey(ncbiKey.trim());
     if (hetopUser.trim() && hetopPass.trim()) {
       setHetopCredentials(hetopUser.trim(), hetopPass.trim());
-    } else if (!hetopUser.trim() && !hetopPass.trim()) {
+    } else {
       clearHetopCredentials();
     }
+    setClearedSuccess(false);
     setSavedSuccess(true);
     void handleTestConnection(updated);
     setTimeout(() => setSavedSuccess(false), 2500);
   };
 
+  const handleClearAllCredentials = () => {
+    const emptyConfig = clearAllCredentials();
+    setConfig(emptyConfig);
+    setNcbiKeyInput('');
+    setHetopUser('');
+    setHetopPass('');
+    setHetopStatus(null);
+    setSavedSuccess(false);
+    setClearedSuccess(true);
+    const offlineStatus: LocalModelStatus = {
+      online: false,
+      provider: 'OpenAI',
+      models: [],
+      activeModel: emptyConfig.reasoningModel,
+      batchModel: emptyConfig.fastModel,
+      message: t.settingsModal.footerClearedFeedback
+    };
+    setStatus(offlineStatus);
+    onStatusChangeRef.current?.(offlineStatus);
+    setTimeout(() => setClearedSuccess(false), 3000);
+  };
+
   if (!isOpen) return null;
-
-  const providerTabs: ReadonlyArray<{ readonly id: AiProvider; readonly label: string }> = [
-    { id: 'gemini', label: 'Google Gemini' },
-    { id: 'openai', label: 'OpenAI' },
-    { id: 'anthropic', label: 'Anthropic' }
-  ];
-
-  const activeProvider: AiProvider =
-    config.provider === 'openai' || config.provider === 'anthropic' ? config.provider : 'gemini';
 
   const statusText = isChecking
     ? t.settingsModal.testingStatus
@@ -218,250 +237,79 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </button>
           </div>
 
-          {/* Section 1 : Fournisseur IA */}
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-700">
-              {t.settingsModal.sectionProvider}
-            </label>
-            <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
-              {providerTabs.map((tab) => {
-                const isSelected = activeProvider === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      const next: AiConfig = { ...config, provider: tab.id, routingMode: 'smart' };
-                      setConfig(next);
-                      void handleTestConnection(next);
-                    }}
-                    className={`py-2 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200/80'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Section 2 : Clé API et modèles (empilés pleine largeur pour zéro troncature) */}
+          {/* Section 1 : Clé API OpenAI et modèles */}
           <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-4">
             <div className="text-xs font-semibold text-slate-800">
               {t.settingsModal.sectionApiAndModels}
             </div>
 
-            {activeProvider === 'gemini' && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-medium text-slate-700">
-                      {t.settingsModal.apiKeyLabelGemini}
-                    </label>
-                    <a
-                      href="https://aistudio.google.com/app/apikey"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                    >
-                      <Key className="w-3 h-3" />
-                      <span>{t.settingsModal.getApiKeyLink}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <input
-                    type="password"
-                    value={config.geminiApiKey}
-                    onChange={(e) => setConfig({ ...config, geminiApiKey: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    placeholder="AIzaSy..."
-                  />
-                </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-slate-700">
+                  {t.settingsModal.apiKeyLabelOpenai}
+                </label>
+                <a
+                  href="https://platform.openai.com/api-keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+                >
+                  <Key className="w-3 h-3" />
+                  <span>{t.settingsModal.getApiKeyLink}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t.settingsModal.apiKeyLabelOpenai}
+                value={config.apiKey}
+                onChange={(e) => setConfig({ ...config, apiKey: e.target.value.trim() })}
+                className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
+                placeholder={t.settingsModal.apiKeyPlaceholderOpenai}
+              />
+            </div>
 
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.analysisModelLabel}
-                    </label>
-                    <select
-                      value={config.geminiModel || 'gemini-pro-latest'}
-                      onChange={(e) => setConfig({ ...config, geminiModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="gemini-pro-latest">gemini-pro-latest</option>
-                      <option value="gemini-flash-latest">gemini-flash-latest</option>
-                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
-                    </select>
-                  </div>
+            <div className="p-3 rounded-lg bg-indigo-50/60 border border-indigo-200/80 flex items-start gap-2 text-[11px] text-slate-700 leading-relaxed">
+              <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+              <span>{t.settingsModal.prepaidNote}</span>
+            </div>
 
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.batchModelLabel}
-                    </label>
-                    <select
-                      value={config.geminiBatchModel || 'gemini-flash-lite-latest'}
-                      onChange={(e) => setConfig({ ...config, geminiBatchModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
-                      <option value="gemini-flash-latest">gemini-flash-latest</option>
-                      <option value="gemini-pro-latest">gemini-pro-latest</option>
-                    </select>
-                  </div>
-                </div>
-              </>
-            )}
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  {t.settingsModal.fastModelLabel}
+                </label>
+                <select
+                  value={validateOpenAiModel(config.fastModel, DEFAULT_FAST_MODEL)}
+                  onChange={(e) => setConfig({ ...config, fastModel: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
+                >
+                  {OPENAI_ALLOWED_MODELS.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            {activeProvider === 'openai' && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-medium text-slate-700">
-                      {t.settingsModal.apiKeyLabelOpenai}
-                    </label>
-                    <a
-                      href="https://platform.openai.com/api-keys"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                    >
-                      <Key className="w-3 h-3" />
-                      <span>{t.settingsModal.getApiKeyLink}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <input
-                    type="password"
-                    value={config.openaiApiKey}
-                    onChange={(e) => setConfig({ ...config, openaiApiKey: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    placeholder="sk-proj-..."
-                  />
-                </div>
-
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.analysisModelLabel}
-                    </label>
-                    <select
-                      value={config.openaiModel || 'gpt-4o'}
-                      onChange={(e) => setConfig({ ...config, openaiModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="gpt-4o">gpt-4o</option>
-                      <option value="gpt-4o-mini">gpt-4o-mini</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.batchModelLabel}
-                    </label>
-                    <select
-                      value={config.openaiBatchModel || 'gpt-4o-mini'}
-                      onChange={(e) => setConfig({ ...config, openaiBatchModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="gpt-4o-mini">gpt-4o-mini</option>
-                      <option value="gpt-4o">gpt-4o</option>
-                    </select>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {activeProvider === 'anthropic' && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-medium text-slate-700">
-                      {t.settingsModal.apiKeyLabelAnthropic}
-                    </label>
-                    <a
-                      href="https://console.anthropic.com/settings/keys"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                    >
-                      <Key className="w-3 h-3" />
-                      <span>{t.settingsModal.getApiKeyLink}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <input
-                    type="password"
-                    value={config.anthropicApiKey}
-                    onChange={(e) => setConfig({ ...config, anthropicApiKey: e.target.value.trim() })}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    placeholder="sk-ant-api03-..."
-                  />
-                </div>
-
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.analysisModelLabel}
-                    </label>
-                    <select
-                      value={config.anthropicModel || 'claude-3-5-sonnet-latest'}
-                      onChange={(e) => setConfig({ ...config, anthropicModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="claude-3-5-sonnet-latest">claude-3-5-sonnet-latest</option>
-                      <option value="claude-3-5-haiku-latest">claude-3-5-haiku-latest</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      {t.settingsModal.batchModelLabel}
-                    </label>
-                    <select
-                      value={config.anthropicBatchModel || 'claude-3-5-haiku-latest'}
-                      onChange={(e) => setConfig({ ...config, anthropicBatchModel: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                    >
-                      <option value="claude-3-5-haiku-latest">claude-3-5-haiku-latest</option>
-                      <option value="claude-3-5-sonnet-latest">claude-3-5-sonnet-latest</option>
-                    </select>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Section 3 : Cadencement des lots au dépouillement (valeurs réelles agentScreener.ts) */}
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-700">
-              {t.settingsModal.sectionPacing}
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setConfig({ ...config, rateLimitMode: 'payg' })}
-                className={`px-3 py-2.5 rounded-xl border text-left text-xs font-medium transition-colors cursor-pointer ${
-                  config.rateLimitMode !== 'free_tier'
-                    ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-semibold'
-                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {t.settingsModal.pacingPaygLabel}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfig({ ...config, rateLimitMode: 'free_tier' })}
-                className={`px-3 py-2.5 rounded-xl border text-left text-xs font-medium transition-colors cursor-pointer ${
-                  config.rateLimitMode === 'free_tier'
-                    ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
-                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                {t.settingsModal.pacingFreeTierLabel}
-              </button>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  {t.settingsModal.reasoningModelLabel}
+                </label>
+                <select
+                  value={validateOpenAiModel(config.reasoningModel, DEFAULT_REASONING_MODEL)}
+                  onChange={(e) => setConfig({ ...config, reasoningModel: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
+                >
+                  {OPENAI_ALLOWED_MODELS.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -490,6 +338,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               </div>
               <input
                 type="password"
+                autoComplete="off"
+                spellCheck={false}
                 aria-label={t.settingsModal.ncbiKeyLabel}
                 value={ncbiKey}
                 onChange={(e) => setNcbiKeyInput(e.target.value)}
@@ -559,6 +409,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </label>
                   <input
                     type="text"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={hetopUser}
                     onChange={(e) => setHetopUser(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
@@ -571,6 +423,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </label>
                   <input
                     type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={hetopPass}
                     onChange={(e) => setHetopPass(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
@@ -608,8 +462,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         </div>
 
         {/* Pied de modale */}
-        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
-          <div className="text-xs text-slate-500 flex items-center gap-1.5">
+        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 flex items-center gap-1.5 min-w-0">
             {savedSuccess ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -617,12 +471,27 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   {t.settingsModal.footerSavedFeedback}
                 </span>
               </>
+            ) : clearedSuccess ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="font-semibold text-amber-700">
+                  {t.settingsModal.footerClearedFeedback}
+                </span>
+              </>
             ) : (
               <span>{t.settingsModal.footerLocalNote}</span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleClearAllCredentials}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t.settingsModal.clearKeysBtn}</span>
+            </button>
             <button
               type="button"
               onClick={onClose}

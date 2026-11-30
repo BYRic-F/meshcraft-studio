@@ -14,7 +14,7 @@ import { setNcbiApiKey } from '../../src/services/pubmedApi';
 import { setHetopCredentials } from '../../src/services/hetopService';
 
 interface EnvSecrets {
-  readonly geminiApiKey: string;
+  readonly openaiApiKey: string;
   readonly ncbiApiKey: string;
   readonly hetopUser: string;
   readonly hetopPass: string;
@@ -23,10 +23,10 @@ interface EnvSecrets {
 interface ScenarioTelemetry {
   llmCalls: number;
   promptTokens: number;
-  candidateTokens: number;
-  thoughtsTokens: number;
+  completionTokens: number;
   totalTokens: number;
   modelsInvoked: string[];
+  costUsd: number;
 }
 
 interface ScenarioOutcomeExpectation {
@@ -54,19 +54,25 @@ interface ScenarioReportRow {
   readonly failureReason?: string;
 }
 
-interface GeminiUsageMetadata {
-  readonly promptTokenCount?: number;
-  readonly candidatesTokenCount?: number;
-  readonly thoughtsTokenCount?: number;
-  readonly totalTokenCount?: number;
+interface OpenAiUsage {
+  readonly prompt_tokens?: number;
+  readonly completion_tokens?: number;
+  readonly total_tokens?: number;
 }
 
-interface GeminiApiResponseEnvelope {
-  readonly usageMetadata?: GeminiUsageMetadata;
+interface OpenAiApiResponseEnvelope {
+  readonly model?: string;
+  readonly usage?: OpenAiUsage;
 }
 
-const GEMINI_FLASH_LITE_INPUT_USD_PER_1M = 0.10;
-const GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M = 0.40;
+const OPENAI_MODEL_PRICING_USD_PER_1M: Readonly<
+  Record<string, { readonly input: number; readonly output: number }>
+> = {
+  'gpt-4.1-mini': { input: 0.40, output: 1.60 },
+  'gpt-4.1': { input: 2.00, output: 8.00 },
+  'gpt-4o-mini': { input: 0.15, output: 0.60 },
+  'gpt-4o': { input: 2.50, output: 10.00 }
+};
 const USD_TO_EUR_RATE = 0.92;
 
 function createMemoryStorage(): Storage {
@@ -132,29 +138,31 @@ function loadEnvSecrets(): EnvSecrets {
   };
 
   return {
-    geminiApiKey: readVar('GEMINI_API_KEY') || readVar('VITE_GEMINI_API_KEY'),
-    ncbiApiKey: readVar('NCBI_API_KEY') || readVar('VITE_NCBI_API_KEY'),
-    hetopUser: readVar('HETOP_USER') || readVar('VITE_HETOP_USER'),
-    hetopPass: readVar('HETOP_PASS') || readVar('VITE_HETOP_PASS')
+    openaiApiKey: readVar('OPENAI_API_KEY'),
+    ncbiApiKey: readVar('NCBI_API_KEY'),
+    hetopUser: readVar('HETOP_USER'),
+    hetopPass: readVar('HETOP_PASS')
   };
 }
 
-function extractGeminiModelName(url: string): string {
-  const match = url.match(/\/models\/([^:]+):generateContent/);
-  return match ? match[1] : 'gemini-unknown';
+function computeModelCostUsd(model: string, promptTokens: number, completionTokens: number): number {
+  const pricing = OPENAI_MODEL_PRICING_USD_PER_1M[model] ?? OPENAI_MODEL_PRICING_USD_PER_1M['gpt-4.1-mini'];
+  return (
+    (promptTokens / 1_000_000) * pricing.input +
+    (completionTokens / 1_000_000) * pricing.output
+  );
 }
 
 function computeEstimatedCostEur(telemetry: ScenarioTelemetry): number {
-  const outputAndThoughtTokens = telemetry.candidateTokens + telemetry.thoughtsTokens;
+  if (telemetry.costUsd > 0) {
+    return telemetry.costUsd * USD_TO_EUR_RATE;
+  }
   const effectiveOutputTokens =
-    outputAndThoughtTokens > 0
-      ? outputAndThoughtTokens
+    telemetry.completionTokens > 0
+      ? telemetry.completionTokens
       : Math.max(0, telemetry.totalTokens - telemetry.promptTokens);
 
-  const usd =
-    (telemetry.promptTokens / 1_000_000) * GEMINI_FLASH_LITE_INPUT_USD_PER_1M +
-    (effectiveOutputTokens / 1_000_000) * GEMINI_FLASH_LITE_OUTPUT_USD_PER_1M;
-  return usd * USD_TO_EUR_RATE;
+  return computeModelCostUsd('gpt-4.1-mini', telemetry.promptTokens, effectiveOutputTokens) * USD_TO_EUR_RATE;
 }
 
 function getBlockTreeNumbers(block: MappedBlock): string[] {
@@ -359,24 +367,31 @@ const CLINICAL_EVAL_SCENARIOS: readonly ScenarioOutcomeExpectation[] = [
   }
 ];
 
-describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-lite-latest + Live NLM/PubMed)', () => {
+describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (OpenAI gpt-4.1-mini + Live NLM/PubMed)', () => {
   const secrets = loadEnvSecrets();
   const hasNcbiKey = Boolean(secrets.ncbiApiKey);
   const scenarioResults: ScenarioReportRow[] = [];
 
   let originalFetch: typeof globalThis.fetch | null = null;
-  let originalStorage: Storage | undefined;
+  let originalSessionStorage: Storage | undefined;
+  let originalLocalStorage: Storage | undefined;
   let activeTelemetry: ScenarioTelemetry | null = null;
 
   beforeAll(() => {
-    if (!secrets.geminiApiKey) {
+    if (!secrets.openaiApiKey) {
       throw new Error(
-        '[test:eval] GEMINI_API_KEY absente de l’environnement et de .env.local/.env. ' +
-          'Lancez la campagne manuellement avec : $env:GEMINI_API_KEY="votre_cle"; npm.cmd run test:eval'
+        '[test:eval] OPENAI_API_KEY absente de l’environnement et de .env.local/.env. ' +
+          'Lancez la campagne manuellement avec : $env:OPENAI_API_KEY="votre_cle"; npm.cmd run test:eval'
       );
     }
 
-    originalStorage = globalThis.localStorage;
+    originalSessionStorage = globalThis.sessionStorage;
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      writable: true,
+      value: createMemoryStorage()
+    });
+    originalLocalStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
       writable: true,
@@ -384,12 +399,10 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
     });
 
     saveAiConfig({
-      provider: 'gemini',
-      routingMode: 'economy',
-      rateLimitMode: 'payg',
-      geminiApiKey: secrets.geminiApiKey,
-      geminiModel: 'gemini-flash-lite-latest',
-      geminiBatchModel: 'gemini-flash-lite-latest'
+      provider: 'openai',
+      apiKey: secrets.openaiApiKey,
+      fastModel: 'gpt-4.1-mini',
+      reasoningModel: 'gpt-4.1-mini'
     });
 
     if (secrets.ncbiApiKey) {
@@ -411,25 +424,36 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
 
       const response = await originalFetch(input, init);
 
-      // Proxy strictement non-intrusif : ne clone/parse QUE les réponses Gemini generateContent
-      if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent')) {
+      // Proxy strictement non-intrusif : ne clone/parse QUE les réponses OpenAI chat/completions
+      if (url.includes('api.openai.com/v1/chat/completions')) {
         const parsed = (await response
           .clone()
           .json()
-          .catch(() => null)) as GeminiApiResponseEnvelope | null;
+          .catch(() => null)) as OpenAiApiResponseEnvelope | null;
+
+        let requestedModel = 'gpt-4.1-mini';
+        if (typeof init?.body === 'string') {
+          try {
+            const reqBody = JSON.parse(init.body) as { model?: string };
+            if (reqBody.model) requestedModel = reqBody.model;
+          } catch {}
+        }
+        const invokedModel = parsed?.model || requestedModel;
 
         if (activeTelemetry) {
           activeTelemetry.llmCalls += 1;
-          const invokedModel = extractGeminiModelName(url);
           if (!activeTelemetry.modelsInvoked.includes(invokedModel)) {
             activeTelemetry.modelsInvoked.push(invokedModel);
           }
-          const usage = parsed?.usageMetadata;
+          const usage = parsed?.usage;
           if (usage) {
-            activeTelemetry.promptTokens += usage.promptTokenCount ?? 0;
-            activeTelemetry.candidateTokens += usage.candidatesTokenCount ?? 0;
-            activeTelemetry.thoughtsTokens += usage.thoughtsTokenCount ?? 0;
-            activeTelemetry.totalTokens += usage.totalTokenCount ?? 0;
+            const pTok = usage.prompt_tokens ?? 0;
+            const cTok = usage.completion_tokens ?? 0;
+            const tTok = usage.total_tokens ?? pTok + cTok;
+            activeTelemetry.promptTokens += pTok;
+            activeTelemetry.completionTokens += cTok;
+            activeTelemetry.totalTokens += tTok;
+            activeTelemetry.costUsd += computeModelCostUsd(invokedModel, pTok, cTok);
           }
         }
       }
@@ -449,19 +473,25 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
     if (originalFetch) {
       globalThis.fetch = originalFetch;
     }
-    if (originalStorage !== undefined) {
+    if (originalSessionStorage !== undefined) {
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        writable: true,
+        value: originalSessionStorage
+      });
+    }
+    if (originalLocalStorage !== undefined) {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,
         writable: true,
-        value: originalStorage
+        value: originalLocalStorage
       });
     }
 
     if (scenarioResults.length > 0) {
       const totalLatencyMs = scenarioResults.reduce((acc, r) => acc + r.latencyMs, 0);
       const totalPrompt = scenarioResults.reduce((acc, r) => acc + r.telemetry.promptTokens, 0);
-      const totalOut = scenarioResults.reduce((acc, r) => acc + r.telemetry.candidateTokens, 0);
-      const totalThink = scenarioResults.reduce((acc, r) => acc + r.telemetry.thoughtsTokens, 0);
+      const totalOut = scenarioResults.reduce((acc, r) => acc + r.telemetry.completionTokens, 0);
       const totalCostEur = scenarioResults.reduce((acc, r) => acc + r.estimatedCostEur, 0);
       const avgScore =
         scenarioResults.reduce((acc, r) => acc + r.score, 0) / scenarioResults.length;
@@ -475,7 +505,7 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
           'Audit IA': r.aiAuditScore !== null ? `${r.aiAuditScore}/100` : 'N/A',
           PubMed: r.pubmedCount,
           'Latence (s)': (r.latencyMs / 1000).toFixed(2),
-          'Tokens (In/Out/Think)': `${r.telemetry.promptTokens} / ${r.telemetry.candidateTokens} / ${r.telemetry.thoughtsTokens}`,
+          'Tokens (In/Out)': `${r.telemetry.promptTokens} / ${r.telemetry.completionTokens}`,
           'Coût estimé (€)': r.estimatedCostEur.toFixed(6)
         })),
         {
@@ -486,12 +516,12 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
           'Audit IA': '-',
           PubMed: scenarioResults.reduce((acc, r) => acc + r.pubmedCount, 0),
           'Latence (s)': (totalLatencyMs / 1000).toFixed(2),
-          'Tokens (In/Out/Think)': `${totalPrompt} / ${totalOut} / ${totalThink}`,
+          'Tokens (In/Out)': `${totalPrompt} / ${totalOut}`,
           'Coût estimé (€)': totalCostEur.toFixed(6)
         }
       ];
 
-      console.log('\n=== BILAN ÉTAGE 3 · BANC D’ÉVALUATION CLINIQUE (gemini-flash-lite-latest) ===');
+      console.log('\n=== BILAN ÉTAGE 3 · BANC D’ÉVALUATION CLINIQUE (OpenAI gpt-4.1-mini) ===');
       console.table(rowsForConsole);
     }
   });
@@ -501,10 +531,10 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
       const telemetry: ScenarioTelemetry = {
         llmCalls: 0,
         promptTokens: 0,
-        candidateTokens: 0,
-        thoughtsTokens: 0,
+        completionTokens: 0,
         totalTokens: 0,
-        modelsInvoked: []
+        modelsInvoked: [],
+        costUsd: 0
       };
       activeTelemetry = telemetry;
 
@@ -602,7 +632,7 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
         // Calcul du score qualité /100
         let computedScore = 0;
         // 1) Extraction PICO IA (20 pts)
-        if (extracted.source === 'gemini') computedScore += 10;
+        if (extracted.source === 'openai') computedScore += 10;
         if ((extracted.p || extracted.o) && extracted.i) computedScore += 10;
 
         // 2) Taxonomie Tree Numbers (25 pts)
@@ -627,7 +657,7 @@ describe('Étage 3 — Banc d’Évaluation Clinique End-to-End (gemini-flash-li
         score = computedScore;
 
         // Niveau 1 : Échec bloquant sur les invariants de sécurité & seuil >= 80
-        expect(extracted.source).toBe('gemini');
+        expect(extracted.source).toBe('openai');
         expect(taxonomyViolations).toEqual([]);
         expect(forbiddenOutcomeTerms).toEqual([]);
         expect(globalForbiddenInQuery).toBe(false);
