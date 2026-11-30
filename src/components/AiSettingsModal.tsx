@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2, Info } from 'lucide-react';
+import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2 } from 'lucide-react';
 import {
   getAiConfig,
   saveAiConfig,
@@ -269,11 +269,6 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
                 placeholder={t.settingsModal.apiKeyPlaceholderOpenai}
               />
-            </div>
-
-            <div className="p-3 rounded-lg bg-indigo-50/60 border border-indigo-200/80 flex items-start gap-2 text-[11px] text-slate-700 leading-relaxed">
-              <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
-              <span>{t.settingsModal.prepaidNote}</span>
             </div>
 
             <div className="space-y-3">
