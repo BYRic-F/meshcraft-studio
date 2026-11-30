@@ -7,8 +7,7 @@ import {
   RefreshCw,
   ArrowRight,
   CheckCircle2,
-  XCircle,
-  Info
+  XCircle
 } from 'lucide-react';
 import { getNcbiApiKey, setNcbiApiKey } from '../services/pubmedApi';
 import {
@@ -229,11 +228,6 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   : t.prerequisitesModal.aiStatusMissingHint}
               </p>
             )}
-
-            <div className="p-2.5 rounded-lg bg-indigo-50/60 border border-indigo-200/80 flex items-start gap-2 text-[11px] text-slate-700 leading-relaxed">
-              <Info className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
-              <span>{t.prerequisitesModal.prepaidNote}</span>
-            </div>
           </div>
 
           {/* Bloc 2 : Clé API NCBI PubMed (Optionnel) */}
