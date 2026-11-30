@@ -946,9 +946,10 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(pubmedQuery).toContain('("2006/10/29"[dp] : "2026/10/28"[dp])');
       expect(pubmedQuery).toContain('NOT ("Animals"[Mesh] NOT "Humans"[Mesh])');
 
-      // 3. Embase.com : syntaxe factorisée :ti,ab,kw,de et bornes [DD-MM-YYYY to DD-MM-YYYY]/pd
+      // 3. Embase.com : syntaxe :ti,ab,kw et bornes [DD-MM-YYYY to DD-MM-YYYY]/pd
       expect(embaseQuery).toContain("'parkinson disease, secondary'/exp");
-      expect(embaseQuery).toContain(':ti,ab,kw,de');
+      expect(embaseQuery).toContain(':ti,ab,kw');
+      expect(embaseQuery).not.toContain(':ti,ab,kw,de');
       expect(embaseQuery).toContain('[29-10-2006 to 28-10-2026]/pd');
 
       // 4. Cochrane CENTRAL : code qualificatif officiel /CI
@@ -2323,7 +2324,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     it('contrôle déterministement Embase.com et Cochrane CENTRAL sans aucun appel LLM', () => {
       const embaseClean = auditMultiBaseTranslationDeterministic({
         target: 'embase',
-        query: "('low back pain'/exp OR 'low back pain':ti,ab,kw,de)\nNOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)",
+        query: "('low back pain'/exp OR 'low back pain':ti,ab,kw OR lumbag*:ti,ab,kw)\nNOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)",
         hasHumansCochraneFilter: true
       });
       expect(embaseClean.hasWarnings).toBe(false);
@@ -2332,6 +2333,53 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         'embase_emtree_candidates_info',
         'embase_nonhuman_ok'
       ]);
+
+      const embaseQuotedWildcard = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: "('parkinson disease'/exp OR 'parkinsonis*':ti,ab,kw)"
+      });
+      expect(embaseQuotedWildcard.hasWarnings).toBe(true);
+      expect(
+        embaseQuotedWildcard.checks.some((c) => c.code === 'embase_quoted_truncation_warning')
+      ).toBe(true);
+      expect(embaseQuotedWildcard.checks.some((c) => c.code === 'embase_syntax_ok')).toBe(false);
+
+      // Nombre pair d'apostrophes (6) mais 2 apostrophes internes invalides -> doit être détecté
+      const embaseInternalApostropheEven = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: "('alzheimer's disease':ti,ab,kw OR 'parkinson's disease':ti,ab,kw)"
+      });
+      expect(embaseInternalApostropheEven.hasWarnings).toBe(true);
+      expect(
+        embaseInternalApostropheEven.checks.some((c) => c.code === 'embase_internal_apostrophe_warning')
+      ).toBe(true);
+      expect(embaseInternalApostropheEven.checks.some((c) => c.code === 'embase_syntax_ok')).toBe(false);
+
+      // Parenthésage global avant NOT sur Embase et Cochrane
+      const multiBlockWithNot = buildQuerySyntax(
+        [
+          ...sampleBlocks,
+          {
+            picoType: 'I',
+            originalText: 'Halopéridol',
+            descriptor: 'Haloperidol',
+            meshId: 'D006220',
+            descriptors: [{ descriptor: 'Haloperidol', meshId: 'D006220', noExp: false, isMajor: false }],
+            entryTerms: ['haloperidol'],
+            truncationTerms: []
+          }
+        ],
+        {
+          strategy: 'balanced',
+          useTruncation: true,
+          filters: ['humans_cochrane']
+        }
+      );
+      expect(multiBlockWithNot.embaseQuery).toMatch(/^\(\([\s\S]+\)\nNOT \(\('animal'\/exp/);
+      expect(multiBlockWithNot.cochraneQuery).toMatch(/^\(\([\s\S]+\)\nNOT \(\[mh "Animals"\]/);
+      expect(multiBlockWithNot.embaseQuery).not.toContain(':ti,ab,kw,de');
+      expect(multiBlockWithNot.embaseQuery).toContain('parkinsonis*:ti,ab,kw');
+      expect(multiBlockWithNot.embaseQuery).not.toContain("'parkinsonis*'");
 
       const embaseInverted = auditMultiBaseTranslationDeterministic({
         target: 'embase',
@@ -2383,6 +2431,110 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(
         cochraneDefective.checks.some((c) => c.code === 'cochrane_animal_filter_missing_warning')
       ).toBe(true);
+    });
+
+    it('évite tout faux positif inter-littéraux sur embase_quoted_truncation_warning et embase_internal_apostrophe_warning', () => {
+      const migraineValid = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: "'migraine disorders'/exp OR migraine*:ti,ab,kw OR 'status migrainosus':ti,ab,kw"
+      });
+      expect(migraineValid.hasWarnings).toBe(false);
+      expect(migraineValid.checks.some((c) => c.code === 'embase_syntax_ok')).toBe(true);
+      expect(
+        migraineValid.checks.some((c) => c.code === 'embase_quoted_truncation_warning')
+      ).toBe(false);
+      expect(
+        migraineValid.checks.some((c) => c.code === 'embase_internal_apostrophe_warning')
+      ).toBe(false);
+
+      const parkinsonValid = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: "('parkinson disease'/exp OR parkinsonis*:ti,ab,kw OR 'parkinson disease':ti,ab,kw)"
+      });
+      expect(parkinsonValid.hasWarnings).toBe(false);
+      expect(
+        parkinsonValid.checks.some((c) => c.code === 'embase_quoted_truncation_warning')
+      ).toBe(false);
+
+      const migraineQuotedWildcard = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: "'migraine*':ti,ab,kw"
+      });
+      expect(migraineQuotedWildcard.hasWarnings).toBe(true);
+      const quotedCheck = migraineQuotedWildcard.checks.find(
+        (c) => c.code === 'embase_quoted_truncation_warning'
+      );
+      expect(quotedCheck).toBeDefined();
+      expect(quotedCheck?.examples).toContain("'migraine*'");
+      expect(migraineQuotedWildcard.checks.some((c) => c.code === 'embase_syntax_ok')).toBe(false);
+    });
+
+    it('parenthèse sans ambiguïté le double NOT (axe NOT utilisateur + filtre animal Cochrane) sur Embase et Cochrane', () => {
+      const doubleNotResult = buildQuerySyntax(
+        [
+          {
+            picoType: 'P',
+            originalText: 'Migraine',
+            descriptor: 'Migraine Disorders',
+            meshId: 'D008881',
+            descriptors: [{ descriptor: 'Migraine Disorders', meshId: 'D008881', noExp: false, isMajor: false }],
+            entryTerms: ['migraine', 'status migrainosus'],
+            truncationTerms: ['migrain*']
+          },
+          {
+            picoType: 'I',
+            originalText: 'Triptans',
+            descriptor: 'Tryptamines',
+            meshId: 'D014363',
+            descriptors: [{ descriptor: 'Tryptamines', meshId: 'D014363', noExp: false, isMajor: false }],
+            entryTerms: ['triptans'],
+            truncationTerms: []
+          },
+          {
+            picoType: 'NOT',
+            originalText: 'Enfants',
+            descriptor: 'Child',
+            meshId: 'D002648',
+            descriptors: [{ descriptor: 'Child', meshId: 'D002648', noExp: false, isMajor: false }],
+            entryTerms: ['pediatric'],
+            truncationTerms: []
+          }
+        ],
+        {
+          strategy: 'balanced',
+          useTruncation: true,
+          filters: ['humans_cochrane']
+        }
+      );
+
+      // Structure attendue : (((P) AND (I)) NOT (user_not)) NOT (animal_not)
+      expect(doubleNotResult.embaseQuery).toMatch(
+        /^\(\(\([\s\S]+\nAND\n[\s\S]+\)\nNOT\n\([\s\S]+\)\)\nNOT \(\('animal'\/exp OR 'nonhuman'\/exp\) NOT 'human'\/exp\)$/
+      );
+      expect(doubleNotResult.cochraneQuery).toMatch(
+        /^\(\(\([\s\S]+\nAND\n[\s\S]+\)\nNOT\n\([\s\S]+\)\)\nNOT \(\[mh "Animals"\] NOT \[mh "Humans"\]\)$/
+      );
+
+      const embaseAudit = auditMultiBaseTranslationDeterministic({
+        target: 'embase',
+        query: doubleNotResult.embaseQuery,
+        hasHumansCochraneFilter: true
+      });
+      expect(embaseAudit.hasWarnings).toBe(false);
+      expect(embaseAudit.checks.some((c) => c.code === 'embase_syntax_ok')).toBe(true);
+      expect(embaseAudit.checks.some((c) => c.code === 'embase_nonhuman_ok')).toBe(true);
+      expect(
+        embaseAudit.checks.some((c) => c.code === 'embase_quoted_truncation_warning')
+      ).toBe(false);
+
+      const cochraneAudit = auditMultiBaseTranslationDeterministic({
+        target: 'cochrane',
+        query: doubleNotResult.cochraneQuery,
+        hasHumansCochraneFilter: true
+      });
+      expect(cochraneAudit.hasWarnings).toBe(false);
+      expect(cochraneAudit.checks.some((c) => c.code === 'cochrane_syntax_ok')).toBe(true);
+      expect(cochraneAudit.checks.some((c) => c.code === 'cochrane_animal_filter_ok')).toBe(true);
     });
   });
 });

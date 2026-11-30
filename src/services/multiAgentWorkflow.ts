@@ -4,6 +4,7 @@ import {
   finalizePressStatus,
   compileAxisBlockRust,
   compileStructuredAxisRust,
+  sanitizeEmbaseLiteralRust,
   CompiledAxisOutputRust,
   CritiqueReport,
   AuditObservationEntry,
@@ -450,7 +451,9 @@ export async function runMultiAgentPipeline(
     }
   }
 
-  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
+  const deduplicatedBlocks = deduplicatePopulationOutcomeMeshOverlap(
+    deduplicateInterventionComparatorCollisions(mappedBlocks)
+  );
 
   const totalDescriptors = deduplicatedBlocks.reduce((acc, b) => acc + b.descriptors.length, 0);
   const totalSynonyms = deduplicatedBlocks.reduce((acc, b) => acc + b.entryTerms.length, 0);
@@ -847,7 +850,9 @@ export async function applyIncrementalPatchPipeline(
     descriptorMetadataByAxis,
     settings
   );
-  const deduplicatedBlocks = deduplicateInterventionComparatorCollisions(updatedBlocks);
+  const deduplicatedBlocks = deduplicatePopulationOutcomeMeshOverlap(
+    deduplicateInterventionComparatorCollisions(updatedBlocks)
+  );
   const finalStructuredAxes = deduplicatedBlocks
     .map((b) => b.structuredAxis)
     .filter((axis): axis is StructuredAxis => Boolean(axis));
@@ -1186,6 +1191,130 @@ export function deduplicateInterventionComparatorCollisions(
 }
 
 /**
+ * Déduplication déterministe des descripteurs `[Mesh]` partagés entre `P` et `O` :
+ * si un groupe de l'axe `O` résout sur un descripteur `[Mesh]` déjà présent dans `P`
+ * (ex. `"Migraine Disorders"[Mesh]` pour « fréquence des crises de migraine »)
+ * ET possède des variantes textuelles propres (`[tiab]`), on retire ce `[Mesh]` redondant
+ * de `O` tout en conservant les `[tiab]` spécifiques d'`O`.
+ */
+export function deduplicatePopulationOutcomeMeshOverlap(
+  mappedBlocks: readonly MappedBlock[]
+): MappedBlock[] {
+  const pBlock = mappedBlocks.find((b) => b.picoType === 'P');
+  const oBlock = mappedBlocks.find((b) => b.picoType === 'O');
+  if (!pBlock || !oBlock) return [...mappedBlocks];
+
+  const pMeshNorms = new Set<string>();
+  if (pBlock.structuredAxis) {
+    for (const g of pBlock.structuredAxis.groups) {
+      if (g.excludedByCochraneDefault) continue;
+      for (const d of g.meshDescriptors) {
+        const norm = d.trim().toLowerCase();
+        if (norm) pMeshNorms.add(norm);
+      }
+    }
+  } else {
+    for (const d of pBlock.descriptors) {
+      if (d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom') {
+        const norm = d.descriptor.trim().toLowerCase();
+        if (norm) pMeshNorms.add(norm);
+      }
+    }
+  }
+  if (pMeshNorms.size === 0) return [...mappedBlocks];
+
+  const strippedFromO = new Set<string>();
+
+  if (oBlock.structuredAxis) {
+    const nextGroups = oBlock.structuredAxis.groups.map((g) => {
+      const overlapping = g.meshDescriptors.filter((d) => pMeshNorms.has(d.trim().toLowerCase()));
+      if (overlapping.length === 0) return g;
+
+      const overlappingSet = new Set(overlapping.map((d) => d.trim().toLowerCase()));
+      const specificFreeTerms = g.freeTermsEn.filter(
+        (t) => !overlappingSet.has(t.trim().toLowerCase())
+      );
+      const hasSpecificTerms = specificFreeTerms.length > 0 || g.scrTerms.length > 0;
+      if (!hasSpecificTerms) return g;
+
+      for (const norm of overlappingSet) strippedFromO.add(norm);
+      const nextMesh = g.meshDescriptors.filter((d) => !overlappingSet.has(d.trim().toLowerCase()));
+      const nextState: 'mesh' | 'supplementary_concept' | 'free_text' =
+        nextMesh.length > 0
+          ? 'mesh'
+          : g.scrTerms.length > 0
+            ? 'supplementary_concept'
+            : 'free_text';
+
+      return {
+        ...g,
+        meshDescriptors: nextMesh,
+        freeTermsEn: specificFreeTerms,
+        resolutionState: nextState
+      };
+    });
+
+    if (strippedFromO.size === 0) return [...mappedBlocks];
+
+    const retainedOMeshNorms = new Set<string>();
+    for (const g of nextGroups) {
+      for (const d of g.meshDescriptors) retainedOMeshNorms.add(d.trim().toLowerCase());
+    }
+    const nextDescriptors = oBlock.descriptors.filter((d) => {
+      const norm = d.descriptor.trim().toLowerCase();
+      return !strippedFromO.has(norm) || retainedOMeshNorms.has(norm);
+    });
+    const nextEntryTerms = oBlock.entryTerms.filter(
+      (t) => !strippedFromO.has(t.trim().toLowerCase()) || retainedOMeshNorms.has(t.trim().toLowerCase())
+    );
+
+    return mappedBlocks.map((block) =>
+      block.picoType === 'O'
+        ? {
+            ...block,
+            descriptors: nextDescriptors,
+            entryTerms: nextEntryTerms,
+            structuredAxis: {
+              ...block.structuredAxis!,
+              groups: nextGroups
+            }
+          }
+        : block
+    );
+  }
+
+  // Fallback legacy sans structuredAxis
+  const overlappingLegacy = oBlock.descriptors.filter(
+    (d) =>
+      d.meshId &&
+      !d.meshId.startsWith('Concept-') &&
+      d.meshId !== 'Custom' &&
+      pMeshNorms.has(d.descriptor.trim().toLowerCase())
+  );
+  if (overlappingLegacy.length === 0) return [...mappedBlocks];
+
+  const overlappingSet = new Set(overlappingLegacy.map((d) => d.descriptor.trim().toLowerCase()));
+  const specificEntries = oBlock.entryTerms.filter(
+    (t) => !overlappingSet.has(t.trim().toLowerCase())
+  );
+  if (specificEntries.length === 0) return [...mappedBlocks];
+
+  const nextDescriptors = oBlock.descriptors.filter(
+    (d) => !overlappingSet.has(d.descriptor.trim().toLowerCase())
+  );
+
+  return mappedBlocks.map((block) =>
+    block.picoType === 'O'
+      ? {
+          ...block,
+          descriptors: nextDescriptors,
+          entryTerms: specificEntries
+        }
+      : block
+  );
+}
+
+/**
  * Ajoute un terme libre (entry term) à un MappedBlock et le synchronise
  * dans `structuredAxis.groups` pour que `compileStructuredAxisRust` le compile.
  */
@@ -1318,7 +1447,9 @@ export function toggleDescriptorOptionOnBlock(
 export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: PipelineSettings) {
   const mode = settings.strategy || 'balanced';
   const useTrunc = settings.useTruncation !== false;
-  const sanitizedBlocks = deduplicateInterventionComparatorCollisions(mappedBlocks);
+  const sanitizedBlocks = deduplicatePopulationOutcomeMeshOverlap(
+    deduplicateInterventionComparatorCollisions(mappedBlocks)
+  );
 
   const pubmedPositiveParts: string[] = [];
   const corePositiveParts: string[] = [];
@@ -1401,9 +1532,17 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       const combined = [...termStrings, ...truncStrings];
       pubmedBlock = combined.length > 1 ? `(${combined.join(' OR ')})` : combined[0] || `"${block.descriptor}"[TiAb]`;
 
-      const embaseLex = [...validTerms.slice(0, 60).map((t) => `'${t}'`), ...cleanTruncs];
+      const embaseValidTerms = Array.from(
+        new Set(validTerms.slice(0, 60).map((t) => sanitizeEmbaseLiteralRust(t)).filter(Boolean))
+      );
+      const embaseLexParts = [
+        ...embaseValidTerms.map((t) => `'${t}':ti,ab,kw`),
+        ...cleanTruncs.map((t) => (t.endsWith('*') ? `${t}:ti,ab,kw` : `${t}*:ti,ab,kw`))
+      ];
       embaseBlock =
-        embaseLex.length > 1 ? `(${embaseLex.join(' OR ')}):ti,ab,kw,de` : `${embaseLex[0] || `'${block.descriptor.toLowerCase()}'`}:ti,ab,kw,de`;
+        embaseLexParts.length > 1
+          ? `(${embaseLexParts.join(' OR ')})`
+          : embaseLexParts[0] || `'${sanitizeEmbaseLiteralRust(block.descriptor)}':ti,ab,kw`;
 
       const cochraneLex = [...validTerms.slice(0, 60).map((t) => `"${t}"`), ...cleanTruncs];
       cochraneBlock =
@@ -1426,23 +1565,6 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
 
   let fullPubMed = pubmedPositiveParts.join('\nAND\n');
   let corePubMed = corePositiveParts.length > 0 ? corePositiveParts.join('\nAND\n') : fullPubMed;
-  let fullEmbase = embasePositiveParts.join('\nAND\n');
-  let fullCochrane = cochranePositiveParts.join('\nAND\n');
-
-  if (pubmedNotParts.length > 0) {
-    const pubmedNotClause =
-      pubmedNotParts.length > 1 ? `\nNOT\n(${pubmedNotParts.join(' OR ')})` : `\nNOT\n${pubmedNotParts[0]}`;
-    fullPubMed += pubmedNotClause;
-    corePubMed += pubmedNotClause;
-
-    const embaseNotClause =
-      embaseNotParts.length > 1 ? `\nNOT\n(${embaseNotParts.join(' OR ')})` : `\nNOT\n${embaseNotParts[0]}`;
-    fullEmbase += embaseNotClause;
-
-    const cochraneNotClause =
-      cochraneNotParts.length > 1 ? `\nNOT\n(${cochraneNotParts.join(' OR ')})` : `\nNOT\n${cochraneNotParts[0]}`;
-    fullCochrane += cochraneNotClause;
-  }
 
   const pubmedFilterElements: string[] = [];
   const embaseFilterElements: string[] = [];
@@ -1498,6 +1620,13 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     embaseFilterElements.push(`[${toEmbaseDate(start)} to ${toEmbaseDate(end)}]/pd`);
   }
 
+  if (pubmedNotParts.length > 0) {
+    const pubmedNotClause =
+      pubmedNotParts.length > 1 ? `\nNOT\n(${pubmedNotParts.join(' OR ')})` : `\nNOT\n${pubmedNotParts[0]}`;
+    fullPubMed += pubmedNotClause;
+    corePubMed += pubmedNotClause;
+  }
+
   if (pubmedFilterElements.length > 0) {
     const filterBlock =
       pubmedFilterElements.length > 1 ? `(${pubmedFilterElements.join(' AND ')})` : pubmedFilterElements[0];
@@ -1515,16 +1644,45 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     corePubMed += `\n${pubmedAnimalExclusion}`;
   }
 
-  if (embaseFilterElements.length > 0 && fullEmbase.trim().length > 0) {
-    const embaseFilterBlock = embaseFilterElements.join(' AND ');
-    fullEmbase += `\nAND\n${embaseFilterBlock}`;
-  }
+  // Assemblage Embase.com : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
+  const allEmbasePositives = [
+    ...embasePositiveParts,
+    ...(embasePositiveParts.length > 0 ? embaseFilterElements : [])
+  ];
+  const hasEmbaseNot = embaseNotParts.length > 0 || Boolean(embaseAnimalExclusion);
+  let fullEmbase =
+    allEmbasePositives.length > 1 && hasEmbaseNot
+      ? `(${allEmbasePositives.join('\nAND\n')})`
+      : allEmbasePositives.join('\nAND\n');
 
+  if (embaseNotParts.length > 0 && fullEmbase.trim().length > 0) {
+    const embaseNotClause =
+      embaseNotParts.length > 1 ? `\nNOT\n(${embaseNotParts.join(' OR ')})` : `\nNOT\n${embaseNotParts[0]}`;
+    fullEmbase += embaseNotClause;
+  }
   if (embaseAnimalExclusion && fullEmbase.trim().length > 0) {
+    if (embaseNotParts.length > 0) {
+      fullEmbase = `(${fullEmbase})`;
+    }
     fullEmbase += `\n${embaseAnimalExclusion}`;
   }
 
+  // Assemblage Cochrane CENTRAL : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
+  const hasCochraneNot = cochraneNotParts.length > 0 || Boolean(cochraneAnimalExclusion);
+  let fullCochrane =
+    cochranePositiveParts.length > 1 && hasCochraneNot
+      ? `(${cochranePositiveParts.join('\nAND\n')})`
+      : cochranePositiveParts.join('\nAND\n');
+
+  if (cochraneNotParts.length > 0 && fullCochrane.trim().length > 0) {
+    const cochraneNotClause =
+      cochraneNotParts.length > 1 ? `\nNOT\n(${cochraneNotParts.join(' OR ')})` : `\nNOT\n${cochraneNotParts[0]}`;
+    fullCochrane += cochraneNotClause;
+  }
   if (cochraneAnimalExclusion && fullCochrane.trim().length > 0) {
+    if (cochraneNotParts.length > 0) {
+      fullCochrane = `(${fullCochrane})`;
+    }
     fullCochrane += `\n${cochraneAnimalExclusion}`;
   }
 

@@ -226,6 +226,26 @@ describe('Parité stricte TS (compileAxisBlockRust) <-> Rust (compile_axis_block
         entryTerms: ['secondary parkinsonism'],
         rawClinicalTokens: [],
         customTruncations: []
+      },
+      // 8. Embase : troncature non-quotée, :ti,ab,kw et apostrophe interne (Alzheimer's / Parkinson's)
+      {
+        axisRole: 'population',
+        impliedSubheadings: [],
+        descriptors: [
+          {
+            descriptor: 'Alzheimer Disease',
+            meshId: 'D000544',
+            allowedSubheadings: [],
+            selectedSubheadings: [],
+            treeNumbers: ['C10.228.140.380.100'],
+            isPharmacologicalSubstance: false,
+            noExp: false,
+            isMajor: false
+          }
+        ],
+        entryTerms: ["alzheimer's disease", 'alzheimer disease', "parkinson's disease", 'parkinsonism'],
+        rawClinicalTokens: [],
+        customTruncations: []
       }
     ];
 

@@ -21,8 +21,14 @@ import {
   aiExtractClinicalPico,
   canUnlockAllPrerequisites,
   isPassiveComparatorConcept,
+  resolveActivePicoFromExtraction,
   saveAiConfig
 } from '../../src/services/localAiService';
+import {
+  buildQuerySyntax,
+  deduplicatePopulationOutcomeMeshOverlap,
+  type MappedBlock
+} from '../../src/services/multiAgentWorkflow';
 import { queryPubMedLive, testNcbiConnection } from '../../src/services/pubmedApi';
 import { applyQueryPatchTransaction } from '../../src/services/queryPatchEngine';
 import type { ConceptGroup, StructuredAxis } from '../../src/types/structuredQuery';
@@ -897,6 +903,270 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
           hetopTestedStatus: { ok: true }
         })
       ).toBe(true);
+    });
+
+    it('recommendedActivePico & resolveActivePicoFromExtraction : applique c=false (Soins usuels) et p=false (Adultes > 65 ans) sans hériter d un état précédent', async () => {
+      expect(isPassiveComparatorConcept('Soins usuels')).toBe(true);
+      expect(isPassiveComparatorConcept('Prise en charge usuelle')).toBe(true);
+
+      const store = new Map<string, string>();
+      vi.stubGlobal('sessionStorage', {
+        get length() {
+          return store.size;
+        },
+        clear() {
+          store.clear();
+        },
+        getItem(k: string) {
+          return store.get(k) ?? null;
+        },
+        key(i: number) {
+          return Array.from(store.keys())[i] ?? null;
+        },
+        removeItem(k: string) {
+          store.delete(k);
+        },
+        setItem(k: string, v: string) {
+          store.set(k, v);
+        }
+      });
+
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-rec-active-0001' });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          jsonResponse({
+            model: 'gpt-5-mini',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    approach: 'pico',
+                    p: 'Adultes > 65 ans',
+                    i: 'Vaccination antigrippale haute dose',
+                    c: 'Soins usuels',
+                    o: 'Hospitalisation pour grippe',
+                    not: '',
+                    qualifications: {
+                      p: {
+                        axisRole: 'demographic_unrestricted',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        atomicConcepts: [
+                          {
+                            conceptFr: 'adultes > 65 ans',
+                            conceptEn: 'Aged',
+                            broaderMeshRoot: null,
+                            kind: 'demographic',
+                            synonymsTiab: ['elderly']
+                          }
+                        ]
+                      },
+                      i: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Vaccination antigrippale haute dose',
+                        atomicConcepts: []
+                      },
+                      c: {
+                        axisRole: 'passive_comparator',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        atomicConcepts: []
+                      },
+                      o: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Hospitalisation pour grippe',
+                        atomicConcepts: []
+                      },
+                      not: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        atomicConcepts: []
+                      },
+                      recommendedActivePico: { p: false, i: true, c: false, o: true, not: false }
+                    },
+                    confidence: 95,
+                    reasoning: 'Population purement démographique et comparateur passif.'
+                  })
+                }
+              }
+            ]
+          })
+        )
+      );
+
+      const extracted = await aiExtractClinicalPico(
+        'Chez les adultes > 65 ans, quel est l effet du vaccin antigrippal haute dose par rapport aux soins usuels sur les hospitalisations ?'
+      );
+
+      expect(extracted.qualifications?.recommendedActivePico).toEqual({
+        p: false,
+        i: true,
+        c: false,
+        o: true,
+        not: false
+      });
+
+      const appliedActive = resolveActivePicoFromExtraction(extracted);
+      expect(appliedActive).toEqual({ p: false, i: true, c: false, o: true, not: false });
+    });
+
+    it('Axe P disjonctif : "maladie d Alzheimer ou de maladie de Parkinson" génère interGroupOperator = OR (et AND pour comorbidités cumulatives "et")', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+          );
+          if (url.pathname.endsWith('esearch.fcgi')) {
+            const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
+            const term = (bodyParams?.get('term') || url.searchParams.get('term') || '').toLowerCase();
+            if (term.includes('alzheimer')) {
+              return jsonResponse({ esearchresult: { idlist: ['68000544'] } });
+            }
+            if (term.includes('parkinson')) {
+              return jsonResponse({ esearchresult: { idlist: ['68010300'] } });
+            }
+            return jsonResponse({ esearchresult: { idlist: [] } });
+          }
+          if (url.pathname.endsWith('esummary.fcgi')) {
+            if (url.searchParams.get('id')?.includes('68000544')) {
+              return jsonResponse({
+                result: {
+                  '68000544': {
+                    uid: '68000544',
+                    ds_recordtype: 'descriptor',
+                    ds_meshui: 'D000544',
+                    ds_meshterms: ['Alzheimer Disease', "Alzheimer's Disease"],
+                    ds_subheading: ['therapy'],
+                    ds_idxlinks: [{ treenum: 'C10.228.140.380.100' }]
+                  }
+                }
+              });
+            }
+            return jsonResponse({
+              result: {
+                '68010300': {
+                  uid: '68010300',
+                  ds_recordtype: 'descriptor',
+                  ds_meshui: 'D010300',
+                  ds_meshterms: ['Parkinson Disease', "Parkinson's Disease"],
+                  ds_subheading: ['therapy'],
+                  ds_idxlinks: [{ treenum: 'C10.228.140.079.862.500' }]
+                }
+              }
+            });
+          }
+          throw new Error(`Unexpected URL: ${url.toString()}`);
+        })
+      );
+
+      const disjunctive = await resolveStructuredAxisMesh(
+        "Patients atteints de maladie d'Alzheimer ou de maladie de Parkinson",
+        'P',
+        undefined,
+        [
+          { conceptFr: "maladie d'Alzheimer", conceptEn: 'Alzheimer Disease', kind: 'condition' },
+          { conceptFr: 'maladie de Parkinson', conceptEn: 'Parkinson Disease', kind: 'condition' }
+        ]
+      );
+      expect(disjunctive.structuredAxis.interGroupOperator).toBe('OR');
+
+      clearMeshResolutionCaches();
+      const conjunctive = await resolveStructuredAxisMesh(
+        "Patients atteints de maladie d'Alzheimer et de maladie de Parkinson",
+        'P',
+        undefined,
+        [
+          { conceptFr: "maladie d'Alzheimer", conceptEn: 'Alzheimer Disease', kind: 'condition' },
+          { conceptFr: 'maladie de Parkinson', conceptEn: 'Parkinson Disease', kind: 'condition' }
+        ]
+      );
+      expect(conjunctive.structuredAxis.interGroupOperator).toBe('AND');
+    });
+
+    it('Déduplication MeSH P / O : retire "Migraine Disorders"[Mesh] redondant de O en conservant les [tiab] spécifiques d O', () => {
+      const blocks: MappedBlock[] = [
+        {
+          picoType: 'P',
+          originalText: 'Adultes souffrant de migraine',
+          descriptor: 'Migraine Disorders',
+          meshId: 'D008881',
+          descriptors: [
+            { descriptor: 'Migraine Disorders', meshId: 'D008881', noExp: false, isMajor: false }
+          ],
+          entryTerms: ['migraine', 'migraine disorders'],
+          truncationTerms: [],
+          structuredAxis: {
+            picoType: 'P',
+            active: true,
+            interGroupOperator: 'AND',
+            groups: [
+              makeGroup({
+                id: 'p-1',
+                labelFr: 'migraine',
+                conceptEn: 'Migraine Disorders',
+                kind: 'condition',
+                meshDescriptors: ['Migraine Disorders'],
+                freeTermsEn: ['migraine'],
+                resolutionState: 'mesh'
+              })
+            ]
+          }
+        },
+        {
+          picoType: 'O',
+          originalText: 'Fréquence des crises de migraine',
+          descriptor: 'Migraine Disorders',
+          meshId: 'D008881',
+          descriptors: [
+            { descriptor: 'Migraine Disorders', meshId: 'D008881', noExp: false, isMajor: false }
+          ],
+          entryTerms: ['migraine disorders', 'migraine attack frequency', 'monthly migraine days'],
+          truncationTerms: [],
+          structuredAxis: {
+            picoType: 'O',
+            active: true,
+            interGroupOperator: 'OR',
+            groups: [
+              makeGroup({
+                id: 'o-1',
+                labelFr: 'fréquence des crises de migraine',
+                conceptEn: 'migraine attack frequency',
+                kind: 'outcome',
+                meshDescriptors: ['Migraine Disorders'],
+                freeTermsEn: ['migraine disorders', 'migraine attack frequency', 'monthly migraine days'],
+                resolutionState: 'mesh'
+              })
+            ]
+          }
+        }
+      ];
+
+      const deduped = deduplicatePopulationOutcomeMeshOverlap(blocks);
+      const oBlock = deduped.find((b) => b.picoType === 'O')!;
+      expect(oBlock.descriptors).toEqual([]);
+      expect(oBlock.structuredAxis?.groups[0].meshDescriptors).toEqual([]);
+      expect(oBlock.structuredAxis?.groups[0].resolutionState).toBe('free_text');
+      expect(oBlock.structuredAxis?.groups[0].freeTermsEn).toEqual([
+        'migraine attack frequency',
+        'monthly migraine days'
+      ]);
+
+      const { pubmedQuery, embaseQuery } = buildQuerySyntax(blocks, {
+        strategy: 'balanced',
+        useTruncation: false,
+        filters: []
+      });
+      const meshMatches = pubmedQuery.match(/"Migraine Disorders"\[Mesh\]/g) || [];
+      expect(meshMatches).toHaveLength(1);
+      expect(pubmedQuery).toContain('"migraine attack frequency"[tiab]');
+      expect(pubmedQuery).toContain('"monthly migraine days"[tiab]');
+      expect(embaseQuery).not.toContain(':ti,ab,kw,de');
     });
   });
 });

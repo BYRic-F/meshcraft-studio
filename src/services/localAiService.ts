@@ -865,7 +865,7 @@ export function isPassiveComparatorConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
   if (
-    /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?)|prise\s+en\s+charge\s+(?:habituelle|standard)|traitement\s+(?:habituel|standard)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
+    /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|routine\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
       clean
     )
   ) {
@@ -1138,9 +1138,10 @@ Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis 
 Règles strictes :
 - Détermine "approach": "peco" (exposition/étiologie/risque observationnel) ou "pico" (intervention thérapeutique/préventive/diagnostique).
 - Sépare strictement l'intervention/exposition (I/E) du critère de jugement clinique (O) : O ne contient que les événements, pathologies ou critères cliniques évalués.
-- Pour une pathologie ou un syndrome induit par une substance, mets axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O, avec le noyau nosologique pur dans coreClinicalConcept.
+- N'utilise axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O QUE si le critère de jugement est explicitement un effet indésirable, une toxicité ou un syndrome iatrogène induit par une substance ou exposition (avec le noyau nosologique pur dans coreClinicalConcept). Pour tout critère d'efficacité, d'évolution ou de prévention non iatrogène, utilise axisRole "clinical_condition" et impliedSubheadings: [].
 - Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
-- Mets recommendedActivePico.c=false uniquement pour un comparateur passif (placebo, soins courants, absence d'exposition) et c=true pour tout comparateur actif nommé. Mets p=false uniquement si la population est purement démographique sans pathologie.
+- recommendedActivePico.p : mets OBLIGATOIREMENT p=true dès que la population comporte une pathologie, un symptôme ou une condition clinique ; mets p=false UNIQUEMENT si la population est purement démographique ou saine sans aucune pathologie (ex. adultes sains, population générale).
+- recommendedActivePico.c : mets c=false uniquement pour un comparateur passif (placebo, soins courants/usuels, absence d'exposition) et c=true pour tout comparateur actif nommé.
 - Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
 ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
@@ -1229,12 +1230,29 @@ ${rawText}
       ? (rawQuals.recommendedActivePico as Record<string, unknown>)
       : null;
 
+  const hasExplicitConditionInP = (pQual.atomicConcepts || []).some((c) => c.kind === 'condition');
+  const hasExplicitDrugInC = (cQual.atomicConcepts || []).some(
+    (c) => c.kind === 'drug_inn' || c.kind === 'drug_class'
+  );
+
   const recommendedActivePico = {
-    p: pQual.axisRole === 'demographic_unrestricted' ? false : Boolean(pClean),
+    p:
+      pQual.axisRole === 'demographic_unrestricted'
+        ? false
+        : hasExplicitConditionInP
+          ? true
+          : rawRecActive && typeof rawRecActive.p === 'boolean'
+            ? rawRecActive.p
+            : Boolean(pClean),
     i: Boolean(iClean),
-    c: Boolean(cClean) && !isPassiveComparatorConcept(cClean),
+    c:
+      !cClean || isPassiveComparatorConcept(cClean)
+        ? false
+        : rawRecActive && rawRecActive.c === false && !hasExplicitDrugInC
+          ? false
+          : true,
     o: Boolean(oClean),
-    not: Boolean(notClean)
+    not: Boolean(notClean) && (rawRecActive && typeof rawRecActive.not === 'boolean' ? rawRecActive.not : true)
   };
 
   return {
@@ -1259,6 +1277,37 @@ ${rawText}
       typeof parsed.reasoning === 'string' && parsed.reasoning.trim()
         ? parsed.reasoning.trim()
         : 'Structuration PICO/PECO générée par IA'
+  };
+}
+
+/**
+ * Calcule les 5 booléens `activePico` à appliquer au formulaire depuis un résultat d'extraction IA,
+ * sans jamais hériter de l'état coché d'une recherche précédente.
+ */
+export function resolveActivePicoFromExtraction(
+  extracted: ClinicalPicoExtractionResult
+): { p: boolean; i: boolean; c: boolean; o: boolean; not: boolean } {
+  const rec = extracted.qualifications?.recommendedActivePico;
+  if (rec) {
+    return {
+      p: Boolean(rec.p),
+      i: Boolean(rec.i),
+      c: Boolean(rec.c),
+      o: Boolean(rec.o),
+      not: Boolean(rec.not)
+    };
+  }
+  const pText = (extracted.p || '').trim();
+  const iText = (extracted.i || '').trim();
+  const cText = (extracted.c || '').trim();
+  const oText = (extracted.o || '').trim();
+  const notText = (extracted.not || '').trim();
+  return {
+    p: Boolean(pText) && !isUnrestrictedDemographicConcept(pText),
+    i: Boolean(iText),
+    c: Boolean(cText) && !isPassiveComparatorConcept(cText),
+    o: Boolean(oText),
+    not: Boolean(notText)
   };
 }
 

@@ -1190,6 +1190,13 @@ async function resolveStructuredAxisMeshInternal(
     const isEmittableGroup = (g: ConceptGroup): boolean =>
       g.meshDescriptors.length > 0 || g.scrTerms.length > 0 || g.freeTermsEn.length > 0;
 
+    const isDisjunctiveConditionText = (text: string): boolean => {
+      const stripped = (text || '')
+        .replace(/\b(?:ou\s+(?:plus|moins)|or\s+(?:more|older|less|younger))\b/gi, ' ')
+        .trim();
+      return /\b(?:ou|or)\b/i.test(stripped) && !/\b(?:et|and)\b/i.test(stripped);
+    };
+
     const hasConditionGroup = finalGroups.some((g) => {
       if (!isEmittableGroup(g)) return false;
       const metas = g.meshDescriptors
@@ -1202,7 +1209,6 @@ async function resolveStructuredAxisMeshInternal(
     });
 
     if (hasConditionGroup) {
-      interGroupOperator = 'AND';
       finalGroups = finalGroups.map((g) => {
         const metas = g.meshDescriptors
           .map((d) => mergedDescriptorMetadata.get(d))
@@ -1216,6 +1222,12 @@ async function resolveStructuredAxisMeshInternal(
         }
         return g;
       });
+
+      const activeConditionGroups = finalGroups.filter(
+        (g) => !g.excludedByCochraneDefault && g.kind === 'condition' && isEmittableGroup(g)
+      );
+      interGroupOperator =
+        activeConditionGroups.length >= 2 && isDisjunctiveConditionText(rawClean) ? 'OR' : 'AND';
 
       const hasAnyActiveEmittableGroup = finalGroups.some(
         (g) => !g.excludedByCochraneDefault && isEmittableGroup(g)

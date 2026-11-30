@@ -51,7 +51,8 @@ function buildEntrezMockFetch(records: ReadonlyArray<MockEntrezRecord>) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const bodyStr = typeof init?.body === 'string' ? init.body : '';
-    const params = new URLSearchParams(bodyStr);
+    const queryStr = url.includes('?') ? url.slice(url.indexOf('?') + 1) : '';
+    const params = new URLSearchParams(bodyStr || queryStr);
 
     if (url.includes('esearch.fcgi')) {
       const db = params.get('db') || '';

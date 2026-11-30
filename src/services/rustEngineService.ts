@@ -372,6 +372,22 @@ export function normalizeNlmEntryForTiabRust(raw: string): string {
   return trimmed;
 }
 
+/**
+ * Sécurise un littéral Embase entouré d'apostrophes `'...'` :
+ * élimine toute apostrophe interne (ex. `alzheimer's disease` -> `alzheimer disease`,
+ * `patients' satisfaction` -> `patients satisfaction`) afin de ne jamais casser la délimitation.
+ */
+export function sanitizeEmbaseLiteralRust(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/['’]s\b/g, '')
+    .replace(/s['’]\b/g, 's')
+    .replace(/['’]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const RE_IUPAC_LOCANT = /\d+[a-z]?-[a-z]|[a-z]-\d+-|\(\d+[a-z]?\)|-\(\(/i;
 const RE_LAB_CODE_SHORT = /^[a-z]{2,5}[-\s]?(?:\d{3,}|\d{2,}[-\s]\d{2,})[a-z0-9-\s]*$/i;
 const RE_LAB_CODE_DECIMAL = /^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$/i;
@@ -552,8 +568,9 @@ function compileStructuredGroupRust(
       if (!seenMesh.has(formatted)) {
         seenMesh.add(formatted);
         meshTermsEmitted.push(formatted);
-        const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
-        if (!seenEmbase.has(embaseTerm)) {
+        const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
+        const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
+        if (embaseDesc && !seenEmbase.has(embaseTerm)) {
           seenEmbase.add(embaseTerm);
           embaseParts.push(embaseTerm);
         }
@@ -569,8 +586,9 @@ function compileStructuredGroupRust(
         if (!seenMesh.has(formatted)) {
           seenMesh.add(formatted);
           meshTermsEmitted.push(formatted);
-          const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
-          if (!seenEmbase.has(embaseTerm)) {
+          const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
+          const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
+          if (embaseDesc && !seenEmbase.has(embaseTerm)) {
             seenEmbase.add(embaseTerm);
             embaseParts.push(embaseTerm);
           }
@@ -603,8 +621,9 @@ function compileStructuredGroupRust(
       seenTiab.add(tiabTag);
       scrTiabTerms.push(tiabTag);
     }
-    const embaseTerm = `'${clean}':ti,ab,kw,de`;
-    if (!seenEmbase.has(embaseTerm)) {
+    const embaseClean = sanitizeEmbaseLiteralRust(clean);
+    const embaseTerm = `'${embaseClean}':ti,ab,kw`;
+    if (embaseClean && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
@@ -656,7 +675,7 @@ function compileStructuredGroupRust(
 
   const truncationsEmitted = activeStems.map((stem) => `${stem}*[tiab]`);
   for (const stem of activeStems) {
-    const embaseTerm = `'${stem}*':ti,ab,kw,de`;
+    const embaseTerm = `${stem}*:ti,ab,kw`;
     if (!seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -676,8 +695,9 @@ function compileStructuredGroupRust(
       seenTiab.add(tiabTag);
       tiabTermsEmitted.push(tiabTag);
     }
-    const embaseTerm = `'${p}':ti,ab,kw,de`;
-    if (!seenEmbase.has(embaseTerm)) {
+    const embasePhrase = sanitizeEmbaseLiteralRust(p);
+    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
@@ -825,7 +845,14 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
     const arity = filterInnArityTwRust(allCandidates);
     const pubmedClause =
       arity.acceptedTwClauses.length > 0 ? `(${arity.acceptedTwClauses.join(' OR ')})` : '';
-    const embaseTerms = arity.acceptedRawTerms.map((t) => `'${t}':ti,ab,kw,de`);
+    const embaseTerms = Array.from(
+      new Set(
+        arity.acceptedRawTerms
+          .map((t) => sanitizeEmbaseLiteralRust(t))
+          .filter(Boolean)
+          .map((t) => `'${t}':ti,ab,kw`)
+      )
+    );
     const embaseClause = embaseTerms.length > 0 ? `(${embaseTerms.join(' OR ')})` : '';
     const centralTerms = arity.acceptedRawTerms.map((t) =>
       t.includes(' ') ? `"${t}":ti,ab,kw` : `${t}:ti,ab,kw`
@@ -873,8 +900,9 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       if (!seenMesh.has(formatted)) {
         seenMesh.add(formatted);
         meshTermsEmitted.push(formatted);
-        const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
-        if (!seenEmbase.has(embaseTerm)) {
+        const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
+        const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
+        if (embaseDesc && !seenEmbase.has(embaseTerm)) {
           seenEmbase.add(embaseTerm);
           embaseParts.push(embaseTerm);
         }
@@ -886,8 +914,9 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
         if (!seenMesh.has(formatted)) {
           seenMesh.add(formatted);
           meshTermsEmitted.push(formatted);
-          const embaseTerm = `'${descClean.toLowerCase()}'/${node.noExp ? 'de' : 'exp'}`;
-          if (!seenEmbase.has(embaseTerm)) {
+          const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
+          const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
+          if (embaseDesc && !seenEmbase.has(embaseTerm)) {
             seenEmbase.add(embaseTerm);
             embaseParts.push(embaseTerm);
           }
@@ -918,8 +947,9 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       seenTiab.add(tiabTag);
       scrTiabTerms.push(tiabTag);
     }
-    const embaseTerm = `'${clean}':ti,ab,kw,de`;
-    if (!seenEmbase.has(embaseTerm)) {
+    const embaseClean = sanitizeEmbaseLiteralRust(clean);
+    const embaseTerm = `'${embaseClean}':ti,ab,kw`;
+    if (embaseClean && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
@@ -952,7 +982,11 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
 
   const truncationsEmitted = activeStems.map((stem) => `${stem}*[tiab]`);
   for (const stem of activeStems) {
-    embaseParts.push(`'${stem}*':ti,ab,kw,de`);
+    const embaseTerm = `${stem}*:ti,ab,kw`;
+    if (!seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
     centralParts.push(`${stem}*:ti,ab,kw`);
   }
 
@@ -964,8 +998,9 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       seenTiab.add(tiabTag);
       tiabTermsEmitted.push(tiabTag);
     }
-    const embaseTerm = `'${p}':ti,ab,kw,de`;
-    if (!seenEmbase.has(embaseTerm)) {
+    const embasePhrase = sanitizeEmbaseLiteralRust(p);
+    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
@@ -1884,6 +1919,8 @@ export type MultiBaseCheckCode =
   | 'embase_syntax_ok'
   | 'embase_syntax_unbalanced'
   | 'embase_pubmed_tag_leak'
+  | 'embase_quoted_truncation_warning'
+  | 'embase_internal_apostrophe_warning'
   | 'embase_emtree_candidates_info'
   | 'embase_inverted_comma_warning'
   | 'embase_nonhuman_ok'
@@ -1935,6 +1972,72 @@ function areDelimitersBalanced(query: string, checkSingleQuotes: boolean): boole
   return true;
 }
 
+function scanEmbaseSingleQuotedLiterals(query: string): {
+  readonly quotedTruncExamples: string[];
+  readonly internalApostropheExamples: string[];
+} {
+  const quotedTruncExamples: string[] = [];
+  const seenQuotedTrunc = new Set<string>();
+  const internalApostropheExamples: string[] = [];
+  const seenInternalApos = new Set<string>();
+
+  const registerTrunc = (literal: string) => {
+    const clean = literal.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seenQuotedTrunc.has(key) && quotedTruncExamples.length < 3) {
+      seenQuotedTrunc.add(key);
+      quotedTruncExamples.push(clean);
+    }
+  };
+
+  const registerApos = (snippet: string) => {
+    const clean = snippet.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seenInternalApos.has(key) && internalApostropheExamples.length < 3) {
+      seenInternalApos.add(key);
+      internalApostropheExamples.push(clean);
+    }
+  };
+
+  // Scanner séquentiel des vrais littéraux '...' (jamais de faux positif entre deux littéraux distincts)
+  let inQuote = false;
+  let quoteStart = -1;
+  for (let i = 0; i < query.length; i += 1) {
+    const ch = query[i];
+    if (ch !== "'") continue;
+    if (!inQuote) {
+      inQuote = true;
+      quoteStart = i;
+      continue;
+    }
+    const rest = query.slice(i + 1);
+    const validClose =
+      rest.length === 0 ||
+      /^[\x2f:)\],]/.test(rest) ||
+      /^\s+(?:OR\b|AND\b|NOT\b|\)|\]|$)/i.test(rest);
+    if (!validClose) {
+      const nextSpaceOrDelim = rest.search(/[\x2f:)\]]/);
+      const endIdx = nextSpaceOrDelim >= 0 ? i + 1 + nextSpaceOrDelim : Math.min(query.length, i + 25);
+      registerApos(query.slice(quoteStart, endIdx));
+      // Reste dans le littéral ouvert pour absorber l'apostrophe interne
+      continue;
+    }
+    const literal = query.slice(quoteStart, i + 1);
+    if (literal.includes('*')) {
+      registerTrunc(literal);
+    }
+    if (literal.includes('’')) {
+      registerApos(literal);
+    }
+    inQuote = false;
+    quoteStart = -1;
+  }
+
+  return { quotedTruncExamples, internalApostropheExamples };
+}
+
 /**
  * Contrôle déterministe 100 % hors-ligne (zéro appel LLM, zéro réseau) de la traduction
  * booléenne Embase.com ou Cochrane CENTRAL affichée à l'Étape 2.
@@ -1952,13 +2055,34 @@ export function auditMultiBaseTranslationDeterministic(params: {
     const hasPubMedTagLeak = /\[(mesh|mh|majr|tiab|tw|pt|dp)\b/i.test(trimmed);
     const isBalanced = trimmed.length > 0 && areDelimitersBalanced(trimmed, true);
 
+    const { quotedTruncExamples, internalApostropheExamples } = scanEmbaseSingleQuotedLiterals(trimmed);
+
     if (hasPubMedTagLeak) {
       checks.push({ code: 'embase_pubmed_tag_leak', severity: 'warning' });
     }
     if (!isBalanced) {
       checks.push({ code: 'embase_syntax_unbalanced', severity: 'warning' });
     }
-    if (!hasPubMedTagLeak && isBalanced) {
+    if (quotedTruncExamples.length > 0) {
+      checks.push({
+        code: 'embase_quoted_truncation_warning',
+        severity: 'warning',
+        examples: quotedTruncExamples
+      });
+    }
+    if (internalApostropheExamples.length > 0) {
+      checks.push({
+        code: 'embase_internal_apostrophe_warning',
+        severity: 'warning',
+        examples: internalApostropheExamples
+      });
+    }
+    if (
+      !hasPubMedTagLeak &&
+      isBalanced &&
+      quotedTruncExamples.length === 0 &&
+      internalApostropheExamples.length === 0
+    ) {
       checks.push({ code: 'embase_syntax_ok', severity: 'ok' });
     }
 

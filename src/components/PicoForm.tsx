@@ -20,7 +20,7 @@ import {
   PipelineSettings,
   ClinicalPicoExtractionResult
 } from '../services/multiAgentWorkflow';
-import { mapErrorToUserMessage } from '../services/localAiService';
+import { mapErrorToUserMessage, resolveActivePicoFromExtraction } from '../services/localAiService';
 import { useTranslation } from '../i18n';
 
 export interface PicoFormProps {
@@ -143,21 +143,12 @@ export default function PicoForm({
       o: nlpResult.o || '',
       not: nlpResult.not || ''
     });
-    const rec = nlpResult.qualifications?.recommendedActivePico;
+    const nextActivePico = resolveActivePicoFromExtraction(nlpResult);
     setSettings((prev) => ({
       ...prev,
       qualifications: nlpResult.qualifications,
-      ...(rec
-        ? {
-            activePico: {
-              p: rec.p,
-              i: rec.i,
-              c: rec.c,
-              o: rec.o,
-              not: rec.not
-            }
-          }
-        : {})
+      previousAudit: undefined,
+      activePico: nextActivePico
     }));
     setInputMode('structured');
   };

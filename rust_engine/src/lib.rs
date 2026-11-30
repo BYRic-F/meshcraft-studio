@@ -55,6 +55,12 @@ static RE_LAB_CODE_DECIMAL: Lazy<Regex> = Lazy::new(|| {
         .expect("Invalid RE_LAB_CODE_DECIMAL")
 });
 
+static RE_EMBASE_POSSESSIVE_S: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"['’]s\b").expect("Invalid RE_EMBASE_POSSESSIVE_S"));
+
+static RE_EMBASE_PLURAL_POSSESSIVE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"s['’]\b").expect("Invalid RE_EMBASE_PLURAL_POSSESSIVE"));
+
 /// Stopwords structurels et racines génériques non-cliniques (`NON_CLINICAL_STEMS`)
 /// qui ne doivent jamais générer de troncature unitaire `stem*[tiab]` isolée,
 /// afin de préserver intactes les locutions composées (ex: `"problem-based learning"[tiab]`).
@@ -686,6 +692,17 @@ pub fn normalize_nlm_entry_for_tiab(raw: &str) -> String {
     trimmed
 }
 
+/// Sécurise un littéral Embase entouré d'apostrophes `'...'` :
+/// élimine toute apostrophe interne (`alzheimer's disease` -> `alzheimer disease`,
+/// `patients' satisfaction` -> `patients satisfaction`) afin de ne jamais casser la délimitation.
+pub fn sanitize_embase_literal(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let no_poss = RE_EMBASE_POSSESSIVE_S.replace_all(&lower, "");
+    let no_plural_poss = RE_EMBASE_PLURAL_POSSESSIVE.replace_all(&no_poss, "s");
+    let no_quotes = no_plural_poss.replace(['\'', '’'], " ");
+    no_quotes.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn is_iupac_or_lab_code_term(phrase: &str) -> bool {
     let trimmed = phrase.trim();
     if trimmed.is_empty() {
@@ -875,13 +892,16 @@ fn compile_structured_group_rust(
             let formatted = format!("\"{}\"{}", desc_clean, tag);
             if seen_mesh.insert(formatted.clone()) {
                 mesh_terms_emitted.push(formatted);
-                let embase_term = format!(
-                    "'{}'/{}",
-                    desc_clean.to_ascii_lowercase(),
-                    if node.no_exp { "de" } else { "exp" }
-                );
-                if seen_embase.insert(embase_term.clone()) {
-                    embase_parts.push(embase_term);
+                let embase_desc = sanitize_embase_literal(desc_clean);
+                if !embase_desc.is_empty() {
+                    let embase_term = format!(
+                        "'{}'/{}",
+                        embase_desc,
+                        if node.no_exp { "de" } else { "exp" }
+                    );
+                    if seen_embase.insert(embase_term.clone()) {
+                        embase_parts.push(embase_term);
+                    }
                 }
                 let central_term = format!(
                     "[mh {}\"{}\"]",
@@ -897,13 +917,16 @@ fn compile_structured_group_rust(
                 let formatted = format!("\"{}/{}\"{}", desc_clean, sh, tag);
                 if seen_mesh.insert(formatted.clone()) {
                     mesh_terms_emitted.push(formatted);
-                    let embase_term = format!(
-                        "'{}'/{}",
-                        desc_clean.to_ascii_lowercase(),
-                        if node.no_exp { "de" } else { "exp" }
-                    );
-                    if seen_embase.insert(embase_term.clone()) {
-                        embase_parts.push(embase_term);
+                    let embase_desc = sanitize_embase_literal(desc_clean);
+                    if !embase_desc.is_empty() {
+                        let embase_term = format!(
+                            "'{}'/{}",
+                            embase_desc,
+                            if node.no_exp { "de" } else { "exp" }
+                        );
+                        if seen_embase.insert(embase_term.clone()) {
+                            embase_parts.push(embase_term);
+                        }
                     }
                     let central_term = format!(
                         "[mh {}\"{}\"/{}]",
@@ -937,9 +960,12 @@ fn compile_structured_group_rust(
         if seen_tiab.insert(tiab_tag.clone()) {
             scr_tiab_terms.push(tiab_tag);
         }
-        let embase_term = format!("'{}':ti,ab,kw,de", clean);
-        if seen_embase.insert(embase_term.clone()) {
-            embase_parts.push(embase_term);
+        let embase_clean = sanitize_embase_literal(&clean);
+        if !embase_clean.is_empty() {
+            let embase_term = format!("'{}':ti,ab,kw", embase_clean);
+            if seen_embase.insert(embase_term.clone()) {
+                embase_parts.push(embase_term);
+            }
         }
         let central_term = format!("\"{}\":ti,ab,kw", clean);
         if seen_central.insert(central_term.clone()) {
@@ -990,7 +1016,7 @@ fn compile_structured_group_rust(
         .collect();
 
     for stem in &active_stems {
-        let embase_term = format!("'{}*':ti,ab,kw,de", stem);
+        let embase_term = format!("{}*:ti,ab,kw", stem);
         if seen_embase.insert(embase_term.clone()) {
             embase_parts.push(embase_term);
         }
@@ -1009,9 +1035,12 @@ fn compile_structured_group_rust(
         if seen_tiab.insert(tiab_tag.clone()) {
             tiab_terms_emitted.push(tiab_tag);
         }
-        let embase_term = format!("'{}':ti,ab,kw,de", p);
-        if seen_embase.insert(embase_term.clone()) {
-            embase_parts.push(embase_term);
+        let embase_phrase = sanitize_embase_literal(p);
+        if !embase_phrase.is_empty() {
+            let embase_term = format!("'{}':ti,ab,kw", embase_phrase);
+            if seen_embase.insert(embase_term.clone()) {
+                embase_parts.push(embase_term);
+            }
         }
         let central_term = format!("\"{}\":ti,ab,kw", p);
         if seen_central.insert(central_term.clone()) {
@@ -1198,10 +1227,14 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
             format!("({})", arity.accepted_tw_clauses.join(" OR "))
         };
 
+        let mut seen_drug_embase = HashSet::<String>::new();
         let embase_terms: Vec<String> = arity
             .accepted_raw_terms
             .iter()
-            .map(|t| format!("'{}':ti,ab,kw,de", t))
+            .map(|t| sanitize_embase_literal(t))
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("'{}':ti,ab,kw", t))
+            .filter(|t| seen_drug_embase.insert(t.clone()))
             .collect();
         let embase_clause = if embase_terms.is_empty() {
             String::new()
@@ -1274,13 +1307,16 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
             let formatted = format!("\"{}\"{}", desc_clean, tag);
             if seen_mesh.insert(formatted.clone()) {
                 mesh_terms_emitted.push(formatted);
-                let embase_term = format!(
-                    "'{}'/{}",
-                    desc_clean.to_ascii_lowercase(),
-                    if node.no_exp { "de" } else { "exp" }
-                );
-                if seen_embase.insert(embase_term.clone()) {
-                    embase_parts.push(embase_term);
+                let embase_desc = sanitize_embase_literal(desc_clean);
+                if !embase_desc.is_empty() {
+                    let embase_term = format!(
+                        "'{}'/{}",
+                        embase_desc,
+                        if node.no_exp { "de" } else { "exp" }
+                    );
+                    if seen_embase.insert(embase_term.clone()) {
+                        embase_parts.push(embase_term);
+                    }
                 }
                 central_parts.push(format!(
                     "[mh {}\"{}\"]",
@@ -1293,13 +1329,16 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
                 let formatted = format!("\"{}/{}\"{}", desc_clean, sh, tag);
                 if seen_mesh.insert(formatted.clone()) {
                     mesh_terms_emitted.push(formatted);
-                    let embase_term = format!(
-                        "'{}'/{}",
-                        desc_clean.to_ascii_lowercase(),
-                        if node.no_exp { "de" } else { "exp" }
-                    );
-                    if seen_embase.insert(embase_term.clone()) {
-                        embase_parts.push(embase_term);
+                    let embase_desc = sanitize_embase_literal(desc_clean);
+                    if !embase_desc.is_empty() {
+                        let embase_term = format!(
+                            "'{}'/{}",
+                            embase_desc,
+                            if node.no_exp { "de" } else { "exp" }
+                        );
+                        if seen_embase.insert(embase_term.clone()) {
+                            embase_parts.push(embase_term);
+                        }
                     }
                     central_parts.push(format!(
                         "[mh {}\"{}\"/{}]",
@@ -1329,9 +1368,12 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
         if seen_tiab.insert(tiab_tag.clone()) {
             scr_tiab_terms.push(tiab_tag);
         }
-        let embase_term = format!("'{}':ti,ab,kw,de", clean);
-        if seen_embase.insert(embase_term.clone()) {
-            embase_parts.push(embase_term);
+        let embase_clean = sanitize_embase_literal(&clean);
+        if !embase_clean.is_empty() {
+            let embase_term = format!("'{}':ti,ab,kw", embase_clean);
+            if seen_embase.insert(embase_term.clone()) {
+                embase_parts.push(embase_term);
+            }
         }
         central_parts.push(format!("\"{}\":ti,ab,kw", clean));
     }
@@ -1376,7 +1418,10 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
         .collect();
 
     for stem in &active_stems {
-        embase_parts.push(format!("'{}*':ti,ab,kw,de", stem));
+        let embase_term = format!("{}*:ti,ab,kw", stem);
+        if seen_embase.insert(embase_term.clone()) {
+            embase_parts.push(embase_term);
+        }
         central_parts.push(format!("{}*:ti,ab,kw", stem));
     }
 
@@ -1390,9 +1435,12 @@ pub fn compile_axis_block_rust(input: &AxisCompilationInput) -> CompiledAxisOutp
         if seen_tiab.insert(tiab_tag.clone()) {
             tiab_terms_emitted.push(tiab_tag);
         }
-        let embase_term = format!("'{}':ti,ab,kw,de", p);
-        if seen_embase.insert(embase_term.clone()) {
-            embase_parts.push(embase_term);
+        let embase_phrase = sanitize_embase_literal(p);
+        if !embase_phrase.is_empty() {
+            let embase_term = format!("'{}':ti,ab,kw", embase_phrase);
+            if seen_embase.insert(embase_term.clone()) {
+                embase_parts.push(embase_term);
+            }
         }
         central_parts.push(format!("\"{}\":ti,ab,kw", p));
     }
@@ -1752,7 +1800,7 @@ mod tests {
         );
         assert_eq!(
             compiled.embase_clause,
-            "('haloperidol':ti,ab,kw,de OR 'risperidone':ti,ab,kw,de OR 'metoclopramide':ti,ab,kw,de)"
+            "('haloperidol':ti,ab,kw OR 'risperidone':ti,ab,kw OR 'metoclopramide':ti,ab,kw)"
         );
         assert_eq!(
             compiled.central_clause,
@@ -2113,7 +2161,53 @@ mod tests {
         assert!(!compiled.pubmed_clause.contains("\"Empagliflozin\"[Mesh]"));
         assert!(!compiled.pubmed_clause.contains("inhibiteurs"));
         assert!(!compiled.pubmed_clause.contains("empagliflozine"));
-        assert!(compiled.embase_clause.contains("'empagliflozin':ti,ab,kw,de"));
+        assert!(compiled.embase_clause.contains("'empagliflozin':ti,ab,kw"));
         assert!(compiled.central_clause.contains("\"empagliflozin\":ti,ab,kw"));
+    }
+
+    #[test]
+    fn test_embase_unquoted_wildcard_tiabkw_and_apostrophe_sanitization() {
+        let input = AxisCompilationInput {
+            axis_role: PicoAxisRole::Population,
+            implied_subheadings: vec![],
+            descriptors: vec![],
+            entry_terms: vec![],
+            raw_clinical_tokens: vec![],
+            custom_truncations: vec![],
+            scr_terms: vec![],
+            groups: vec![ConceptGroupInput {
+                id: "p_neuro".to_string(),
+                kind: ConceptKind::Condition,
+                descriptors: vec![MeshDescriptorNode {
+                    descriptor: "Alzheimer Disease".to_string(),
+                    mesh_id: "D000544".to_string(),
+                    allowed_subheadings: vec![],
+                    selected_subheadings: vec![],
+                    tree_numbers: vec!["C10.228.140.380.100".to_string()],
+                    is_pharmacological_substance: false,
+                    no_exp: false,
+                    is_major: false,
+                }],
+                scr_terms: vec![],
+                free_terms_en: vec![
+                    "alzheimer's disease".to_string(),
+                    "alzheimer disease".to_string(),
+                    "parkinsonism".to_string(),
+                ],
+                excluded_by_cochrane_default: false,
+            }],
+            inter_group_operator: Some("OR".to_string()),
+            disable_truncation: false,
+        };
+
+        let compiled = compile_axis_block_rust(&input);
+        assert!(compiled.embase_clause.contains("parkinsonis*:ti,ab,kw"));
+        assert!(!compiled.embase_clause.contains("'parkinsonis*'"));
+        assert!(!compiled.embase_clause.contains(":ti,ab,kw,de"));
+        assert!(!compiled.embase_clause.contains("alzheimer's"));
+        assert_eq!(
+            compiled.embase_clause.matches("'alzheimer disease':ti,ab,kw").count(),
+            1
+        );
     }
 }
