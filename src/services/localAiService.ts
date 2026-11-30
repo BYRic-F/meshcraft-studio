@@ -1206,12 +1206,7 @@ ${rawText}
       : null;
 
   const recommendedActivePico = {
-    p:
-      pQual.axisRole === 'demographic_unrestricted'
-        ? false
-        : rawRecActive && typeof rawRecActive.p === 'boolean'
-          ? rawRecActive.p
-          : Boolean(pClean),
+    p: pQual.axisRole === 'demographic_unrestricted' ? false : Boolean(pClean),
     i: Boolean(iClean),
     c: Boolean(cClean) && !isPassiveComparatorConcept(cClean),
     o: Boolean(oClean),

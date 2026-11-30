@@ -90,11 +90,15 @@ export async function fetchNcbiMeshWithBackoff(
 ): Promise<Response> {
   const minIntervalMs = getNcbiApiKey() ? 110 : 340;
   const encodedBody = postParams ? buildNcbiPostBody(postParams) : undefined;
+  const sep = url.includes('?') ? '&' : '?';
+  const candidateGetUrl = encodedBody !== undefined ? `${url}${sep}${encodedBody}` : url;
+  const usePost = encodedBody !== undefined && candidateGetUrl.length >= 1800;
+  const targetUrl = usePost ? url : candidateGetUrl;
   const buildInit = (): RequestInit =>
-    encodedBody !== undefined
+    usePost
       ? {
           method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: encodedBody,
           signal: AbortSignal.timeout(timeoutMs)
         }
@@ -109,7 +113,7 @@ export async function fetchNcbiMeshWithBackoff(
     lastMeshNcbiCallTimestamp = Date.now();
 
     try {
-      const response = await fetch(url, buildInit());
+      const response = await fetch(targetUrl, buildInit());
       if (
         response.status === 429 ||
         response.status === 500 ||

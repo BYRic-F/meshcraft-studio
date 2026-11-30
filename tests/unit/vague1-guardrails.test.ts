@@ -22,6 +22,7 @@ import {
   isPassiveComparatorConcept,
   saveAiConfig
 } from '../../src/services/localAiService';
+import { queryPubMedLive } from '../../src/services/pubmedApi';
 import { applyQueryPatchTransaction } from '../../src/services/queryPatchEngine';
 import type { ConceptGroup, StructuredAxis } from '../../src/types/structuredQuery';
 
@@ -689,6 +690,138 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
       expect(extracted.qualifications?.p?.axisRole).not.toBe('demographic_unrestricted');
       expect(extracted.qualifications?.recommendedActivePico?.p).toBe(true);
       expect(extracted.qualifications?.p?.coreClinicalConcept).toContain('75 ans');
+    });
+
+    it('Maintient P coché (recommendedActivePico.p = true) sur population mixte pathologie + démographie même si le LLM renvoie false', async () => {
+      const store = new Map<string, string>();
+      vi.stubGlobal('sessionStorage', {
+        get length() {
+          return store.size;
+        },
+        clear() {
+          store.clear();
+        },
+        getItem(k: string) {
+          return store.get(k) ?? null;
+        },
+        key(i: number) {
+          return Array.from(store.keys())[i] ?? null;
+        },
+        removeItem(k: string) {
+          store.delete(k);
+        },
+        setItem(k: string, v: string) {
+          store.set(k, v);
+        }
+      });
+
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-mixed-p-0001' });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          jsonResponse({
+            model: 'gpt-5-mini',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    approach: 'pico',
+                    p: 'Patients adultes atteints de diabète de type 2 suivis en soins primaires',
+                    i: 'Inhibiteurs SGLT2',
+                    c: '',
+                    o: 'Mortalité cardiovasculaire',
+                    not: '',
+                    qualifications: {
+                      p: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Diabète de type 2',
+                        atomicConcepts: [
+                          {
+                            conceptFr: 'diabète de type 2',
+                            conceptEn: 'Diabetes Mellitus, Type 2',
+                            broaderMeshRoot: null,
+                            kind: 'condition',
+                            synonymsTiab: ['type 2 diabetes']
+                          }
+                        ]
+                      },
+                      i: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Inhibiteurs SGLT2',
+                        atomicConcepts: []
+                      },
+                      c: {
+                        axisRole: 'passive_comparator',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        atomicConcepts: []
+                      },
+                      o: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: 'Mortalité cardiovasculaire',
+                        atomicConcepts: []
+                      },
+                      not: {
+                        axisRole: 'clinical_condition',
+                        impliedSubheadings: [],
+                        coreClinicalConcept: '',
+                        atomicConcepts: []
+                      },
+                      recommendedActivePico: { p: false, i: true, c: false, o: true, not: false }
+                    },
+                    confidence: 94,
+                    reasoning: 'Population mixte avec diabète de type 2.'
+                  })
+                }
+              }
+            ]
+          })
+        )
+      );
+
+      const extracted = await aiExtractClinicalPico(
+        'Chez les patients adultes atteints de diabète de type 2 suivis en soins primaires, quel est l effet des inhibiteurs SGLT2 sur la mortalité cardiovasculaire ?'
+      );
+
+      expect(extracted.qualifications?.recommendedActivePico?.p).toBe(true);
+    });
+
+    it('esearch.fcgi utilise GET pour les requêtes courtes (< 1800 car.) et POST form-urlencoded pour les requêtes longues', async () => {
+      const calls: Array<{ url: string; method: string; contentType: string | null; body: string | null }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const headers = new Headers(init?.headers);
+          calls.push({
+            url,
+            method: (init?.method || 'GET').toUpperCase(),
+            contentType: headers.get('Content-Type'),
+            body: typeof init?.body === 'string' ? init.body : null
+          });
+          if (url.includes('esearch.fcgi')) {
+            return jsonResponse({ esearchresult: { count: '42', idlist: ['12345678'], querytranslation: 'test' } });
+          }
+          return jsonResponse({ result: { uids: [] } });
+        })
+      );
+
+      await queryPubMedLive('("Diabetes Mellitus, Type 2"[Mesh])');
+      expect(calls[0].method).toBe('GET');
+      expect(calls[0].url).toContain('esearch.fcgi?');
+      expect(calls[0].url).toContain('retmode=json');
+
+      calls.length = 0;
+      const longQuery = Array.from({ length: 80 }, (_, idx) => `"term${idx}"[tiab]`).join(' OR ');
+      await queryPubMedLive(`(${longQuery})`);
+      expect(calls[0].method).toBe('POST');
+      expect(calls[0].contentType).toBe('application/x-www-form-urlencoded');
+      expect(calls[0].body).toContain('retmode=json');
+      expect(calls[0].body).toContain('db=pubmed');
     });
   });
 });

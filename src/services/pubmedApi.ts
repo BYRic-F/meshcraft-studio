@@ -140,10 +140,14 @@ async function fetchNcbi(
   const directUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/${requestPath}`;
 
   let encodedPostBody: string | undefined;
+  let getUrlWithParams: string | undefined;
   if (postParams) {
     const bodyParams = new URLSearchParams();
     for (const [k, v] of Object.entries(postParams)) {
       bodyParams.set(k, v);
+    }
+    if (!bodyParams.has('retmode')) {
+      bodyParams.set('retmode', 'json');
     }
     bodyParams.set('tool', 'MeshCraftStudio');
     bodyParams.set('email', 'contact@meshcraft-studio.org');
@@ -151,20 +155,32 @@ async function fetchNcbi(
       bodyParams.set('api_key', apiKey);
     }
     encodedPostBody = bodyParams.toString();
+    const sep = directUrl.includes('?') ? '&' : '?';
+    const candidateGetUrl = `${directUrl}${sep}${encodedPostBody}`;
+    if (candidateGetUrl.length < 1800) {
+      getUrlWithParams = candidateGetUrl;
+    }
   }
 
+  const useGetForParams = Boolean(getUrlWithParams);
   const buildFetchInit = (): RequestInit => {
     const signal = combineFetchSignals(timeoutMs, externalSignal);
-    if (isPost && encodedPostBody !== undefined) {
+    if (isPost && !useGetForParams && encodedPostBody !== undefined) {
       return {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: encodedPostBody,
         signal
       };
     }
     return { signal };
   };
+
+  const directTargetUrl = getUrlWithParams ?? directUrl;
+  const proxyTargetUrl =
+    useGetForParams && encodedPostBody !== undefined
+      ? `${proxyUrl}${proxyUrl.includes('?') ? '&' : '?'}${encodedPostBody}`
+      : proxyUrl;
 
   let lastResponse: Response | null = null;
 
@@ -185,7 +201,7 @@ async function fetchNcbi(
     // 1. Essai prioritaire via proxy local Vite uniquement en développement (évite un 404 en production statique)
     if (useDevProxy) {
       try {
-        const res = await fetch(proxyUrl, buildFetchInit());
+        const res = await fetch(proxyTargetUrl, buildFetchInit());
         if (res.ok) {
           return res;
         }
@@ -203,7 +219,7 @@ async function fetchNcbi(
 
     // 2. Fallback direct vers NCBI
     try {
-      const res = await fetch(directUrl, buildFetchInit());
+      const res = await fetch(directTargetUrl, buildFetchInit());
       if (res.ok) {
         return res;
       }
