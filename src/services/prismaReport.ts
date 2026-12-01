@@ -5,6 +5,7 @@
  */
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
+import type { StudyDesignType } from './localAiService';
 
 export interface PrismaFlowData {
   identification: {
@@ -226,7 +227,8 @@ export function generateThesisMethodologyText(
   inclusionCriteria?: string[],
   exclusionCriteria?: string[],
   cochraneQuery?: string,
-  locale: PrismaReportLocale = 'fr'
+  locale: PrismaReportLocale = 'fr',
+  includedDesignCounts?: Partial<Record<StudyDesignType, number>>
 ): string {
   const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
@@ -341,11 +343,36 @@ export function generateThesisMethodologyText(
     );
   }
 
+  const includedRegistryCount = Math.max(0, includedDesignCounts?.trial_registry ?? 0);
+  const includedOtherCount = Math.max(0, includedDesignCounts?.other ?? 0);
+
   const defaultExclusionBullets = [
     ...(pico.not ? [`Critère d'exclusion clinique spécifique (Axe NOT) : ${pico.not}`] : []),
-    'Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d\'opinion et protocoles sans résultats exploitables',
+    includedRegistryCount > 0
+      ? 'Études hors périmètre clinique, résumés de congrès isolés sans article complet et éditoriaux d\'opinion (les registres/protocoles d\'essais en cours recensés à titre indicatif sont distingués hors grille d\'évaluation des biais)'
+      : 'Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d\'opinion et protocoles sans résultats exploitables',
     'Modèles précliniques exclusivement animaux ou in vitro / cellulaires'
   ].map((line) => `   - ${line.trim()}`).join('\n');
+
+  const sectionBCoherenceParts: string[] = [];
+  if (includedRegistryCount > 0) {
+    sectionBCoherenceParts.push(
+      includedRegistryCount === 1
+        ? '1 registre/protocole d\'essai'
+        : `${includedRegistryCount} registres/protocoles d'essai`
+    );
+  }
+  if (includedOtherCount > 0) {
+    sectionBCoherenceParts.push(
+      includedOtherCount === 1
+        ? '1 revue narrative/recommandation/autre'
+        : `${includedOtherCount} revues narratives/recommandations/autres`
+    );
+  }
+  const sectionBCoherenceNote =
+    sectionBCoherenceParts.length > 0
+      ? `\n\n3. Note de cohérence méthodologique (sélection après tri titre/résumé) :\n   - La sélection actuelle comporte ${sectionBCoherenceParts.join(' et ')} classé(s) hors grille d'évaluation des biais (N/A) ; leur maintien ou exclusion définitive devra être confirmé lors de la lecture sur texte intégral conformément au protocole retenu.`
+      : '';
 
   const dedupLine = isPartialPubmed
     ? `   - ${formatDuplicatesRemovedFr(prisma.identification.duplicatesRemoved)} sur le corpus chargé (${loadedRawTotal.toLocaleString('fr-FR')} chargées → ${uniqueAfterDedup.toLocaleString('fr-FR')} uniques)`
@@ -388,7 +415,7 @@ ${(inclusionCriteria && inclusionCriteria.length > 0)
 2. Critères d'exclusion :
 ${(exclusionCriteria && exclusionCriteria.length > 0) 
   ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n') 
-  : defaultExclusionBullets}
+  : defaultExclusionBullets}${sectionBCoherenceNote}
 
 
 C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE
@@ -463,6 +490,7 @@ export interface PrismaReportContextInput {
   readonly cochraneQuery?: string;
   readonly meshDescriptorsUsed?: number;
   readonly locale?: PrismaReportLocale;
+  readonly includedDesignCounts?: Partial<Record<StudyDesignType, number>>;
 }
 
 export function generatePrismaReportText(
@@ -595,6 +623,7 @@ ${generateThesisMethodologyText(
     undefined,
     undefined,
     context?.cochraneQuery,
-    locale
+    locale,
+    context?.includedDesignCounts
   )}`;
 }

@@ -14,6 +14,7 @@ import {
   createEmptySourceCounts,
   extractFirstAuthorSurname,
   extractPubYear,
+  isTrialRegistryOrProtocolRecord,
   normalizeDoi,
   normalizeEmbaseId,
   normalizePmid,
@@ -35,10 +36,10 @@ export interface RisParseResult {
 }
 
 const REGISTRY_ID_PATTERN =
-  /^(?:NCT\d{8}|ISRCTN\d{8}|ChiCTR\d{6,}|KCT\d{7,}|ACTRN\d{14}|DRKS\d{8}|EUCTR\d{4}-\d{6}-\d{2}|CTRI\/\d{4}\/\d+\/\d+|UMIN\d{9}|JPRN-[A-Za-z0-9]+|NL\d{4,}|NTR\d{4,}|PACTR\d{12,}|SLCTR\/\d{4}\/\d+|TCTR\d{11,}|IRCT\d+[A-Z0-9]*)$/i;
+  /^(?:NCT\d{6,}|ISRCTN\d{6,}|ChiCTR\d{6,}|KCT\d{7,}|ACTRN\d{10,}|DRKS\d{6,}|EUCTR\d{4}-\d{6}-\d{2}|CTRI\/\d{4}\/\d+\/\d+|UMIN\d{8,}|JPRN-[A-Za-z0-9]+|NL\d{4,}|NTR\d{4,}|PACTR\d{12,}|SLCTR\/\d{4}\/\d+|TCTR\d{11,}|IRCT\d+[A-Z0-9]*)$/i;
 
 const REGISTRY_ID_GLOBAL_PATTERN =
-  /\b(NCT\d{8}|ISRCTN\d{8}|ChiCTR\d{6,}|KCT\d{7,}|ACTRN\d{14}|DRKS\d{8}|EUCTR\d{4}-\d{6}-\d{2}|UMIN\d{9}|PROSPERO\s+(?:CRD)?\d{6,})\b/gi;
+  /\b(NCT\d{6,}|ISRCTN\d{6,}|ChiCTR\d{6,}|KCT\d{7,}|ACTRN\d{10,}|DRKS\d{6,}|EUCTR\d{4}-\d{6}-\d{2}|UMIN\d{8,}|PROSPERO\s+(?:CRD)?\d{6,})\b/gi;
 
 const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: '&',
@@ -401,14 +402,11 @@ export function parseRisContent(
     sourceVotes[detectedRecordSource] += 1;
 
     const m3Values = getAll(fields, 'M3');
-    const { recordKind, publicationTypes } = resolveRecordKindAndPubTypes(
+    const resolvedBase = resolveRecordKindAndPubTypes(
       m3Values,
       detectedRecordSource,
       ty
     );
-    if (recordKind === 'trial_registry') {
-      registryRecordCount += 1;
-    }
 
     const title = getFirst(fields, 'TI', 'T1', 'CT', 'BT');
     if (!title) {
@@ -420,10 +418,10 @@ export function parseRisContent(
     const rawAbstract = getAll(fields, 'AB', 'N2').join('\n\n').trim();
     const abstract = rawAbstract.replace(/^Abstract\s*-\s*/i, '').trim();
 
-    // Identifiants croisés
-    const doi =
-      normalizeDoi(getFirst(fields, 'DO')) ??
-      normalizeDoi(getFirst(fields, 'L2'));
+    // Identifiants croisés (conserver toute URL placée dans DO/L2 pour ne rien perdre après durcissement de normalizeDoi)
+    const rawDo = getFirst(fields, 'DO');
+    const rawL2 = getFirst(fields, 'L2');
+    const doi = normalizeDoi(rawDo) ?? normalizeDoi(rawL2);
     const c5Pmid = normalizePmid(getFirst(fields, 'C5'));
     const u2Raw = getFirst(fields, 'U2');
     const u2EmbaseId = normalizeEmbaseId(u2Raw);
@@ -434,28 +432,6 @@ export function parseRisContent(
     const pmid = c5Pmid ?? c3Parsed.pmid;
     const embaseId = u2EmbaseId ?? c3Parsed.embaseId;
     const embasePui = u2Raw ? u2Raw.trim() : undefined;
-
-    // Auteurs (sur trial_registry CENTRAL, AU contient souvent un identifiant de registre suivi d'une virgule)
-    const rawAuthors = getAll(fields, 'AU', 'A1');
-    const cleanAuthors: string[] = [];
-    const registryIdsSet = new Set<string>(c3Parsed.registryIds);
-
-    for (const au of rawAuthors) {
-      const stripped = au.replace(/,+\s*$/, '').trim();
-      if (!stripped) continue;
-      if (recordKind === 'trial_registry' && REGISTRY_ID_PATTERN.test(stripped)) {
-        registryIdsSet.add(stripped);
-        continue;
-      }
-      cleanAuthors.push(stripped);
-    }
-
-    for (const regFromText of extractRegistryIdsFromText(abstract)) {
-      registryIdsSet.add(regFromText);
-    }
-
-    const registryIds = Array.from(registryIdsSet);
-    const authors = cleanAuthors.join(', ');
 
     // Revue / Source publiante (JF > JO > T2 > JA ; si URL dans JA sur CENTRAL trial_registry, la basculer dans fallbackUrl)
     const rawJournalCandidates = getAll(fields, 'JF', 'JO', 'T2', 'JA');
@@ -468,11 +444,87 @@ export function parseRisContent(
         journalName = cand;
       }
     }
-    if (!journalName && journalUrlFromJa) {
-      journalName = deriveRegistryDisplayName(journalUrlFromJa);
+
+    const rawDoUrl = /^https?:\/\//i.test(rawDo) ? rawDo : '';
+    const rawUrl = getFirst(fields, 'UR') || journalUrlFromJa || rawDoUrl || rawL2;
+
+    // Extraction des identifiants de registres (C3, DO, L2, UR, AN, JA, résumé)
+    const registryIdsSet = new Set<string>(c3Parsed.registryIds);
+    const addRegistryId = (rawReg: string) => {
+      const clean = rawReg.trim();
+      if (!clean) return;
+      const upper = clean.toUpperCase();
+      for (const existing of registryIdsSet) {
+        if (existing.toUpperCase() === upper) return;
+      }
+      registryIdsSet.add(upper.startsWith('NCT') ? upper : clean);
+    };
+
+    for (const candidateText of [rawDo, rawL2, rawUrl, an, journalUrlFromJa]) {
+      for (const reg of extractRegistryIdsFromText(candidateText)) {
+        addRegistryId(reg);
+      }
+    }
+
+    // Évaluation finale du type registre après extraction complète de DO, UR, L2, JA, C3, AN
+    const provisionalRegistryIds = Array.from(registryIdsSet);
+    const isRegistryRecord = isTrialRegistryOrProtocolRecord({
+      pmid,
+      doi: doi ?? (rawDo || undefined),
+      url: rawUrl,
+      source: journalName,
+      recordKind: resolvedBase.recordKind,
+      publicationTypes: resolvedBase.publicationTypes,
+      identifiers: {
+        ...(pmid ? { pmid } : {}),
+        ...(doi ? { doi } : {}),
+        ...(provisionalRegistryIds.length > 0 ? { registryIds: provisionalRegistryIds } : {})
+      }
+    });
+    const recordKind: StudyRecordKind = isRegistryRecord ? 'trial_registry' : resolvedBase.recordKind;
+    const publicationTypes = isRegistryRecord
+      ? Array.from(
+          new Set([
+            ...resolvedBase.publicationTypes.filter((pt) => pt.toLowerCase() !== 'journal article'),
+            ...(resolvedBase.publicationTypes.some((pt) =>
+              /trial registry record|protocol/i.test(pt)
+            )
+              ? []
+              : ['Trial Registry Record'])
+          ])
+        )
+      : [...resolvedBase.publicationTypes];
+
+    if (recordKind === 'trial_registry') {
+      registryRecordCount += 1;
+    }
+
+    // Auteurs (sur trial_registry CENTRAL/Embase, AU contient souvent un identifiant de registre suivi d'une virgule)
+    const rawAuthors = getAll(fields, 'AU', 'A1');
+    const cleanAuthors: string[] = [];
+
+    for (const au of rawAuthors) {
+      const stripped = au.replace(/,+\s*$/, '').trim();
+      if (!stripped) continue;
+      if (recordKind === 'trial_registry' && REGISTRY_ID_PATTERN.test(stripped)) {
+        addRegistryId(stripped);
+        continue;
+      }
+      cleanAuthors.push(stripped);
+    }
+
+    for (const regFromText of extractRegistryIdsFromText(abstract)) {
+      addRegistryId(regFromText);
+    }
+
+    const registryIds = Array.from(registryIdsSet);
+    const authors = cleanAuthors.join(', ');
+
+    if (!journalName && (journalUrlFromJa || rawDoUrl)) {
+      journalName = deriveRegistryDisplayName(journalUrlFromJa || rawDoUrl);
     }
     if (!journalName && recordKind === 'trial_registry') {
-      journalName = 'Trial Registry';
+      journalName = rawUrl ? deriveRegistryDisplayName(rawUrl) : 'Trial Registry';
     }
 
     // Année de publication
@@ -502,7 +554,6 @@ export function parseRisContent(
       ...(registryIds.length > 0 ? { registryIds } : {})
     };
 
-    const rawUrl = getFirst(fields, 'UR') || journalUrlFromJa || getFirst(fields, 'L2');
     const url = resolvePreferredUrl(identifiers, rawUrl);
 
     const normTitle = normalizeTitleForDedup(title);

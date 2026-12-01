@@ -28,8 +28,10 @@ import {
   BibliographicSource,
   StudyIdentifiers,
   StudyRecordKind,
+  TrialRegistryCheckInput,
   formatPrimaryIdentifierLabel,
-  getArticleKey
+  getArticleKey,
+  isTrialRegistryOrProtocolRecord
 } from './studyRecordTypes';
 import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
 import { setNcbiApiKey } from './pubmedApi';
@@ -2379,9 +2381,13 @@ export function clearAiScreeningCache(): void {
 export interface BatchScreeningArticleInput {
   readonly id?: string;
   readonly pmid: string;
+  readonly doi?: string;
+  readonly url?: string;
+  readonly source?: string;
   readonly identifiers?: StudyIdentifiers;
   readonly sources?: readonly BibliographicSource[];
   readonly recordKind?: StudyRecordKind;
+  readonly publicationTypes?: readonly string[];
   readonly title: string;
   readonly abstract: string;
   readonly meshHeadings?: string[];
@@ -2453,12 +2459,15 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : included, maybe, excluded) :
 
 NOTICES À ÉVALUER (recopie exactement l'index court ID_LOT "1".."${uncachedArticles.length}" dans le champ "pmid" du JSON) :
 ${uncachedArticles.map((a, idx) => {
-  const kindTag =
-    a.recordKind === 'trial_registry' ? '\nType: Registre d\'essai (protocole sans résultats)' : '';
+  const kindTag = isTrialRegistryOrProtocolRecord(a)
+    ? '\nType: Registre d\'essai (protocole sans résultats)'
+    : '';
+  const pubTypesList = (a.publicationTypes || []).slice(0, 4).join(', ');
+  const pubTypesLine = pubTypesList ? `\nType(s) de publication: ${pubTypesList}` : '';
   const meshList = (a.meshHeadings || []).slice(0, 8).join(', ');
   const meshLine = meshList ? `\nMeSH: ${meshList}` : '';
   return `
---- NOTICE [ID_LOT: "${idx + 1}" | ${idx + 1}/${uncachedArticles.length}] ---${kindTag}
+--- NOTICE [ID_LOT: "${idx + 1}" | ${idx + 1}/${uncachedArticles.length}] ---${kindTag}${pubTypesLine}
 Titre: ${a.title}
 Résumé: ${compressAbstractForLlm(a.abstract, 850)}${meshLine}
 `;
@@ -2814,7 +2823,7 @@ export function sanitizePicoConcept(text: string): string {
   return cleanedChunks.join(', ');
 }
 
-export type StudyDesignType = 'rct' | 'observational' | 'review' | 'other';
+export type StudyDesignType = 'rct' | 'observational' | 'review' | 'trial_registry' | 'other';
 
 export interface Rob2ArticleEvaluation {
   recordId?: string;
@@ -2831,24 +2840,36 @@ export interface Rob2ArticleEvaluation {
 }
 
 /**
- * Infère le schéma d'étude (ECR, étude observationnelle, revue systématique ou autre)
+ * Infère le schéma d'étude (ECR, étude observationnelle, revue systématique, registre/protocole ou autre)
  */
 export function inferStudyDesignFromText(
   title: string,
   abstract: string = '',
   publicationTypes?: readonly string[],
-  recordKind?: StudyRecordKind
+  recordKind?: StudyRecordKind,
+  recordMeta?: TrialRegistryCheckInput
 ): StudyDesignType {
-  if (recordKind === 'trial_registry') {
-    return 'other';
+  if (
+    recordKind === 'trial_registry' ||
+    isTrialRegistryOrProtocolRecord({
+      ...recordMeta,
+      recordKind: recordKind ?? recordMeta?.recordKind,
+      publicationTypes: publicationTypes ?? recordMeta?.publicationTypes
+    })
+  ) {
+    return 'trial_registry';
   }
   if (publicationTypes && publicationTypes.length > 0) {
     const normalizedTypes = new Set(
       publicationTypes.map(pt => pt.trim().toLowerCase()).filter(Boolean)
     );
 
-    if (normalizedTypes.has('trial registry record')) {
-      return 'other';
+    if (
+      normalizedTypes.has('trial registry record') ||
+      normalizedTypes.has('clinical trial protocol') ||
+      normalizedTypes.has('study protocol')
+    ) {
+      return 'trial_registry';
     }
 
     if (
@@ -2925,6 +2946,9 @@ export function selectUnassessedRobBatch<
   T extends {
     readonly id?: string;
     readonly pmid: string;
+    readonly doi?: string;
+    readonly url?: string;
+    readonly source?: string;
     readonly identifiers?: StudyIdentifiers;
     readonly recordKind?: StudyRecordKind;
     readonly title: string;
@@ -2943,9 +2967,10 @@ export function selectUnassessedRobBatch<
       art.title,
       art.abstract,
       art.publicationTypes,
-      art.recordKind
+      art.recordKind,
+      art
     );
-    return design !== 'other';
+    return design !== 'other' && design !== 'trial_registry';
   });
   if (typeof limit === 'number' && limit > 0) {
     return eligible.slice(0, limit);
@@ -3071,7 +3096,7 @@ Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "studyDesign":
   };
   const safeDesign = (val: unknown, fallback: StudyDesignType): StudyDesignType => {
     const normalized = String(val || '').toLowerCase().trim();
-    return ['rct', 'observational', 'review', 'other'].includes(normalized)
+    return ['rct', 'observational', 'review', 'trial_registry', 'other'].includes(normalized)
       ? (normalized as StudyDesignType)
       : fallback;
   };

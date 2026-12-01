@@ -48,10 +48,12 @@ import {
   computeContentFingerprint,
   formatPrimaryIdentifierLabel,
   getArticleKey,
+  isTrialRegistryOrProtocolRecord,
   sanitizeExternalUrl
 } from '../services/studyRecordTypes';
 import {
   Rob2ArticleEvaluation,
+  StudyDesignType,
   aiEvaluateBatchRoB2,
   selectUnassessedRobBatch,
   PRISMA_EXCLUSION_CATEGORY_KEYS,
@@ -596,9 +598,10 @@ export default function PrismaFlowchart({
   const step4ScopedArticles = articles.filter(a =>
     step4IncludeMaybe ? (a.status === 'included' || a.status === 'maybe') : a.status === 'included'
   );
-  const eligibleRobArticles = step4ScopedArticles.filter(
-    a => inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind) !== 'other'
-  );
+  const eligibleRobArticles = step4ScopedArticles.filter(a => {
+    const design = inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
+    return design !== 'other' && design !== 'trial_registry';
+  });
   const unassessedRobArticles = selectUnassessedRobBatch(step4ScopedArticles, robEvaluations);
   const assessedEligibleRobCount = eligibleRobArticles.length - unassessedRobArticles.length;
   const nextRobBatchSize = Math.min(20, unassessedRobArticles.length);
@@ -681,8 +684,8 @@ export default function PrismaFlowchart({
   };
 
   const handleCycleRobDomain = (art: ScreenedArticle, domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5') => {
-    const inferredDesign = inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind);
-    if (inferredDesign === 'other') return;
+    const inferredDesign = inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+    if (inferredDesign === 'other' || inferredDesign === 'trial_registry') return;
 
     const artKey = getArticleKey(art);
     const existing = robEvaluations[artKey] || (art.pmid ? robEvaluations[art.pmid] : undefined) || {
@@ -769,6 +772,10 @@ export default function PrismaFlowchart({
 
   // Matrice de synthèse, pagination Étape 4 et Rapport PRISMA
   const readingMatrixRows = buildReadingMatrixRows(articles, robEvaluations, { includeMaybe: step4IncludeMaybe });
+  const includedDesignCounts: Partial<Record<StudyDesignType, number>> = {};
+  for (const row of readingMatrixRows) {
+    includedDesignCounts[row.studyDesign] = (includedDesignCounts[row.studyDesign] ?? 0) + 1;
+  }
   const robTotalPages = Math.max(1, Math.ceil(step4ScopedArticles.length / PAGE_SIZE));
   const safeRobPage = Math.min(step4Page, robTotalPages);
   const paginatedRobArticles = step4ScopedArticles.slice(
@@ -813,7 +820,8 @@ export default function PrismaFlowchart({
       pico,
       embaseQuery,
       cochraneQuery,
-      locale
+      locale,
+      includedDesignCounts
     }
   );
 
@@ -2055,14 +2063,13 @@ export default function PrismaFlowchart({
                     {paginatedRobArticles.map(art => {
                       const artKey = getArticleKey(art);
                       const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
-                      const isRegistry = art.recordKind === 'trial_registry';
-                      const design =
-                        isRegistry
-                          ? 'other'
-                          : rob?.studyDesign ||
-                          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind);
-                      const isOtherFormat = design === 'other';
-                      const designTag = isRegistry
+                      const isRegistry = isTrialRegistryOrProtocolRecord(art);
+                      const design: StudyDesignType = isRegistry
+                        ? 'trial_registry'
+                        : rob?.studyDesign ||
+                          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+                      const isOtherFormat = design === 'other' || design === 'trial_registry';
+                      const designTag = design === 'trial_registry'
                         ? t.step4.designRegistryTag
                         : design === 'rct'
                           ? t.step4.designRctTag

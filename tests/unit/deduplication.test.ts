@@ -4,6 +4,7 @@ import { describe, it, expect } from 'vitest';
 import {
   CanonicalStudyRecord,
   SourceImportBatch,
+  normalizeDoi,
   normalizeTitleForDedup
 } from '../../src/services/studyRecordTypes';
 import { parseRisContent } from '../../src/services/risParserService';
@@ -315,6 +316,150 @@ describe('Déduplication multi-bases par fusion (Survivorship) & normalisation',
     expect(res.stats.totalIdentified).toBe(19);
     expect(res.stats.uniqueCorpusCount).toBe(19);
     expect(res.stats.duplicatesRemoved).toBe(0);
+  });
+
+  it('Lot A · durcit normalizeDoi (rejet URL clinicaltrials.gov) tout en conservant url et registryIds lors du parsing RIS', () => {
+    expect(normalizeDoi('10.1001/jama.2025.1234')).toBe('10.1001/jama.2025.1234');
+    expect(normalizeDoi('https://doi.org/10.1056/NEJMoa2022190')).toBe('10.1056/nejmoa2022190');
+    expect(normalizeDoi('doi:10.1016/j.lancet.2024.01.001')).toBe('10.1016/j.lancet.2024.01.001');
+    expect(normalizeDoi('https://clinicaltrials.gov/study/nct06972056')).toBeUndefined();
+    expect(normalizeDoi('http://example.org/study/12345')).toBeUndefined();
+
+    const risWithCtGovInDo = [
+      'TY  - JOUR',
+      'TI  - Randomized Double-Blind Clinical Trial of Drug X in Acute Stroke',
+      'AB  - Phase 3 randomized trial evaluating safety and efficacy.',
+      'DO  - https://clinicaltrials.gov/study/nct06972056',
+      'PY  - 2025',
+      'DB  - Embase',
+      'ER  -'
+    ].join('\n');
+
+    const parsed = parseRisContent(risWithCtGovInDo, { fileName: 'embase-nct.ris' });
+    expect(parsed.records).toHaveLength(1);
+    const rec = parsed.records[0];
+    expect(rec.doi).toBeUndefined();
+    expect(rec.identifiers.doi).toBeUndefined();
+    expect(rec.url).toBe('https://clinicaltrials.gov/study/nct06972056');
+    expect(rec.identifiers.registryIds).toContain('NCT06972056');
+    expect(rec.recordKind).toBe('trial_registry');
+    expect(parsed.registryRecordCount).toBe(1);
+
+    // Dédoublonnage inter-bases via registryIndex sur NCT06972056
+    const centralDup = parseRisContent(
+      [
+        'TY  - JOUR',
+        'TI  - Study of Drug X in Acute Stroke (CENTRAL copy)',
+        'M3  - Trial Registry Record',
+        'AN  - CN-02999999',
+        'C3  - CT.gov NCT06972056',
+        'PY  - 2025',
+        'ER  -'
+      ].join('\n')
+    );
+    const merged = deduplicateAndMergeCorpus(parsed.records, centralDup.records);
+    expect(merged.records).toHaveLength(1);
+    expect(merged.mergedDuplicatesCount).toBe(1);
+    expect(merged.records[0].sources).toEqual(['embase', 'cochrane_central']);
+  });
+
+  it('Lot A · déduplique les variantes US/UK (ischaemic/ischemic) et les titres bilingues [...] tout en bloquant Erratum et notices sans année ni auteur', () => {
+    // 1. Variantes US/UK : ischaemic/ischemic + randomised/randomized + paediatric/pediatric
+    const pubmedUs = makeRecord({
+      id: 'pmid:41000001',
+      pmid: '41000001',
+      identifiers: { pmid: '41000001' },
+      sources: ['pubmed'],
+      title: 'Randomized multicenter trial in pediatric ischemic stroke management',
+      authors: 'Martin P, Dupont J',
+      source: 'Stroke',
+      pubDate: '2025'
+    });
+    const embaseUk = makeRecord({
+      id: 'embase:99887766',
+      pmid: '',
+      identifiers: { embaseId: '99887766' },
+      sources: ['embase'],
+      title: 'Randomised multicentre trial in paediatric ischaemic stroke management',
+      authors: 'Martin P.',
+      source: 'Stroke (UK)',
+      pubDate: '2025'
+    });
+    // Embase importé en premier, puis PubMed -> survivor.id stable mais métadonnées PubMed promues
+    const mergedUsUk = deduplicateAndMergeCorpus([embaseUk], [pubmedUs]);
+    expect(mergedUsUk.records).toHaveLength(1);
+    expect(mergedUsUk.mergedDuplicatesCount).toBe(1);
+    expect(mergedUsUk.records[0].id).toBe('embase:99887766');
+    expect(mergedUsUk.records[0].sources).toEqual(['pubmed', 'embase']);
+    expect(mergedUsUk.records[0].title).toBe(pubmedUs.title);
+    expect(mergedUsUk.records[0].source).toBe('Stroke');
+
+    // 2. Titre bilingue Embase "Titre FR [English title]" vs PubMed "[English title]."
+    const pubmedTranslated = makeRecord({
+      id: 'pmid:41000002',
+      pmid: '41000002',
+      identifiers: { pmid: '41000002' },
+      sources: ['pubmed'],
+      title: '[Multidisciplinary rehabilitation for chronic low back pain in primary care].',
+      authors: 'Lefevre A',
+      pubDate: '2024'
+    });
+    const embaseBilingual = makeRecord({
+      id: 'embase:99887767',
+      pmid: '',
+      identifiers: { embaseId: '99887767' },
+      sources: ['embase'],
+      title: 'Rééducation multidisciplinaire de la lombalgie chronique [Multidisciplinary rehabilitation for chronic low back pain in primary care]',
+      authors: 'Lefevre A',
+      pubDate: '2024'
+    });
+    const mergedBilingual = deduplicateAndMergeCorpus([pubmedTranslated], [embaseBilingual]);
+    expect(mergedBilingual.records).toHaveLength(1);
+    expect(mergedBilingual.mergedDuplicatesCount).toBe(1);
+
+    // 3. Blocage Erratum vs article original (même titre, même année, même auteur)
+    const originalArticle = makeRecord({
+      id: 'pmid:41000003',
+      pmid: '41000003',
+      identifiers: { pmid: '41000003' },
+      sources: ['pubmed'],
+      title: 'Long-term outcomes of thrombectomy in acute ischemic stroke patients',
+      authors: 'Bernard L',
+      pubDate: '2025',
+      publicationTypes: ['Journal Article']
+    });
+    const erratumNotice = makeRecord({
+      id: 'embase:99887768',
+      pmid: '',
+      identifiers: { embaseId: '99887768' },
+      sources: ['embase'],
+      title: 'Long-term outcomes of thrombectomy in acute ischemic stroke patients',
+      authors: 'Bernard L',
+      pubDate: '2025',
+      publicationTypes: ['Published Erratum']
+    });
+    const mergedErratum = deduplicateAndMergeCorpus([originalArticle], [erratumNotice]);
+    expect(mergedErratum.records).toHaveLength(2);
+    expect(mergedErratum.mergedDuplicatesCount).toBe(0);
+
+    // 4. Non-fusion sans année ni auteur vérifiable (évite les faux positifs)
+    const undatedNoAuthorA = makeRecord({
+      id: 'fp:undated-a',
+      sources: ['embase'],
+      title: 'Clinical evaluation of telemonitoring in chronic heart failure patients',
+      authors: '',
+      pubDate: ''
+    });
+    const undatedNoAuthorB = makeRecord({
+      id: 'fp:undated-b',
+      sources: ['other_ris'],
+      title: 'Clinical evaluation of telemonitoring in chronic heart failure patients',
+      authors: '',
+      pubDate: ''
+    });
+    const mergedUndated = deduplicateAndMergeCorpus([undatedNoAuthorA], [undatedNoAuthorB]);
+    expect(mergedUndated.records).toHaveLength(2);
+    expect(mergedUndated.mergedDuplicatesCount).toBe(0);
   });
 });
 

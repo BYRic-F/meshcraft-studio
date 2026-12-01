@@ -10,6 +10,7 @@ import { Rob2ArticleEvaluation, inferStudyDesignFromText, StudyDesignType } from
 import {
   formatPrimaryIdentifierLabel,
   getArticleKey,
+  isTrialRegistryOrProtocolRecord,
   normalizeDoi,
   normalizePmid,
   normalizeTitleForDedup,
@@ -448,6 +449,7 @@ function getStudyDesignFrenchLabel(design: StudyDesignType): string {
   if (design === 'rct') return 'Essai contrôlé randomisé (ECR)';
   if (design === 'review') return 'Revue systématique / Méta-analyse';
   if (design === 'observational') return 'Étude observationnelle / Cohorte';
+  if (design === 'trial_registry') return 'Registre / Protocole d\'essai';
   return 'Revue narrative / Recommandation / Autre';
 }
 
@@ -503,24 +505,24 @@ export function buildReadingMatrixRows(
   return eligible.map(art => {
     const recordId = getArticleKey(art);
     const rob = robEvaluations[recordId] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
-    const studyDesign: StudyDesignType =
-      art.recordKind === 'trial_registry'
-        ? 'other'
-        : rob?.studyDesign ||
-          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind);
-    const firstAuthor = (art.authors || (art.recordKind === 'trial_registry' ? 'Registre d\'essai' : 'Auteur inconnu')).split(',')[0].trim();
+    const isRegistry = isTrialRegistryOrProtocolRecord(art);
+    const studyDesign: StudyDesignType = isRegistry
+      ? 'trial_registry'
+      : rob?.studyDesign ||
+        inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+    const firstAuthor = (art.authors || (isRegistry ? 'Registre d\'essai' : 'Auteur inconnu')).split(',')[0].trim();
     const year = extractYearFromPubDate(art.pubDate);
     const screeningStatus: 'included' | 'maybe' = art.status === 'maybe' ? 'maybe' : 'included';
     const abstractSummary = buildPerStudyAbstractSummary(art);
     const robLevel: ReadingMatrixRow['riskOfBiasOverall'] =
-      studyDesign === 'other'
+      studyDesign === 'other' || studyDesign === 'trial_registry'
         ? 'na'
         : rob
           ? rob.overall
           : 'unassessed';
     const notes =
-      art.recordKind === 'trial_registry'
-        ? 'Registre d\'essai clinique sans résultats publiés (hors grille RoB)'
+      studyDesign === 'trial_registry'
+        ? 'Registre / protocole d\'essai sans résultats publiés (hors grille RoB)'
         : rob?.justification ||
           (studyDesign === 'other'
             ? 'Format hors grille d\'évaluation des biais (revue narrative, recommandation ou autre)'

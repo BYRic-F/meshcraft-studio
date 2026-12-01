@@ -284,9 +284,15 @@ export async function runAgentScreeningDeep(
         return {
           id: base.id,
           pmid: base.pmid,
+          ...(base.doi ? { doi: base.doi } : {}),
+          ...(base.url ? { url: base.url } : {}),
+          ...(base.source ? { source: base.source } : {}),
           identifiers: base.identifiers,
           sources: base.sources,
           recordKind: base.recordKind,
+          ...(base.publicationTypes && base.publicationTypes.length > 0
+            ? { publicationTypes: [...base.publicationTypes] }
+            : {}),
           title: base.title,
           abstract: base.abstract,
           meshHeadings: [...base.meshHeadings]

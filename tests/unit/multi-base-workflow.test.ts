@@ -11,7 +11,8 @@ import {
   SourceImportBatch,
   computeContentFingerprint,
   formatPrimaryIdentifierLabel,
-  getArticleKey
+  getArticleKey,
+  isTrialRegistryOrProtocolRecord
 } from '../../src/services/studyRecordTypes';
 import {
   computeScreeningMetrics,
@@ -21,6 +22,7 @@ import {
 import {
   aiEvaluateBatchRoB2,
   clearAiScreeningCache,
+  inferStudyDesignFromText,
   saveAiConfig,
   selectUnassessedRobBatch
 } from '../../src/services/localAiService';
@@ -785,5 +787,136 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     expect(markdown).toContain('| URL: https://example.org/reports/trial-99 |');
     expect(markdown).not.toContain('DOI: https://clinicaltrials.gov/');
     expect(markdown).not.toContain('DOI: https://example.org/');
+  });
+
+  it('Lot A · classe les registres NCT en trial_registry (Hors grille N/A, exclus de RoB 2) sans faux positif sur un ECR publié citant un NCT', () => {
+    // 1. Fiche ClinicalTrials.gov importée d'Embase sans M3 = Trial Registry Record, avec "randomized double-blind" dans le texte
+    const embaseNctRecord: CanonicalStudyRecord = {
+      id: 'registry:NCT06972056',
+      pmid: '',
+      identifiers: { registryIds: ['NCT06972056'] },
+      sources: ['embase'],
+      recordKind: 'article', // même si un enregistrement legacy avait recordKind='article'
+      title: 'A Randomized Double-Blind Clinical Trial of Drug X in Heart Failure',
+      authors: '',
+      source: 'ClinicalTrials.gov',
+      pubDate: '2025',
+      abstract: 'Phase 3 randomized double-blind placebo-controlled clinical trial.',
+      meshHeadings: [],
+      publicationTypes: ['Journal Article'],
+      url: 'https://clinicaltrials.gov/study/nct06972056',
+      status: 'included'
+    };
+
+    // 2. ECR publié sur PubMed avec PMID + vrai DOI qui cite NCT06972056 dans son résumé
+    const publishedRctWithNct: CanonicalStudyRecord = {
+      id: 'pmid:40888777',
+      pmid: '40888777',
+      doi: '10.1056/nejmoa2025123',
+      identifiers: {
+        pmid: '40888777',
+        doi: '10.1056/nejmoa2025123',
+        registryIds: ['NCT06972056']
+      },
+      sources: ['pubmed'],
+      recordKind: 'article',
+      title: 'Drug X in Patients with Chronic Heart Failure: A Randomized Controlled Trial',
+      authors: 'Dupont J, Martin P',
+      source: 'N Engl J Med',
+      pubDate: '2025',
+      abstract: 'In this double-blind randomized controlled trial (ClinicalTrials.gov number, NCT06972056), 1200 patients were assigned...',
+      meshHeadings: [],
+      publicationTypes: ['Randomized Controlled Trial', 'Journal Article'],
+      url: 'https://pubmed.ncbi.nlm.nih.gov/40888777/',
+      status: 'included'
+    };
+
+    expect(isTrialRegistryOrProtocolRecord(embaseNctRecord)).toBe(true);
+    expect(isTrialRegistryOrProtocolRecord(publishedRctWithNct)).toBe(false);
+
+    expect(
+      inferStudyDesignFromText(
+        embaseNctRecord.title,
+        embaseNctRecord.abstract,
+        embaseNctRecord.publicationTypes,
+        embaseNctRecord.recordKind,
+        embaseNctRecord
+      )
+    ).toBe('trial_registry');
+    expect(
+      inferStudyDesignFromText(
+        publishedRctWithNct.title,
+        publishedRctWithNct.abstract,
+        publishedRctWithNct.publicationTypes,
+        publishedRctWithNct.recordKind,
+        publishedRctWithNct
+      )
+    ).toBe('rct');
+
+    // selectUnassessedRobBatch doit exclure la fiche NCT et ne retenir que l'ECR publié
+    const robCandidates = selectUnassessedRobBatch([embaseNctRecord, publishedRctWithNct], {});
+    expect(robCandidates).toHaveLength(1);
+    expect(robCandidates[0].pmid).toBe('40888777');
+
+    // Même si une ancienne évaluation RoB existait pour la fiche NCT, la matrice force trial_registry + Hors grille (N/A)
+    const staleRobEvaluations = {
+      [embaseNctRecord.id]: {
+        recordId: embaseNctRecord.id,
+        pmid: embaseNctRecord.id,
+        d1: 'moderate' as const,
+        d2: 'moderate' as const,
+        d3: 'moderate' as const,
+        d4: 'moderate' as const,
+        d5: 'moderate' as const,
+        overall: 'moderate' as const,
+        studyDesign: 'rct' as const,
+        justification: 'Ancienne cotation erronée'
+      }
+    };
+    const rows = buildReadingMatrixRows([embaseNctRecord, publishedRctWithNct], staleRobEvaluations);
+    expect(rows[0].studyDesign).toBe('trial_registry');
+    expect(rows[0].studyDesignLabel).toBe("Registre / Protocole d'essai");
+    expect(rows[0].riskOfBiasOverall).toBe('na');
+    expect(rows[1].studyDesign).toBe('rct');
+    expect(rows[1].studyDesignLabel).toBe('Essai contrôlé randomisé (ECR)');
+    expect(rows[1].riskOfBiasOverall).toBe('unassessed');
+  });
+
+  it('Lot A · adapte dynamiquement la Section B du rapport PRISMA selon includedDesignCounts sans altérer le texte standard', () => {
+    const baseStats = {
+      identifiedTotal: 50,
+      pubmedCount: 40,
+      embaseCount: 10,
+      duplicatesRemoved: 5,
+      screened: 45,
+      excludedScreening: 35,
+      fullTextAssessed: 10,
+      excludedFullText: 0,
+      includedFinal: 10
+    };
+
+    // 1. Cas standard (aucun trial_registry ni other) -> texte standard figé, aucune note de cohérence
+    const standardReport = generatePrismaReportText(
+      '("Heart Failure"[Mesh])',
+      baseStats,
+      {
+        includedDesignCounts: { rct: 6, observational: 4 }
+      }
+    );
+    expect(standardReport).toContain('éditoriaux d\'opinion et protocoles sans résultats exploitables');
+    expect(standardReport).not.toContain('Note de cohérence méthodologique');
+
+    // 2. Cas avec registres NCT et revues narratives/autres parmi les incluses -> B.2 nuancée + note de cohérence factuelle
+    const mixedReport = generatePrismaReportText(
+      '("Heart Failure"[Mesh])',
+      baseStats,
+      {
+        includedDesignCounts: { rct: 7, trial_registry: 2, other: 1 }
+      }
+    );
+    expect(mixedReport).toContain('registres/protocoles d\'essais en cours recensés à titre indicatif');
+    expect(mixedReport).toContain('3. Note de cohérence méthodologique (sélection après tri titre/résumé)');
+    expect(mixedReport).toContain('2 registres/protocoles d\'essai et 1 revue narrative/recommandation/autre');
+    expect(mixedReport).toContain('hors grille d\'évaluation des biais (N/A)');
   });
 });

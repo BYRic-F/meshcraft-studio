@@ -77,7 +77,8 @@ export const CANONICAL_SOURCE_ORDER: readonly BibliographicSource[] = [
 ];
 
 /**
- * Normalise un DOI (supprime préfixes URL/doi:, espaces, point final, casse minuscule).
+ * Normalise un vrai DOI (supprime préfixes URL/doi:, espaces, point final, casse minuscule).
+ * Rejette strictement toute URL non-DOI (ex. clinicaltrials.gov, liens éditeurs) ou identifiant non conforme.
  */
 export function normalizeDoi(raw?: string | null): string | undefined {
   if (!raw) return undefined;
@@ -85,11 +86,12 @@ export function normalizeDoi(raw?: string | null): string | undefined {
   if (!cleaned) return undefined;
   cleaned = cleaned
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+    .replace(/^(?:dx\.)?doi\.org\//i, '')
     .replace(/^doi:\s*/i, '')
     .replace(/\s+/g, '')
     .replace(/\.+$/, '')
     .toLowerCase();
-  if (!cleaned.includes('/') || cleaned.length < 5) return undefined;
+  if (!/^10\.\d{2,}\/\S+$/i.test(cleaned)) return undefined;
   return cleaned;
 }
 
@@ -113,11 +115,43 @@ export function normalizeEmbaseId(raw?: string | null): string | undefined {
   return match ? match[1] : undefined;
 }
 
+const UK_TO_US_ORTHOGRAPHY_MAP: Readonly<Record<string, string>> = {
+  randomised: 'randomized',
+  randomising: 'randomizing',
+  randomisation: 'randomization',
+  paediatric: 'pediatric',
+  paediatrics: 'pediatrics',
+  tumour: 'tumor',
+  tumours: 'tumors',
+  oedema: 'edema',
+  haemorrhage: 'hemorrhage',
+  haemorrhages: 'hemorrhages',
+  haemorrhagic: 'hemorrhagic',
+  anaemia: 'anemia',
+  anaemic: 'anemic',
+  ischaemic: 'ischemic',
+  ischaemia: 'ischemia',
+  behaviour: 'behavior',
+  behaviours: 'behaviors',
+  behavioural: 'behavioral',
+  centre: 'center',
+  centres: 'centers',
+  multicentre: 'multicenter',
+  programme: 'program',
+  programmes: 'programs'
+};
+
+const UK_TO_US_ORTHOGRAPHY_REGEX = new RegExp(
+  `\\b(${Object.keys(UK_TO_US_ORTHOGRAPHY_MAP).join('|')})\\b`,
+  'g'
+);
+
 /**
  * Normalise un titre pour la déduplication :
  * - retire les crochets `[...]` encadrant un titre traduit PubMed (et le point final éventuel)
  * - translittère les caractères latins non décomposés par NFD (`ı`, `İ`, `ø`, `æ`, `œ`, `ß`, `ł`, `đ`)
- * - supprime les diacritiques et normalise toute ponctuation/tiret Unicode en espace simple.
+ * - supprime les diacritiques, normalise toute ponctuation/tiret Unicode en espace simple
+ * - harmonise les variantes orthographiques UK/US courantes (ex. randomised/randomized, ischaemic/ischemic).
  */
 export function normalizeTitleForDedup(title: string): string {
   if (!title) return '';
@@ -141,10 +175,26 @@ export function normalizeTitleForDedup(title: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
+    .replace(UK_TO_US_ORTHOGRAPHY_REGEX, (word) => UK_TO_US_ORTHOGRAPHY_MAP[word] ?? word)
     .replace(/\s+/g, ' ')
     .trim();
 
   return s;
+}
+
+/**
+ * Extrait et normalise la variante anglaise entre crochets `[...]` d'un titre bilingue
+ * (ex. "Étude clinique... [Randomized clinical trial...]"), uniquement si >= 25 caractères.
+ */
+export function extractBracketedEnglishTitleForDedup(title: string): string | null {
+  if (!title) return null;
+  const trimmed = title.trim();
+  // Si tout le titre est déjà encadré par [...], normalizeTitleForDedup le gère déjà
+  if (/^\[[\s\S]+\]\s*\.?$/.test(trimmed)) return null;
+  const match = /\[([^[\]]{25,})\]\s*\.?$/.exec(trimmed);
+  if (!match) return null;
+  const normalized = normalizeTitleForDedup(match[1]);
+  return normalized.length >= 25 ? normalized : null;
 }
 
 /**
@@ -360,6 +410,97 @@ export function formatPrimaryIdentifierLabel(record: {
     return `ID: ${cleanedId}`;
   }
   return 'ID: N/A';
+}
+
+const TRIAL_REGISTRY_DOMAIN_PATTERN =
+  /(?:clinicaltrials\.gov|trialsearch\.who\.int|isrctn\.com|euclinicaltrials\.eu|clinicaltrialsregister\.eu|chictr\.org|anzctr\.org\.au)/i;
+
+const TRIAL_REGISTRY_SOURCE_NAME_PATTERN =
+  /^(?:clinicaltrials\.gov|who\s+ictrp|isrctn|chictr|eu\s+clinical\s+trials\s+register|trial\s+registry)$/i;
+
+const TRIAL_REGISTRY_ID_EXACT_PATTERN =
+  /^(?:NCT\d{6,}|ISRCTN\d{6,}|EUCTR\d{4}-\d{6}-\d{2}|ChiCTR\d{6,}|ACTRN\d{10,}|DRKS\d{6,}|UMIN\d{8,}|CTRI\/\d{4}\/\d+\/\d+)$/i;
+
+export interface TrialRegistryCheckInput {
+  readonly id?: string;
+  readonly pmid?: string;
+  readonly doi?: string;
+  readonly url?: string;
+  readonly source?: string;
+  readonly recordKind?: StudyRecordKind;
+  readonly publicationTypes?: readonly string[];
+  readonly identifiers?: StudyIdentifiers;
+}
+
+/**
+ * Prédicat déterministe centralisé identifiant une fiche de registre d'essai ou protocole sans résultats publiés.
+ *
+ * Garde-fou anti-faux-positif strict :
+ * Un article publié portant un PMID ou un vrai DOI (`10.xxxx/...`) qui cite simplement un numéro `NCT\d+`
+ * dans son résumé ou ses identifiants croisés reste un article publié (jamais `trial_registry`),
+ * sauf si ses `publicationTypes` explicites indiquent `Trial Registry Record`, `Clinical Trial Protocol` ou `Study Protocol`.
+ */
+export function isTrialRegistryOrProtocolRecord(record: TrialRegistryCheckInput): boolean {
+  if (record.recordKind === 'trial_registry') {
+    return true;
+  }
+
+  const normalizedPubTypes = (record.publicationTypes ?? [])
+    .map((pt) => pt.trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    normalizedPubTypes.some(
+      (pt) =>
+        pt.includes('trial registry record') ||
+        pt === 'clinical trial protocol' ||
+        pt === 'study protocol'
+    )
+  ) {
+    return true;
+  }
+
+  const hasPublishedPmid = Boolean(normalizePmid(record.identifiers?.pmid ?? record.pmid));
+  const hasRealDoi = Boolean(normalizeDoi(record.identifiers?.doi ?? record.doi));
+  if (hasPublishedPmid || hasRealDoi) {
+    return false;
+  }
+
+  const urlCandidates = [record.url, record.doi, record.identifiers?.doi]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+  if (urlCandidates.some((v) => TRIAL_REGISTRY_DOMAIN_PATTERN.test(v))) {
+    return true;
+  }
+
+  const sourceClean = (record.source || '').trim();
+  if (
+    sourceClean &&
+    (TRIAL_REGISTRY_DOMAIN_PATTERN.test(sourceClean) ||
+      TRIAL_REGISTRY_SOURCE_NAME_PATTERN.test(sourceClean))
+  ) {
+    return true;
+  }
+
+  const rawDoiValue = (record.identifiers?.doi ?? record.doi ?? '').trim();
+  if (rawDoiValue && TRIAL_REGISTRY_ID_EXACT_PATTERN.test(rawDoiValue)) {
+    return true;
+  }
+
+  const cleanedId = (record.id || '').trim();
+  if (cleanedId.toLowerCase().startsWith('registry:')) {
+    return true;
+  }
+  const strippedId = cleanedId.replace(/^(?:doi|registry|url):/i, '').trim();
+  if (strippedId && (TRIAL_REGISTRY_DOMAIN_PATTERN.test(strippedId) || TRIAL_REGISTRY_ID_EXACT_PATTERN.test(strippedId))) {
+    return true;
+  }
+
+  // En l'absence de revue publiante, de PMID et de vrai DOI, la présence d'un identifiant de registre signe une fiche registre
+  if (!sourceClean && (record.identifiers?.registryIds?.length ?? 0) > 0) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

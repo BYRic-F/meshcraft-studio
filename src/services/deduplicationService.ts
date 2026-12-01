@@ -21,6 +21,7 @@ import {
   StudyIdentifiers,
   StudyRecordKind,
   createEmptySourceCounts,
+  extractBracketedEnglishTitleForDedup,
   extractFirstAuthorSurname,
   extractPubYear,
   normalizeDoi,
@@ -128,9 +129,42 @@ function pickBestJournalName(a: string, b: string): string {
   return cleanB.length > cleanA.length ? cleanB : cleanA;
 }
 
+function getRecordMetadataPriority(rec: CanonicalStudyRecord): number {
+  const hasPmid = Boolean(normalizePmid(rec.identifiers.pmid ?? rec.pmid));
+  if (rec.sources.includes('pubmed') && hasPmid) return 5;
+  if (rec.sources.includes('pubmed')) return 4;
+  if (rec.sources.includes('cochrane_reviews')) return 3;
+  if (rec.sources.includes('embase')) return 2;
+  if (rec.sources.includes('cochrane_central')) return 1;
+  return 0;
+}
+
+function isEditorialOrErratumNotice(rec: CanonicalStudyRecord): boolean {
+  const pubTypes = (rec.publicationTypes ?? []).map((t) => t.trim().toLowerCase());
+  if (
+    pubTypes.some(
+      (pt) =>
+        pt === 'erratum' ||
+        pt === 'published erratum' ||
+        pt === 'corrigendum' ||
+        pt === 'comment' ||
+        pt === 'letter' ||
+        pt === 'retraction of publication' ||
+        pt === 'retracted publication'
+    )
+  ) {
+    return true;
+  }
+  const titleTrimmed = (rec.title || '').trim();
+  return /^(?:erratum|corrigendum|comment\s+on|reply\s+to|retraction(?:\s+of)?|letter\s+to\s+the\s+editor)\b/i.test(
+    titleTrimmed
+  );
+}
+
 /**
  * Fusionne deux notices reconnues comme doublons selon les règles de survivorship :
  * - conserve strictement `survivor.id` pour la stabilité des clés React / RoB 2
+ * - privilégie les métadonnées canoniques (PubMed avec PMID > Cochrane Reviews > Embase > CENTRAL > autres RIS)
  * - unit `sources[]`, `identifiers`, `meshHeadings` et `publicationTypes`
  * - conserve toute décision humaine/Rayyan/IA déjà prise sur le survivant.
  */
@@ -145,13 +179,31 @@ export function mergeStudyRecords(
       ? incoming.recordKind
       : survivor.recordKind;
 
+  const incomingHigherPriority =
+    getRecordMetadataPriority(incoming) > getRecordMetadataPriority(survivor);
+  const primaryMeta = incomingHigherPriority ? incoming : survivor;
+  const secondaryMeta = incomingHigherPriority ? survivor : incoming;
+
   const pmid = mergedIdentifiers.pmid ?? normalizePmid(survivor.pmid) ?? normalizePmid(incoming.pmid) ?? '';
   const doi = mergedIdentifiers.doi ?? normalizeDoi(survivor.doi) ?? normalizeDoi(incoming.doi);
-  const url = resolvePreferredUrl(mergedIdentifiers, survivor.url || incoming.url);
+  const url = resolvePreferredUrl(mergedIdentifiers, primaryMeta.url || secondaryMeta.url);
 
   const survivorHasDecision = survivor.status !== 'pending';
   const incomingHasDecision = incoming.status !== 'pending';
   const useIncomingDecision = !survivorHasDecision && incomingHasDecision;
+
+  const mergedTitle =
+    primaryMeta.title.trim().length > 0
+      ? primaryMeta.title
+      : secondaryMeta.title;
+  const mergedAuthors =
+    primaryMeta.authors.trim().length > 0
+      ? primaryMeta.authors
+      : pickBestAuthors(survivor.authors, incoming.authors);
+  const mergedJournal =
+    primaryMeta.source.trim().length > 0 && !/^https?:\/\//i.test(primaryMeta.source.trim())
+      ? primaryMeta.source
+      : pickBestJournalName(survivor.source, incoming.source);
 
   return {
     id: survivor.id,
@@ -160,18 +212,18 @@ export function mergeStudyRecords(
     identifiers: mergedIdentifiers,
     sources: mergedSources,
     recordKind: mergedKind,
-    title: survivor.title.length >= incoming.title.length ? survivor.title : incoming.title,
-    authors: pickBestAuthors(survivor.authors, incoming.authors),
-    source: pickBestJournalName(survivor.source, incoming.source),
-    pubDate: survivor.pubDate || incoming.pubDate,
+    title: mergedTitle,
+    authors: mergedAuthors,
+    source: mergedJournal,
+    pubDate: primaryMeta.pubDate || secondaryMeta.pubDate,
     abstract: pickBestAbstract(survivor.abstract, incoming.abstract),
     meshHeadings: mergeUniqueStringsCaseInsensitive(survivor.meshHeadings, incoming.meshHeadings),
     publicationTypes: mergeUniqueStringsCaseInsensitive(
       survivor.publicationTypes,
       incoming.publicationTypes
     ),
-    ...(survivor.language || incoming.language
-      ? { language: survivor.language || incoming.language }
+    ...(primaryMeta.language || secondaryMeta.language
+      ? { language: primaryMeta.language || secondaryMeta.language }
       : {}),
     url,
     status: useIncomingDecision ? incoming.status : survivor.status,
@@ -224,13 +276,34 @@ function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecor
     return false;
   }
 
+  // Ne jamais fusionner un Erratum / Corrigendum / Comment / Letter / Retraction avec l'article original
+  if (isEditorialOrErratumNotice(a) !== isEditorialOrErratumNotice(b)) {
+    return false;
+  }
+
   if (hasStrongIdentifierConflict(a, b)) {
     return false;
   }
 
   const normTitleA = normalizeTitleForDedup(a.title);
   const normTitleB = normalizeTitleForDedup(b.title);
-  if (!normTitleA || normTitleA !== normTitleB) {
+  if (!normTitleA || !normTitleB) {
+    return false;
+  }
+
+  const bracketA = extractBracketedEnglishTitleForDedup(a.title);
+  const bracketB = extractBracketedEnglishTitleForDedup(b.title);
+
+  let matchedLen = 0;
+  if (normTitleA === normTitleB) {
+    matchedLen = normTitleA.length;
+  } else if (bracketA && bracketA === normTitleB) {
+    matchedLen = bracketA.length;
+  } else if (bracketB && normTitleA === bracketB) {
+    matchedLen = bracketB.length;
+  } else if (bracketA && bracketB && bracketA === bracketB) {
+    matchedLen = bracketA.length;
+  } else {
     return false;
   }
 
@@ -240,7 +313,7 @@ function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecor
   const surnameB = extractFirstAuthorSurname(b.authors);
 
   // Règle stricte pour titres courts (< 25 caractères) : titre + nom du 1er auteur non vide + année exacte requis
-  if (normTitleA.length < 25) {
+  if (matchedLen < 25) {
     return (
       surnameA.length > 0 &&
       surnameB.length > 0 &&
@@ -256,11 +329,8 @@ function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecor
     return Math.abs(yearA - yearB) <= 1;
   }
 
-  // Si au moins une année est absente : exiger la concordance du 1er auteur s'il est disponible des deux côtés
-  if (surnameA && surnameB) {
-    return surnameA === surnameB;
-  }
-  return true;
+  // Si au moins une année est absente : exiger impérativement la concordance du 1er auteur non vide
+  return surnameA.length > 0 && surnameB.length > 0 && surnameA === surnameB;
 }
 
 /**
@@ -348,14 +418,16 @@ export function deduplicateAndMergeCorpus(
       }
     }
 
-    const normTitle = normalizeTitleForDedup(rec.title);
-    if (normTitle) {
-      const bucket = titleIndex.get(normTitle) ?? [];
+    const addTitleKey = (key: string | null) => {
+      if (!key) return;
+      const bucket = titleIndex.get(key) ?? [];
       if (!bucket.includes(idx)) {
         bucket.push(idx);
-        titleIndex.set(normTitle, bucket);
+        titleIndex.set(key, bucket);
       }
-    }
+    };
+    addTitleKey(normalizeTitleForDedup(rec.title));
+    addTitleKey(extractBracketedEnglishTitleForDedup(rec.title));
   };
 
   const findMatchingIndex = (candidate: CanonicalStudyRecord): number => {
@@ -394,11 +466,17 @@ export function deduplicateAndMergeCorpus(
       }
     }
 
-    // 4. Repli titre normalisé (+ année ±1 si >= 25 car. ; + auteur + année exacte si < 25 car.)
-    const normTitle = normalizeTitleForDedup(candidate.title);
-    if (normTitle) {
-      const candidates = titleIndex.get(normTitle) ?? [];
+    // 4. Repli titre normalisé (+ variante bilingue entre crochets >= 25 car.)
+    const titleKeysToCheck = [
+      normalizeTitleForDedup(candidate.title),
+      extractBracketedEnglishTitleForDedup(candidate.title)
+    ].filter((k): k is string => Boolean(k));
+    const checkedIndices = new Set<number>();
+    for (const key of titleKeysToCheck) {
+      const candidates = titleIndex.get(key) ?? [];
       for (const idx of candidates) {
+        if (checkedIndices.has(idx)) continue;
+        checkedIndices.add(idx);
         if (canMatchByTitleFallback(mergedList[idx], candidate)) {
           return idx;
         }
