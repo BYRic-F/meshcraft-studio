@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isValidEnglishSearchTerm, StructuredAxis } from '../../src/types/structuredQuery';
-import { clearMeshResolutionCaches, resolveStructuredAxisMesh } from '../../src/services/meshDatabase';
+import {
+  clearMeshResolutionCaches,
+  deduplicateIntraAxisGroups,
+  resolveStructuredAxisMesh
+} from '../../src/services/meshDatabase';
 import { aiExtractClinicalPico, saveAiConfig } from '../../src/services/localAiService';
 import {
   addEntryTermToBlock,
@@ -1314,6 +1318,93 @@ describe('StructuredAxis, Garde-Fou Anglais, SCR NLM & Démographie Cochrane', (
       expect(result.pubmedQuery).not.toContain('"Anticoagulants"[Mesh]');
       expect(result.pubmedQuery).toContain('"apixaban"[nm]');
       expect(result.pubmedQuery).toContain('"Warfarin"[Mesh]');
+    });
+  });
+
+  describe('Déduplication intra-axe (deduplicateIntraAxisGroups)', () => {
+    it('fusionne deux groupes Asthma identiques en 1 seul groupe avec union dédoublonnée des [tiab] sans AND redondant', async () => {
+      const merged = deduplicateIntraAxisGroups([
+        {
+          id: 'p-1',
+          labelFr: 'asthme',
+          conceptEn: 'Asthma',
+          kind: 'condition',
+          meshDescriptors: ['Asthma'],
+          scrTerms: [],
+          freeTermsEn: ['asthma', 'bronchial asthma'],
+          resolutionState: 'mesh'
+        },
+        {
+          id: 'p-2',
+          labelFr: 'asthme sévère',
+          conceptEn: 'Severe asthma',
+          kind: 'condition',
+          meshDescriptors: ['Asthma'],
+          scrTerms: [],
+          freeTermsEn: ['Asthma', 'severe asthma'],
+          resolutionState: 'mesh'
+        }
+      ]);
+
+      expect(merged).toHaveLength(1);
+      expect(merged[0].id).toBe('p-1');
+      expect(merged[0].meshDescriptors).toEqual(['Asthma']);
+      expect(merged[0].freeTermsEn).toEqual(['asthma', 'bronchial asthma', 'severe asthma']);
+
+      // Vérifie également la résolution complète d'un axe P sans émission de AND redondant
+      const mockFetch = buildEntrezMockFetch([
+        {
+          uid: '68001249',
+          recordType: 'descriptor',
+          meshUi: 'D001249',
+          meshTerms: ['Asthma', 'Bronchial Asthma'],
+          subheadings: ['drug therapy', 'therapy'],
+          treeNumbers: ['C08.127.108']
+        }
+      ]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const resolved = await resolveStructuredAxisMesh('asthme, asthme sévère', 'P', undefined, [
+        { conceptFr: 'asthme', conceptEn: 'Asthma', kind: 'condition', synonymsTiab: ['asthma'] },
+        {
+          conceptFr: 'asthme sévère',
+          conceptEn: 'Asthma',
+          kind: 'condition',
+          synonymsTiab: ['severe asthma']
+        }
+      ]);
+
+      expect(resolved.structuredAxis.groups).toHaveLength(1);
+      expect(resolved.structuredAxis.groups[0].meshDescriptors).toEqual(['Asthma']);
+      expect(resolved.structuredAxis.groups[0].freeTermsEn).toContain('severe asthma');
+    });
+
+    it('préserve deux groupes aux descripteurs MeSH distincts (Asthma + Obesity)', () => {
+      const groups = deduplicateIntraAxisGroups([
+        {
+          id: 'p-1',
+          labelFr: 'asthme',
+          conceptEn: 'Asthma',
+          kind: 'condition',
+          meshDescriptors: ['Asthma'],
+          scrTerms: [],
+          freeTermsEn: ['asthma'],
+          resolutionState: 'mesh'
+        },
+        {
+          id: 'p-2',
+          labelFr: 'obésité',
+          conceptEn: 'Obesity',
+          kind: 'condition',
+          meshDescriptors: ['Obesity'],
+          scrTerms: [],
+          freeTermsEn: ['obesity'],
+          resolutionState: 'mesh'
+        }
+      ]);
+
+      expect(groups).toHaveLength(2);
+      expect(groups.map((g) => g.meshDescriptors)).toEqual([['Asthma'], ['Obesity']]);
     });
   });
 });

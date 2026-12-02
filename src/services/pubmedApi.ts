@@ -1,5 +1,9 @@
 import { PubMedArticle, PubMedResponse, StratifiedTitleSample } from './rustEngineService';
 
+export const MAX_PUBMED_IMPORT_LIMIT = 5000;
+export const PUBMED_EFETCH_BATCH_SIZE = 500;
+const PUBMED_EFETCH_POST_THRESHOLD = 200;
+
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 const NCBI_API_KEY_STORAGE = 'meshcraft_ncbi_api_key';
@@ -206,12 +210,13 @@ async function fetchNcbi(
   maxRetries = 3,
   timeoutMs = 8000,
   externalSignal?: AbortSignal,
-  postParams?: Readonly<Record<string, string>>
+  postParams?: Readonly<Record<string, string>>,
+  forcePost = false
 ): Promise<Response> {
   const isBrowser = typeof window !== 'undefined' && typeof window.document !== 'undefined';
   const useDevProxy = isBrowser && Boolean(import.meta.env?.DEV);
   const apiKey = getNcbiApiKey();
-  const minInterval = apiKey ? 110 : 340;
+  const minInterval = apiKey ? 120 : 350;
   const isPost = Boolean(postParams);
 
   const requestPath = isPost ? endpoint : appendNcbiParams(endpoint);
@@ -236,7 +241,7 @@ async function fetchNcbi(
     encodedPostBody = bodyParams.toString();
     const sep = directUrl.includes('?') ? '&' : '?';
     const candidateGetUrl = `${directUrl}${sep}${encodedPostBody}`;
-    if (candidateGetUrl.length < 1800) {
+    if (!forcePost && candidateGetUrl.length < 1800) {
       getUrlWithParams = candidateGetUrl;
     }
   }
@@ -720,7 +725,7 @@ export async function queryPubMedLive(
     return { count: 0, queryTranslation: '', articles: [], idList: [], error: null };
   }
 
-  const retmax = options.maxResults ?? 2500;
+  const retmax = options.maxResults ?? MAX_PUBMED_IMPORT_LIMIT;
   const sort = options.sort === 'pub_date' ? 'pub_date' : 'relevance';
 
   try {
@@ -833,21 +838,24 @@ export async function queryPubMedLive(
 }
 
 /**
- * Récupère les métadonnées complètes, DOI et résumés XML via `efetch`-only par lots de 100 PMIDs
- * (timeout 15 000 ms, zéro appel `esummary` redondant).
+ * Récupère les métadonnées complètes, DOI et résumés XML via `efetch`-only par lots de 500 PMIDs maximum
+ * (POST automatique au-delà de 200 PMIDs, pacing NCBI 350 ms / 120 ms avec clé API, retry 429/503).
  */
 export async function fetchArticlesDetailsForIds(
   idList: readonly string[],
   options: {
     readonly chunkSize?: number;
-    readonly onProgress?: (current: number, total: number) => void;
+    readonly onProgress?: (loaded: number, total: number) => void;
     readonly signal?: AbortSignal;
   } = {}
 ): Promise<PubMedArticle[]> {
   if (!idList || idList.length === 0) return [];
 
   const results: PubMedArticle[] = [];
-  const chunkSize = options.chunkSize ?? 100;
+  const chunkSize = Math.min(
+    PUBMED_EFETCH_BATCH_SIZE,
+    Math.max(1, options.chunkSize ?? PUBMED_EFETCH_BATCH_SIZE)
+  );
   const total = idList.length;
 
   for (let i = 0; i < total; i += chunkSize) {
@@ -856,11 +864,18 @@ export async function fetchArticlesDetailsForIds(
     }
 
     const chunk = idList.slice(i, i + chunkSize);
-    const fetchRes = await fetchNcbi('efetch.fcgi', 3, 15000, options.signal, {
-      db: 'pubmed',
-      id: chunk.join(','),
-      retmode: 'xml'
-    });
+    const fetchRes = await fetchNcbi(
+      'efetch.fcgi',
+      3,
+      30000,
+      options.signal,
+      {
+        db: 'pubmed',
+        id: chunk.join(','),
+        retmode: 'xml'
+      },
+      chunk.length > PUBMED_EFETCH_POST_THRESHOLD
+    );
 
     if (!fetchRes.ok) {
       throw new Error(`Erreur PubMed efetch (HTTP ${fetchRes.status}).`);
@@ -872,32 +887,32 @@ export async function fetchArticlesDetailsForIds(
       results.push(...parsed);
     }
 
-    options.onProgress?.(Math.min(results.length, total), total);
+    options.onProgress?.(Math.min(i + chunk.length, total), total);
   }
 
   return results;
 }
 
 /**
- * Récupère le corpus complet à la demande pour l'Étape 3 (jusqu'à 2 500 notices exhaustives,
- * ou aperçu plafonné à 1 000 notices si le corpus dépasse 2 500).
- * Réutilise directement `knownIdList` issu de l'Étape 2 pour éviter un `esearch` redondant.
+ * Récupère le corpus complet à la demande pour l'Étape 3 (jusqu'à `MAX_PUBMED_IMPORT_LIMIT` = 5 000 notices,
+ * paginé par lots `efetch` de 500 PMIDs).
+ * Réutilise directement `knownIdList` issu de l'Étape 2 s'il couvre `maxToFetch` pour éviter un `esearch` redondant.
  */
 export async function fetchExtendedPubMedArticles(
   query: string,
   targetCount: number,
   existingArticles: readonly PubMedArticle[] = [],
-  onProgress?: (current: number, total: number) => void,
+  onProgress?: (loaded: number, total: number) => void,
   knownIdList?: readonly string[],
   signal?: AbortSignal
 ): Promise<PubMedArticle[]> {
   if (!query) return [...existingArticles];
 
-  const maxToFetch = Math.min(2500, Math.max(0, targetCount));
+  const maxToFetch = Math.min(MAX_PUBMED_IMPORT_LIMIT, Math.max(0, targetCount));
   if (maxToFetch === 0) return [...existingArticles];
 
   let allIds: readonly string[] =
-    knownIdList && knownIdList.length > 0 ? knownIdList.slice(0, maxToFetch) : [];
+    knownIdList && knownIdList.length >= maxToFetch ? knownIdList.slice(0, maxToFetch) : [];
 
   if (allIds.length === 0) {
     const res = await fetchNcbi('esearch.fcgi', 3, 10000, signal, {
@@ -936,7 +951,7 @@ export async function fetchExtendedPubMedArticles(
   onProgress?.(alreadyCount, allIds.length);
 
   const fetchedArticles = await fetchArticlesDetailsForIds(missingIds, {
-    chunkSize: 100,
+    chunkSize: PUBMED_EFETCH_BATCH_SIZE,
     signal,
     onProgress: (loadedMissing) => {
       onProgress?.(Math.min(alreadyCount + loadedMissing, allIds.length), allIds.length);

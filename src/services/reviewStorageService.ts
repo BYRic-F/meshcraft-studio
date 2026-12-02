@@ -10,6 +10,7 @@ import type { PicoInputs, PipelineSettings, MappedBlock, CritiqueReport } from '
 import type { PubMedResponse } from './rustEngineService';
 import type { ScreenedArticle } from './agentScreener';
 import type { Rob2ArticleEvaluation } from './localAiService';
+import type { ProsperoDraftRecord } from './prosperoService';
 import {
   BibliographicSource,
   CANONICAL_SOURCE_ORDER,
@@ -71,6 +72,8 @@ export interface SavedReviewSnapshot {
   readonly robEvaluations: Record<string, Rob2ArticleEvaluation>;
   readonly importBatches?: readonly SourceImportBatch[];
   readonly deduplicationStats?: CorpusDeduplicationStats;
+  readonly prosperoId?: string;
+  readonly prosperoDraft?: ProsperoDraftRecord;
 }
 
 const SENSITIVE_KEY_PATTERN = /(api[_-]?key|password|passwd|secret|token|authorization|hetop_?pass|hetop_?user|credentials)/i;
@@ -125,6 +128,7 @@ function stripSensitiveKeys(value: unknown): unknown {
 
 export function sanitizeSearchSettings(settings: PipelineSettings): PipelineSettings {
   return {
+    ...(settings.approach ? { approach: settings.approach } : {}),
     strategy: settings.strategy,
     qualifiers: settings.qualifiers ? [...settings.qualifiers] : undefined,
     filters: settings.filters ? [...settings.filters] : undefined,
@@ -349,7 +353,11 @@ function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReview
     ...(snapshot.importBatches && snapshot.importBatches.length > 0
       ? { importBatches: [...snapshot.importBatches] }
       : {}),
-    ...(snapshot.deduplicationStats ? { deduplicationStats: snapshot.deduplicationStats } : {})
+    ...(snapshot.deduplicationStats ? { deduplicationStats: snapshot.deduplicationStats } : {}),
+    ...(snapshot.prosperoId && snapshot.prosperoId.trim()
+      ? { prosperoId: snapshot.prosperoId.trim() }
+      : {}),
+    ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {})
   };
 
   return stripSensitiveKeys(cleanSnapshot) as SavedReviewSnapshot;
@@ -584,6 +592,13 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
   const deduplicationStats = isPlainObject(parsed.deduplicationStats)
     ? (stripSensitiveKeys(parsed.deduplicationStats) as unknown as CorpusDeduplicationStats)
     : undefined;
+  const prosperoId =
+    typeof parsed.prosperoId === 'string' && parsed.prosperoId.trim()
+      ? parsed.prosperoId.trim()
+      : undefined;
+  const prosperoDraft = isPlainObject(parsed.prosperoDraft)
+    ? (stripSensitiveKeys(parsed.prosperoDraft) as unknown as ProsperoDraftRecord)
+    : undefined;
   const now = Date.now();
 
   const rawId = typeof parsed.id === 'string' && parsed.id.trim() && parsed.id !== ACTIVE_DRAFT_ID
@@ -613,7 +628,9 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
     screenedArticles,
     robEvaluations,
     ...(importBatches ? { importBatches } : {}),
-    ...(deduplicationStats ? { deduplicationStats } : {})
+    ...(deduplicationStats ? { deduplicationStats } : {}),
+    ...(prosperoId ? { prosperoId } : {}),
+    ...(prosperoDraft ? { prosperoDraft } : {})
   });
 
   return { ok: true, snapshot };

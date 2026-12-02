@@ -59,7 +59,13 @@ export default function PicoForm({
 }: PicoFormProps) {
   const { locale, t } = useTranslation();
   const [inputMode, setInputMode] = useState<'structured' | 'freetext'>('structured');
-  const [frameworkMode, setFrameworkMode] = useState<'pico' | 'peco'>('pico');
+  const frameworkMode: 'pico' | 'peco' = settings.approach === 'peco' ? 'peco' : 'pico';
+  const setFrameworkMode = (mode: 'pico' | 'peco') => {
+    setSettings((prev) => ({
+      ...prev,
+      approach: mode
+    }));
+  };
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const [rawNlpText, setRawNlpText] = useState<string>('');
@@ -133,9 +139,6 @@ export default function PicoForm({
 
   const handleApplyExtracted = () => {
     if (!nlpResult) return;
-    if (nlpResult.approach === 'pico' || nlpResult.approach === 'peco') {
-      setFrameworkMode(nlpResult.approach);
-    }
     setPicoInputs({
       p: nlpResult.p || '',
       i: nlpResult.i || '',
@@ -146,6 +149,9 @@ export default function PicoForm({
     const nextActivePico = resolveActivePicoFromExtraction(nlpResult);
     setSettings((prev) => ({
       ...prev,
+      ...(nlpResult.approach === 'pico' || nlpResult.approach === 'peco'
+        ? { approach: nlpResult.approach }
+        : {}),
       qualifications: nlpResult.qualifications,
       previousAudit: undefined,
       activePico: nextActivePico

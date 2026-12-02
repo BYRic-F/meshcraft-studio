@@ -1145,6 +1145,7 @@ Règles strictes :
 - recommendedActivePico.p : mets OBLIGATOIREMENT p=true dès que la population comporte une pathologie, un symptôme ou une condition clinique ; mets p=false UNIQUEMENT si la population est purement démographique ou saine sans aucune pathologie (ex. adultes sains, population générale).
 - recommendedActivePico.c : mets c=false uniquement pour un comparateur passif (placebo, soins courants/usuels, absence d'exposition) et c=true pour tout comparateur actif nommé.
 - Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+- Clauses d'exclusion dans un axe positif (P, I, C, O) : formule uniquement les critères d'inclusion dans les champs texte p, i, c, o sans jamais y réécrire de mention "(exclusion: ...)" ou "(hors ...)" (les critères d'exclusion de population relèvent du dépouillement et sont déjà capturés depuis la question d'origine pour PROSPERO). Toute clause d'exclusion clinique résiduelle doit également être strictement ignorée lors de la génération des "atomicConcepts" des axes positifs (ne jamais l'émettre comme concept 'condition' ni comme concept atomique d'inclusion).
 ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
   * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
@@ -2681,7 +2682,8 @@ ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite (ex. >= 65 ans) est mentionné, classe-le en kind 'demographic' (conceptEn: "Aged"), sans émettre de check tag générique non demandé ("adultes", "humains").
 3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
 4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
-5. Pour tout axe non fourni dans la demande, renvoie null.
+5. Clauses d'exclusion dans un axe positif (P, I, C, O) : toute clause d'exclusion clinique résiduelle formulée dans un axe positif relève du dépouillement et doit être strictement ignorée ; ne jamais la transformer en concept 'condition' ni en aucun concept atomique d'inclusion.
+6. Pour tout axe non fourni dans la demande, renvoie null.
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
   const prompt = `Normalise les axes PICO/PECO suivants :
@@ -2821,6 +2823,42 @@ export function sanitizePicoConcept(text: string): string {
   }
 
   return cleanedChunks.join(', ');
+}
+
+const INLINE_EXCLUSION_MARKER_SOURCE =
+  "(?:hors(?!\\s+amm\\b)(?=\\s|$)|sauf(?=\\s|$)|excluant(?=\\s|$)|exclusions?\\s*:|excludes?\\s*:|[àa]\\s+l['’]exclusion(?:\\s+(?:de|du|des)(?=\\s)|\\s+d['’]|(?=\\s|$))|excluding(?=\\s|$)|excepting(?=\\s|$)|except(?=\\s|$)|other\\s+than(?=\\s|$))";
+
+const PAREN_INLINE_EXCLUSION_RE = new RegExp(
+  `\\(\\s*${INLINE_EXCLUSION_MARKER_SOURCE}(?:[^()]|\\([^()]*\\))*\\)`,
+  'gi'
+);
+
+const SEGMENT_INLINE_EXCLUSION_RE = new RegExp(
+  `(?:(?:\\s*[,;–—-]\\s*)|(?:^|\\s+))${INLINE_EXCLUSION_MARKER_SOURCE}(?:[^,;\\n()]|\\([^()]*\\))*`,
+  'gi'
+);
+
+/**
+ * Retire de façon déterministe les clauses d'exclusion clinique explicites incrustées
+ * dans un axe positif (P, I, C, O), ex. "(hors ...)", ", sauf ...", ", excluding ...".
+ * Préserve strictement "non", "sans", "without" ainsi que "hors AMM".
+ * Filet de sécurité : si le nettoyage vide la chaîne, renvoie la chaîne d'origine.
+ */
+export function stripInlineExclusionClauses(text: string): string {
+  const original = (text || '').trim();
+  if (!original) return '';
+
+  let cleaned = original.replace(PAREN_INLINE_EXCLUSION_RE, ' ');
+  cleaned = cleaned.replace(SEGMENT_INLINE_EXCLUSION_RE, '');
+
+  // Nettoyage des parenthèses vides, séparateurs orphelins et espaces multiples
+  cleaned = cleaned.replace(/\(\s*\)/g, ' ');
+  cleaned = cleaned.replace(/\s+([,;])/g, '$1');
+  cleaned = cleaned.replace(/([,;])(?:\s*[,;])+/g, '$1');
+  cleaned = cleaned.replace(/^[\s,;–—-]+|[\s,;–—-]+$/g, '');
+  cleaned = cleaned.replace(/\s{2,}/g, ' ').trim();
+
+  return cleaned.length > 0 ? cleaned : original;
 }
 
 export type StudyDesignType = 'rct' | 'observational' | 'review' | 'trial_registry' | 'other';

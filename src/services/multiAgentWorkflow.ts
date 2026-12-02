@@ -18,6 +18,7 @@ import {
   PicoAxisRoleRust
 } from './rustEngineService';
 import { resolveStructuredAxisMesh } from './meshDatabase';
+import { MAX_PUBMED_IMPORT_LIMIT } from './pubmedApi';
 import {
   StructuredAxis,
   CompiledAxisInventory,
@@ -43,6 +44,7 @@ import {
   getActiveProviderLabel,
   mapErrorToUserMessage,
   sanitizePicoConcept,
+  stripInlineExclusionClauses,
   inferDeterministicAxisQualification,
   stripIatrogenicTermsFromOutcome
 } from './localAiService';
@@ -67,6 +69,7 @@ export interface PicoInputs {
 }
 
 export interface PipelineSettings {
+  approach?: 'pico' | 'peco';
   strategy?: 'sensitive' | 'balanced' | 'specific';
   useTruncation?: boolean;
   noExplode?: boolean;
@@ -261,16 +264,30 @@ export async function runMultiAgentPipeline(
   const activeConcepts: Array<{ type: 'P' | 'I' | 'C' | 'O' | 'NOT'; label: string; text: string }> = [];
 
   if (activeBlocks.p && picoInputs.p?.trim()) {
-    activeConcepts.push({ type: 'P', label: 'Population', text: sanitizePicoConcept(picoInputs.p) });
+    activeConcepts.push({
+      type: 'P',
+      label: 'Population',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p))
+    });
   }
   if (activeBlocks.i && picoInputs.i?.trim()) {
-    activeConcepts.push({ type: 'I', label: 'Intervention', text: sanitizePicoConcept(picoInputs.i) });
+    activeConcepts.push({
+      type: 'I',
+      label: 'Intervention',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i))
+    });
   }
   if (activeBlocks.c && picoInputs.c?.trim()) {
-    activeConcepts.push({ type: 'C', label: 'Comparaison', text: sanitizePicoConcept(picoInputs.c) });
+    activeConcepts.push({
+      type: 'C',
+      label: 'Comparaison',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c))
+    });
   }
   if (activeBlocks.o && picoInputs.o?.trim()) {
-    const cleanOutcome = stripIatrogenicTermsFromOutcome(sanitizePicoConcept(picoInputs.o));
+    const cleanOutcome = stripIatrogenicTermsFromOutcome(
+      stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+    );
     if (cleanOutcome) {
       activeConcepts.push({ type: 'O', label: 'Outcome', text: cleanOutcome });
     }
@@ -472,7 +489,7 @@ export async function runMultiAgentPipeline(
 
   onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match, échantillon stratifié)...");
 
-  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
 
   const sampleNote =
     liveResult.articles.length > 0
@@ -873,7 +890,7 @@ export async function applyIncrementalPatchPipeline(
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases recompilées.');
 
   onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match)...");
-  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
   onStepProgress?.(
     4,
     'completed',

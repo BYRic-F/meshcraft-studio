@@ -420,6 +420,53 @@ export interface TranslationDictionary {
     readonly footerHintMissingAi: string;
     readonly enterStudioBtn: string;
   };
+  readonly prospero: {
+    readonly accordionTitle: string;
+    readonly badgeReady: string;
+    readonly badgeStale: string;
+    readonly badgeDeterministicOnly: string;
+    readonly prospectiveWarningTitle: string;
+    readonly prospectiveWarningBody: string;
+    readonly openProsperoBtn: string;
+    readonly copyAntecedentBtn: string;
+    readonly downloadPdfBtn: string;
+    readonly downloadingPdfBtn: string;
+    readonly generateAiBtn: string;
+    readonly regenerateAiBtn: string;
+    readonly generatingAiBtn: string;
+    readonly exportMdBtn: string;
+    readonly missingApiKeyWarning: string;
+    readonly staleDraftNotice: string;
+    readonly copyBtn: string;
+    readonly copiedBtn: string;
+    readonly copyListBtn: string;
+    readonly wordsUnit: string;
+    readonly aiPendingPlaceholder: string;
+    readonly optionalEmptyAfterAi: string;
+    readonly contextAdjustmentHint: string;
+    readonly teamInputLabel: string;
+    readonly sec1Title: string;
+    readonly sec2Title: string;
+    readonly sec3Title: string;
+    readonly sec4Title: string;
+    readonly sec4Body: string;
+    readonly sec5Title: string;
+    readonly sec5Body: string;
+    readonly sec6Title: string;
+    readonly sec7Title: string;
+    readonly sec7ExtractionNote: string;
+    readonly sec8Title: string;
+    readonly sec9Title: string;
+    readonly sec9RecommendationHint: string;
+    readonly sec10Title: string;
+    readonly sec11Title: string;
+    readonly sec11Body: string;
+    readonly sec12Title: string;
+    readonly sec12CoiNote: string;
+    readonly step3CrdLabel: string;
+    readonly step3CrdPlaceholder: string;
+    readonly step3CrdFormatHint: string;
+  };
   readonly footer: {
     readonly leftText: string;
     readonly rightText: string;
@@ -609,11 +656,11 @@ export const frDictionary: TranslationDictionary = {
     partialSuffix: '(partiel)',
     importRayyanBtn: 'Importer décisions',
     includeAiNotesLabel: 'Inclure les notes IA dans Rayyan',
-    partialPreviewBanner: 'Aperçu PubMed limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou exportez directement depuis PubMed.gov.',
+    partialPreviewBanner: 'Import PubMed limité à {loaded} / {total} notices. Pour un export PRISMA exhaustif, affinez votre équation à l\'Étape 2 ou importez un export PubMed.gov (.nbib / .csv).',
     openOnPubMedBtn: 'Ouvrir sur PubMed.gov',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
-    loadingCorpusLabel: 'Chargement des notices et résumés PubMed...',
+    loadingCorpusLabel: 'Chargement PubMed : {current} / {total} notices...',
     retryLoadBtn: 'Réessayer le chargement',
     expandPageAbstractsBtn: 'Déplier les résumés de la page',
     collapsePageAbstractsBtn: 'Replier les résumés de la page',
@@ -867,6 +914,53 @@ export const frDictionary: TranslationDictionary = {
     footerHintMissingAi: 'Renseignez les 3 accès requis (OpenAI, NCBI PubMed et HeTOP) pour accéder au studio.',
     enterStudioBtn: 'Accéder à MeSHcraft Studio'
   },
+  prospero: {
+    accordionTitle: 'Préparer l\'enregistrement PROSPERO (protocole en anglais & PDF)',
+    badgeReady: 'Dossier EN prêt',
+    badgeStale: 'Périmé - régénérer',
+    badgeDeterministicOnly: 'Déterministe + PDF prêts',
+    prospectiveWarningTitle: 'Alerte d\'enregistrement prospectif (dépouillement ou RoB déjà démarré)',
+    prospectiveWarningBody: 'PROSPERO interdit l\'enregistrement dès que l\'extraction des données a commencé. Déclarez exactement l\'avancement réel du jour dans la Section 10 et enregistrez avant toute extraction.',
+    openProsperoBtn: 'Ouvrir PROSPERO (antériorité)',
+    copyAntecedentBtn: 'Copier P + I',
+    downloadPdfBtn: 'Télécharger le PDF des équations',
+    downloadingPdfBtn: 'Génération PDF…',
+    generateAiBtn: 'Générer le dossier anglais (IA)',
+    regenerateAiBtn: 'Régénérer le dossier anglais (IA)',
+    generatingAiBtn: 'Traduction & structuration EN…',
+    exportMdBtn: 'Exporter le guide (.md)',
+    missingApiKeyWarning: 'Clé API OpenAI non configurée : le PDF des équations et les sections déterministes restent 100 % accessibles ; saisissez votre clé dans Paramètres & API pour générer la traduction anglaise IA.',
+    staleDraftNotice: 'Le PICO ou les équations ont été modifiés depuis la dernière génération du brouillon anglais : pensez à régénérer le dossier EN.',
+    copyBtn: 'Copier',
+    copiedBtn: 'Copié',
+    copyListBtn: 'Copier la liste',
+    wordsUnit: 'mots',
+    aiPendingPlaceholder: 'Cliquez sur « Générer le dossier anglais (IA) » pour pré-remplir ce champ en anglais conforme PROSPERO.',
+    optionalEmptyAfterAi: 'Aucune mention spécifique générée (champ optionnel sur PROSPERO)',
+    contextAdjustmentHint: 'Par défaut sans restriction géographique ou de lieu de soin - à adapter si votre revue cible un contexte précis',
+    teamInputLabel: 'À saisir par l\'équipe',
+    sec1Title: '1. Review title and basic details',
+    sec2Title: '2. Eligibility criteria',
+    sec3Title: '3. Similar reviews',
+    sec4Title: '4. Timeline of the review',
+    sec4Body: '[À saisir par l\'équipe] Date de démarrage prévue/réelle et date prévisionnelle de fin de la revue.',
+    sec5Title: '5. Availability of full protocol',
+    sec5Body: '[Décision équipe - 4 options PROSPERO] Aucun protocole rédigé / Protocole publié (DOI) / Uploader un protocole PDF / Protocole rédigé mais non disponible (justification 5–50 mots).',
+    sec6Title: '6. Searching and screening',
+    sec7Title: '7. Data collection process (Risk of Bias)',
+    sec7ExtractionNote: '[À saisir par l\'équipe] Préciser les variables extraites, le support (Excel/REDCap/Covidence), le double contrôle et l\'accès éventuel aux données individuelles (IPD).',
+    sec8Title: '8. Outcomes to be analysed',
+    sec9Title: '9. Planned data synthesis',
+    sec9RecommendationHint: 'Recommandé pour toute revue systématique sur PROSPERO (cocher « No formal data synthesis » déclenche un avertissement scoping review).',
+    sec10Title: '10. Current review stage & Publication',
+    sec11Title: '11. Review affiliation, funding and peer review',
+    sec11Body: '[À saisir par l\'équipe] Identifiants ORCID, Garant (Guarantor), affiliation institutionnelle (CHU/Faculté), financements éventuels et revue par les pairs.',
+    sec12Title: '12. Additional information & MeSH Headings',
+    sec12CoiNote: '[À saisir par l\'équipe] Déclaration des liens d\'intérêts (Conflicts of interest) de tous les membres.',
+    step3CrdLabel: 'N° PROSPERO',
+    step3CrdPlaceholder: 'CRD42026...',
+    step3CrdFormatHint: 'Format attendu : commence habituellement par "CRD" (non bloquant).'
+  },
   footer: {
     leftText: 'MeSHcraft Studio · Plateforme d\'ingénierie documentaire médicale & revues systématiques',
     rightText: 'Conforme PRISMA 2020, PRISMA-S & Cochrane Handbook · Thésaurus officiel HeTOP & NCBI Entrez'
@@ -1056,11 +1150,11 @@ export const enDictionary: TranslationDictionary = {
     partialSuffix: '(partial)',
     importRayyanBtn: 'Import decisions',
     includeAiNotesLabel: 'Include AI notes in Rayyan',
-    partialPreviewBanner: 'PubMed preview limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or export directly from PubMed.gov.',
+    partialPreviewBanner: 'PubMed import limited to {loaded} / {total} records. For an exhaustive PRISMA export, refine your query in Step 2 or import a PubMed.gov export (.nbib / .csv).',
     openOnPubMedBtn: 'Open on PubMed.gov',
     copyQueryBtn: 'Copy query',
     copiedLabel: 'Copied!',
-    loadingCorpusLabel: 'Loading PubMed records and abstracts...',
+    loadingCorpusLabel: 'Loading PubMed: {current} / {total} records...',
     retryLoadBtn: 'Retry loading',
     expandPageAbstractsBtn: 'Expand page abstracts',
     collapsePageAbstractsBtn: 'Collapse page abstracts',
@@ -1313,6 +1407,53 @@ export const enDictionary: TranslationDictionary = {
     footerHintReady: 'All 3 required credentials (OpenAI, NCBI PubMed, HeTOP) are configured.',
     footerHintMissingAi: 'Provide all 3 required credentials (OpenAI, NCBI PubMed, and HeTOP) to unlock the studio.',
     enterStudioBtn: 'Open MeSHcraft Studio'
+  },
+  prospero: {
+    accordionTitle: 'Prepare PROSPERO registration (English protocol & PDF)',
+    badgeReady: 'EN draft ready',
+    badgeStale: 'Outdated - regenerate',
+    badgeDeterministicOnly: 'Deterministic + PDF ready',
+    prospectiveWarningTitle: 'Prospective registration alert (screening or RoB already started)',
+    prospectiveWarningBody: 'PROSPERO forbids registration once data extraction has started. Report the exact real stage as of today in Section 10 and register before any extraction.',
+    openProsperoBtn: 'Open PROSPERO (prior check)',
+    copyAntecedentBtn: 'Copy P + I',
+    downloadPdfBtn: 'Download Search Strategy PDF',
+    downloadingPdfBtn: 'Generating PDF…',
+    generateAiBtn: 'Generate English draft (AI)',
+    regenerateAiBtn: 'Regenerate English draft (AI)',
+    generatingAiBtn: 'Translating & structuring EN…',
+    exportMdBtn: 'Export guide (.md)',
+    missingApiKeyWarning: 'OpenAI API key not configured: the Search Strategy PDF and deterministic sections remain 100% available; add your key in API Settings to generate the AI English draft.',
+    staleDraftNotice: 'PICO inputs or equations changed since this English draft was generated: consider regenerating it.',
+    copyBtn: 'Copy',
+    copiedBtn: 'Copied',
+    copyListBtn: 'Copy list',
+    wordsUnit: 'words',
+    aiPendingPlaceholder: 'Click "Generate English draft (AI)" to populate this PROSPERO-compliant English field.',
+    optionalEmptyAfterAi: 'No specific entry generated (optional field in PROSPERO)',
+    contextAdjustmentHint: 'Default with no geographic or healthcare setting restriction - adjust if your review targets a specific context',
+    teamInputLabel: 'Team input required',
+    sec1Title: '1. Review title and basic details',
+    sec2Title: '2. Eligibility criteria',
+    sec3Title: '3. Similar reviews',
+    sec4Title: '4. Timeline of the review',
+    sec4Body: '[To be completed by the review team] Actual/planned start date and anticipated completion date.',
+    sec5Title: '5. Availability of full protocol',
+    sec5Body: '[Team decision - 4 PROSPERO options] No protocol written / Published protocol (DOI) / Upload protocol PDF / Protocol written but not available (5–50 word justification).',
+    sec6Title: '6. Searching and screening',
+    sec7Title: '7. Data collection process (Risk of Bias)',
+    sec7ExtractionNote: '[To be completed by the review team] Specify extracted variables, data form (Excel/REDCap/Covidence), independent verification, and whether IPD will be sought.',
+    sec8Title: '8. Outcomes to be analysed',
+    sec9Title: '9. Planned data synthesis',
+    sec9RecommendationHint: 'Recommended for any systematic review on PROSPERO (selecting "No formal data synthesis" triggers a scoping review warning).',
+    sec10Title: '10. Current review stage & Publication',
+    sec11Title: '11. Review affiliation, funding and peer review',
+    sec11Body: '[To be completed by the review team] ORCID IDs, Guarantor, institutional affiliation, funding sources, and peer review status.',
+    sec12Title: '12. Additional information & MeSH Headings',
+    sec12CoiNote: '[To be completed by the review team] Conflicts of interest declaration for all review team members.',
+    step3CrdLabel: 'PROSPERO ID',
+    step3CrdPlaceholder: 'CRD42026...',
+    step3CrdFormatHint: 'Expected format: usually starts with "CRD" (non-blocking).'
   },
   footer: {
     leftText: 'MeSHcraft Studio · Evidence-Based Medicine & Systematic Review Platform',

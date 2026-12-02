@@ -34,7 +34,7 @@ import {
   selectPendingArticlesBatch,
   mergeScreenedArticleUpdate
 } from '../services/agentScreener';
-import { fetchExtendedPubMedArticles } from '../services/pubmedApi';
+import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../services/pubmedApi';
 import { parseRisContent } from '../services/risParserService';
 import {
   deduplicateAndMergeCorpus,
@@ -136,6 +136,8 @@ export interface PrismaFlowchartProps {
   readonly onBackToStep2?: () => void;
   readonly onGoToStep4?: () => void;
   readonly onBackToStep3?: () => void;
+  readonly prosperoId?: string;
+  readonly onProsperoIdChange?: (value: string) => void;
 }
 
 const PAGE_SIZE = 25;
@@ -162,7 +164,9 @@ export default function PrismaFlowchart({
   wizardMode = 'step3',
   onBackToStep2,
   onGoToStep4,
-  onBackToStep3
+  onBackToStep3,
+  prosperoId = '',
+  onProsperoIdChange
 }: PrismaFlowchartProps) {
   const { locale, t } = useTranslation();
   const [localArticles, setLocalArticles] = useState<ScreenedArticle[]>(() =>
@@ -265,7 +269,7 @@ export default function PrismaFlowchart({
     (pubmedBatchRawCount > 0
       ? pubmedBatchRawCount
       : articles.filter(a => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')).length);
-  const isPartialPreview = pubmedIdentified > 2500;
+  const isPartialPreview = pubmedIdentified > MAX_PUBMED_IMPORT_LIMIT;
   const isPubmedPartial = loadedPubmedCount > 0 && loadedPubmedCount < pubmedIdentified;
   const pubmedUnloadedCount = isPubmedPartial ? Math.max(0, pubmedIdentified - loadedPubmedCount) : 0;
   const loadedRawTotal =
@@ -277,7 +281,7 @@ export default function PrismaFlowchart({
   const fullTextAssessed = metrics.totalIncluded + metrics.totalMaybe;
   const includedFinal = metrics.totalIncluded;
 
-  // Chargement exhaustif à la demande (efetch XML par lots de 100) déclenché uniquement
+  // Chargement exhaustif à la demande (efetch XML par lots de 500, plafond 5 000) déclenché uniquement
   // lors de l'activation de l'Étape 3 pour une nouvelle pubmedQuery non encore chargée.
   // Garde-fou critique : si la revue a été restaurée (F5, « Reprendre » ou import .json)
   // avec des articles déjà peuplés pour cette requête, on synchronise loadedQueryRef sans ré-interroger PubMed.
@@ -298,9 +302,10 @@ export default function PrismaFlowchart({
     if (!isActive) return;
     if (loadedQueryRef.current === trimmedQuery && loadRetryToken === 0) return;
 
-    const targetToLoad = pubmedIdentified > 2500
-      ? 1000
-      : Math.min(2500, pubmedIdentified || (pubmedIdList?.length ?? realArticles.length));
+    const targetToLoad = Math.min(
+      MAX_PUBMED_IMPORT_LIMIT,
+      pubmedIdentified || (pubmedIdList?.length ?? realArticles.length)
+    );
 
     if (targetToLoad === 0) {
       loadedQueryRef.current = trimmedQuery;
@@ -821,7 +826,8 @@ export default function PrismaFlowchart({
       embaseQuery,
       cochraneQuery,
       locale,
-      includedDesignCounts
+      includedDesignCounts,
+      prosperoId: prosperoId.trim() || undefined
     }
   );
 
@@ -840,9 +846,10 @@ export default function PrismaFlowchart({
   // VUE ÉTAPE 3 : SÉLECTION DES ÉTUDES (TRI SUR TITRES/RÉSUMÉS & PONT RAYYAN)
   // ============================================================================
   if (wizardMode === 'step3') {
+    const numLocale = locale === 'en' ? 'en-US' : 'fr-FR';
     const partialBannerText = t.step3.partialPreviewBanner
-      .replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))
-      .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'));
+      .replace('{loaded}', (loadedPubmedCount || MAX_PUBMED_IMPORT_LIMIT).toLocaleString(numLocale))
+      .replace('{total}', pubmedIdentified.toLocaleString(numLocale));
     const next50Label = t.step3.runAiNext50Btn.replace('{n}', String(nextBatchSize || 50));
     const allPendingLabel = t.step3.runAiAllPendingBtn.replace('{n}', String(metrics.totalPending));
     const confirmAllLabel = t.step3.confirmAllTitle.replace('{n}', String(metrics.totalPending));
@@ -857,16 +864,40 @@ export default function PrismaFlowchart({
       <section className="space-y-5">
         {/* En-tête Étape 3 */}
         <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-              {t.step3.badge}
-            </span>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-              {t.step3.title}
-            </h1>
-            <p className="text-xs text-slate-500 max-w-2xl">
-              {t.step3.subtitle}
-            </p>
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+            <div className="space-y-1">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {t.step3.badge}
+              </span>
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                {t.step3.title}
+              </h1>
+              <p className="text-xs text-slate-500 max-w-2xl">
+                {t.step3.subtitle}
+              </p>
+            </div>
+
+            {onProsperoIdChange && (
+              <div className="w-full lg:w-72 shrink-0 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-700 block">
+                  {t.prospero.step3CrdLabel}
+                </label>
+                <input
+                  type="text"
+                  value={prosperoId}
+                  onChange={e => onProsperoIdChange(e.target.value)}
+                  placeholder={t.prospero.step3CrdPlaceholder}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-indigo-600 focus:outline-none"
+                />
+                {prosperoId.trim().length > 0 && !/^CRD/i.test(prosperoId.trim()) && (
+                  <p className="text-[10px] text-amber-700 leading-snug">
+                    {t.prospero.step3CrdFormatHint}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Barre d'actions scindée en 2 zones : Pré-dépouillement IA à gauche / Rayyan-Zotero à droite */}
@@ -1062,9 +1093,15 @@ export default function PrismaFlowchart({
               <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                 <span className="inline-flex items-center gap-2">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                  <span>{t.step3.loadingCorpusLabel}</span>
+                  <span>
+                    {t.step3.loadingCorpusLabel
+                      .replace('{current}', loadProgress.current.toLocaleString(numLocale))
+                      .replace('{total}', loadProgress.total.toLocaleString(numLocale))}
+                  </span>
                 </span>
-                <span className="font-mono">{loadProgress.current} / {loadProgress.total}</span>
+                <span className="font-mono">
+                  {Math.min(100, Math.round((loadProgress.current / Math.max(1, loadProgress.total)) * 100))}%
+                </span>
               </div>
               <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
                 <div
@@ -1089,7 +1126,7 @@ export default function PrismaFlowchart({
             </div>
           )}
 
-          {/* Bandeau d'aperçu partiel lorsque pubmedHits > 2 500 */}
+          {/* Bandeau d'import partiel lorsque pubmedHits > 5 000 */}
           {(isPartialPreview || isPubmedPartial) && !isLoadingCorpus && (
             <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2 leading-relaxed">

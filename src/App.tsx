@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Header, { WizardStepNumber } from './components/Header';
 import PicoForm from './components/PicoForm';
 import AgentStepper from './components/AgentStepper';
@@ -25,7 +25,7 @@ import {
 } from './services/queryPatchEngine';
 import { generatePrismaSummaryData } from './services/prismaReport';
 import { isHetopConfigured } from './services/hetopService';
-import { hasNcbiApiKey } from './services/pubmedApi';
+import { hasNcbiApiKey, MAX_PUBMED_IMPORT_LIMIT } from './services/pubmedApi';
 import {
   checkLocalAiStatus,
   LocalModelStatus,
@@ -41,6 +41,7 @@ import {
 import type { CompiledAxisInventory, StructuredAxis } from './types/structuredQuery';
 import type { ScreenedArticle } from './services/agentScreener';
 import type { CorpusDeduplicationStats, SourceImportBatch } from './services/studyRecordTypes';
+import type { ProsperoDraftRecord, ProsperoReviewProgress } from './services/prosperoService';
 import {
   SavedReviewSnapshot,
   listReviews,
@@ -126,6 +127,8 @@ function MeSHcraftStudioShell() {
   const [deduplicationStats, setDeduplicationStats] = useState<CorpusDeduplicationStats | undefined>(
     undefined
   );
+  const [prosperoId, setProsperoId] = useState<string>('');
+  const [prosperoDraft, setProsperoDraft] = useState<ProsperoDraftRecord | null>(null);
   const [hydratedQuery, setHydratedQuery] = useState<string>('');
 
   const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
@@ -301,9 +304,12 @@ function MeSHcraftStudioShell() {
     if (preview.patchProposal && resultData?.structuredAxes && resultData.structuredAxes.length > 0) {
       setIsRefiningAudit(true);
       try {
+        // Découplage strict : l'affinage modifie les axes de l'équation (structuredAxes / mappedBlocks),
+        // mais préserve intégralement le cadrage clinique initial saisi par l'utilisateur (`picoInputs`)
+        // pour PROSPERO et le rapport PRISMA (Sections A et B).
         const patchOutcome = await applyIncrementalPatchPipeline({
           currentResult: resultData,
-          picoInputs: preview.refinedPico,
+          picoInputs,
           settings: newSettings,
           proposal: preview.patchProposal,
           onStepProgress: (stepId: number, status: string, message: string) => {
@@ -316,7 +322,6 @@ function MeSHcraftStudioShell() {
         });
         setRefinementCount(nextCount);
         setLastNoOpPatchFingerprint(null);
-        setPicoInputs(preview.refinedPico);
         setSettings(newSettings);
         setResultData(patchOutcome.result);
         setScreenedArticles([]);
@@ -348,7 +353,6 @@ function MeSHcraftStudioShell() {
     if (!succeeded) {
       return false;
     }
-    setPicoInputs(preview.refinedPico);
     setSettings(newSettings);
     setRefinementCount(nextCount);
     return true;
@@ -378,7 +382,7 @@ function MeSHcraftStudioShell() {
       syncPayload?.compiledInventory ?? resultData.compiledInventory;
 
     try {
-      const live = await queryPubMedLive(newQuery, { maxResults: 2500, sort: 'relevance' });
+      const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
       const totalSynonyms = (effectiveBlocks || []).reduce(
         (acc, b) => acc + (b.entryTerms?.length || 0),
@@ -548,7 +552,9 @@ function MeSHcraftStudioShell() {
         screenedArticles,
         robEvaluations,
         ...(importBatches.length > 0 ? { importBatches: [...importBatches] } : {}),
-        ...(deduplicationStats ? { deduplicationStats } : {})
+        ...(deduplicationStats ? { deduplicationStats } : {}),
+        ...(prosperoId.trim() ? { prosperoId: prosperoId.trim() } : {}),
+        ...(prosperoDraft ? { prosperoDraft } : {})
       };
     },
     [
@@ -560,6 +566,8 @@ function MeSHcraftStudioShell() {
       robEvaluations,
       importBatches,
       deduplicationStats,
+      prosperoId,
+      prosperoDraft,
       settings,
       refinementCount
     ]
@@ -575,6 +583,8 @@ function MeSHcraftStudioShell() {
     setRobEvaluations({ ...snapshot.robEvaluations });
     setImportBatches(snapshot.importBatches ? [...snapshot.importBatches] : []);
     setDeduplicationStats(snapshot.deduplicationStats);
+    setProsperoId(snapshot.prosperoId || '');
+    setProsperoDraft(snapshot.prosperoDraft ?? null);
     const restoredQuery = (snapshot.resultData?.pubmedQuery || '').trim();
     setHydratedQuery(snapshot.screenedArticles.length > 0 && restoredQuery ? restoredQuery : '');
     setWizardStep(snapshot.resultData ? snapshot.wizardStep : 1);
@@ -633,6 +643,8 @@ function MeSHcraftStudioShell() {
     robEvaluations,
     importBatches,
     deduplicationStats,
+    prosperoId,
+    prosperoDraft,
     wizardStep,
     buildSnapshotPayload
   ]);
@@ -682,6 +694,8 @@ function MeSHcraftStudioShell() {
     setRobEvaluations({});
     setImportBatches([]);
     setDeduplicationStats(undefined);
+    setProsperoId('');
+    setProsperoDraft(null);
     setHydratedQuery('');
     setRefinementCount(0);
     setLastNoOpPatchFingerprint(null);
@@ -704,6 +718,20 @@ function MeSHcraftStudioShell() {
         deduplicationStats
       )
     : null;
+
+  const reviewProgress: ProsperoReviewProgress = useMemo(() => {
+    let totalScreened = 0;
+    for (const art of screenedArticles) {
+      if (art.status === 'included' || art.status === 'maybe' || art.status === 'excluded') {
+        totalScreened += 1;
+      }
+    }
+    return {
+      corpusLoadedCount: screenedArticles.length,
+      totalScreened,
+      robEvaluatedCount: Object.keys(robEvaluations).length
+    };
+  }, [screenedArticles, robEvaluations]);
 
   const isPatchStabilized = Boolean(
     resultData &&
@@ -788,6 +816,9 @@ function MeSHcraftStudioShell() {
               isUpdatingQuery={isUpdatingQuery}
               onBackToStep1={() => setWizardStep(1)}
               onGoToStep3={() => setWizardStep(3)}
+              reviewProgress={reviewProgress}
+              prosperoDraft={prosperoDraft}
+              onProsperoDraftChange={setProsperoDraft}
             />
           </div>
         )}
@@ -819,6 +850,8 @@ function MeSHcraftStudioShell() {
               onBackToStep2={() => setWizardStep(2)}
               onGoToStep4={() => setWizardStep(4)}
               onBackToStep3={() => setWizardStep(3)}
+              prosperoId={prosperoId}
+              onProsperoIdChange={setProsperoId}
             />
           </div>
         )}

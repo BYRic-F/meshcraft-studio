@@ -228,7 +228,8 @@ export function generateThesisMethodologyText(
   exclusionCriteria?: string[],
   cochraneQuery?: string,
   locale: PrismaReportLocale = 'fr',
-  includedDesignCounts?: Partial<Record<StudyDesignType, number>>
+  includedDesignCounts?: Partial<Record<StudyDesignType, number>>,
+  prosperoId?: string
 ): string {
   const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
@@ -382,10 +383,18 @@ export function generateThesisMethodologyText(
     ? `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées (${pendingScreening.toLocaleString('fr-FR')} en attente)`
     : `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées`;
 
+  const cleanProsperoId = (prosperoId || '').trim();
+  const prosperoHeaderLine = cleanProsperoId
+    ? `\nEnregistrement PROSPERO : ${cleanProsperoId}`
+    : '';
+  const prosperoSectionALine = cleanProsperoId
+    ? `\n• Enregistrement du protocole (PRISMA 2020, item 24) : PROSPERO [${cleanProsperoId}]`
+    : '';
+
   return `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
 Protocole méthodologique : Standards PRISMA 2020 & Guide Cochrane
-Date de réalisation : ${dateStr}
+Date de réalisation : ${dateStr}${prosperoHeaderLine}
 ========================================================================
 
 A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
@@ -394,7 +403,7 @@ A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
 • Intervention / Exposition (I/E) : ${pico.i || 'Non spécifiée'}
 • Comparateur (C)                 : ${pico.c || 'Sans restriction / Soins habituels / Placebo'}
 • Outcome (O)                     : ${pico.o || 'Critère de jugement principal et secondaire'}
-• Exclusion (NOT)                 : ${pico.not || 'Aucun critère clinique spécifique'}
+• Exclusion (NOT)                 : ${pico.not || 'Aucun critère clinique spécifique'}${prosperoSectionALine}
 
 Question de recherche formulée :
 "Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] comparé à [${pico.c || 'la prise en charge standard ou absence d\'exposition'}] sur [${pico.o || 'les critères de jugement'}] ?"
@@ -491,6 +500,7 @@ export interface PrismaReportContextInput {
   readonly meshDescriptorsUsed?: number;
   readonly locale?: PrismaReportLocale;
   readonly includedDesignCounts?: Partial<Record<StudyDesignType, number>>;
+  readonly prosperoId?: string;
 }
 
 export function generatePrismaReportText(
@@ -597,8 +607,13 @@ export function generatePrismaReportText(
     ? `3. Références examinées sur titre/résumé : ${stats.screened} (${pendingScreening} en attente)`
     : `3. Références examinées sur titre/résumé : ${stats.screened}`;
 
+  const cleanProsperoId = (context?.prosperoId || '').trim();
+  const topProsperoHeaderLine = cleanProsperoId
+    ? `\nEnregistrement PROSPERO : ${cleanProsperoId}`
+    : '';
+
   return `========================================================================
-RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
+RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE${topProsperoHeaderLine}
 ========================================================================
 
 ÉQUATION DE RECHERCHE PRINCIPALE (PUBMED) :
@@ -624,6 +639,7 @@ ${generateThesisMethodologyText(
     undefined,
     context?.cochraneQuery,
     locale,
-    context?.includedDesignCounts
+    context?.includedDesignCounts,
+    cleanProsperoId || undefined
   )}`;
 }

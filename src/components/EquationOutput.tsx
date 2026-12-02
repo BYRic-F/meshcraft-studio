@@ -37,6 +37,8 @@ import {
   shouldDisplayStrategyConverged
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
+import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
+import ProsperoPrepPanel from './ProsperoPrepPanel';
 import { useTranslation } from '../i18n';
 
 export interface QuerySyncPayload {
@@ -81,6 +83,9 @@ export interface EquationOutputProps {
   readonly isUpdatingQuery?: boolean;
   readonly onBackToStep1?: () => void;
   readonly onGoToStep3?: () => void;
+  readonly reviewProgress?: ProsperoReviewProgress;
+  readonly prosperoDraft?: ProsperoDraftRecord | null;
+  readonly onProsperoDraftChange?: (draft: ProsperoDraftRecord | null) => void;
 }
 
 export default function EquationOutput({
@@ -97,7 +102,10 @@ export default function EquationOutput({
   onUpdatePubMedQuery,
   isUpdatingQuery,
   onBackToStep1,
-  onGoToStep3
+  onGoToStep3,
+  reviewProgress,
+  prosperoDraft,
+  onProsperoDraftChange
 }: EquationOutputProps) {
   const { t } = useTranslation();
   const [activeDbTab, setActiveDbTab] = useState<'pubmed' | 'embase' | 'cochrane'>('pubmed');
@@ -1340,6 +1348,25 @@ export default function EquationOutput({
           </div>
         )}
       </div>
+
+      {/* Accordéon replié par défaut : Préparation d'enregistrement PROSPERO 2025/2026 & PDF */}
+      <ProsperoPrepPanel
+        picoInputs={picoInputs || { p: '', i: '', c: '', o: '', not: '' }}
+        settings={settings}
+        mappedBlocks={editableBlocks}
+        pubmedQuery={customPubMedQuery || resultData.pubmedQuery || ''}
+        embaseQuery={customEmbaseQuery || resultData.embaseQuery || ''}
+        cochraneQuery={customCochraneQuery || resultData.cochraneQuery || ''}
+        reviewProgress={
+          reviewProgress ?? {
+            corpusLoadedCount: 0,
+            totalScreened: 0,
+            robEvaluatedCount: 0
+          }
+        }
+        prosperoDraft={prosperoDraft}
+        onProsperoDraftChange={onProsperoDraftChange}
+      />
 
       {/* Navigation bas de page (Retour Étape 1 / Continuer vers Étape 3) */}
       <div className="flex items-center justify-between pt-2">

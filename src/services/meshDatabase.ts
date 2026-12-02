@@ -1071,6 +1071,92 @@ async function resolveConceptGroupInternal(
   };
 }
 
+function mergeUniqueTermsCaseInsensitive(
+  base: readonly string[],
+  extra: readonly string[]
+): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const term of [...base, ...extra]) {
+    const trimmed = term.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
+function buildIntraAxisDedupKey(group: ConceptGroup): string | null {
+  const normalizeList = (items: readonly string[]): string[] =>
+    Array.from(
+      new Set(
+        items
+          .map((item) => item.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      )
+    ).sort();
+
+  const meshKey = normalizeList(group.meshDescriptors);
+  if (meshKey.length > 0) {
+    return `mesh:${meshKey.join('|')}`;
+  }
+
+  const scrKey = normalizeList(group.scrTerms);
+  if (scrKey.length > 0) {
+    return `scr:${scrKey.join('|')}`;
+  }
+
+  const freeKey = normalizeList(group.freeTermsEn);
+  if (freeKey.length > 0) {
+    return `free:${freeKey.join('|')}`;
+  }
+
+  return null;
+}
+
+/**
+ * Fusionne les groupes non exclus d'un même axe qui partagent exactement la même
+ * clé canonique (liste triée normalisée de descripteurs MeSH avec qualificatifs éventuels,
+ * sinon termes SCR / texte libre [tiab]), en conservant le premier groupe et en faisant
+ * l'union dédoublonnée (insensible à la casse) des termes [tiab] / synonymes.
+ */
+export function deduplicateIntraAxisGroups(groups: ConceptGroup[]): ConceptGroup[] {
+  const result: ConceptGroup[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const group of groups) {
+    if (group.excludedByCochraneDefault) {
+      result.push(group);
+      continue;
+    }
+
+    const key = buildIntraAxisDedupKey(group);
+    if (!key) {
+      result.push(group);
+      continue;
+    }
+
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, result.length);
+      result.push(group);
+    } else {
+      const existing = result[existingIdx];
+      result[existingIdx] = {
+        ...existing,
+        scrTerms: mergeUniqueTermsCaseInsensitive(existing.scrTerms, group.scrTerms),
+        freeTermsEn: mergeUniqueTermsCaseInsensitive(existing.freeTermsEn, group.freeTermsEn),
+        ...(existing.lockedByUser || group.lockedByUser ? { lockedByUser: true } : {})
+      };
+    }
+  }
+
+  return result;
+}
+
 /**
  * Résout un axe PICO/PECO complet en `StructuredAxis` (groupes atomiques isolés,
  * logique `AND`/`OR` inter-groupes, report démographique Cochrane sur P, SCR NLM)
@@ -1184,7 +1270,7 @@ async function resolveStructuredAxisMeshInternal(
   }
 
   let interGroupOperator: 'AND' | 'OR' = 'OR';
-  let finalGroups: ConceptGroup[] = groupResults.map((r) => r.group);
+  let finalGroups: ConceptGroup[] = deduplicateIntraAxisGroups(groupResults.map((r) => r.group));
 
   if (effectiveAxis === 'P') {
     const isEmittableGroup = (g: ConceptGroup): boolean =>
@@ -1249,13 +1335,11 @@ async function resolveStructuredAxisMeshInternal(
   };
 
   // Construction du `MeshDetails` rétrocompatible à partir des groupes actifs (non exclus par Cochrane)
-  const activeIndices = finalGroups
-    .map((g, idx) => (!g.excludedByCochraneDefault ? idx : -1))
-    .filter((idx) => idx >= 0);
-  const retainedResults =
-    activeIndices.length > 0
-      ? activeIndices.map((idx) => groupResults[idx])
-      : groupResults;
+  const groupResultById = new Map<string, ResolvedConceptGroupResult>(
+    groupResults.map((r) => [r.group.id, r])
+  );
+  const activeGroups = finalGroups.filter((g) => !g.excludedByCochraneDefault);
+  const retainedGroups = activeGroups.length > 0 ? activeGroups : finalGroups;
 
   const foundDescriptors: MeshDescriptorItem[] = [];
   const seenDescriptorIds = new Set<string>();
@@ -1267,10 +1351,9 @@ async function resolveStructuredAxisMeshInternal(
   const unresolvedMeshTermsSet = new Set<string>();
   let firstScopeNote: string | undefined;
 
-  for (let i = 0; i < retainedResults.length; i++) {
-    const res = retainedResults[i];
-    const g = finalGroups[activeIndices.length > 0 ? activeIndices[i] : i];
-    if (!firstScopeNote && res.scopeNote) {
+  for (const g of retainedGroups) {
+    const res = groupResultById.get(g.id);
+    if (!firstScopeNote && res?.scopeNote) {
       firstScopeNote = res.scopeNote;
     }
 
@@ -1297,14 +1380,16 @@ async function resolveStructuredAxisMeshInternal(
     for (const free of g.freeTermsEn) {
       mergedEntryTerms.add(free);
     }
-    for (const t of res.nlmEntryTerms) {
-      mergedEntryTerms.add(t);
-    }
-    for (const t of res.truncationTerms) {
-      mergedTruncations.add(t);
-    }
-    for (const u of res.unresolvedMeshTerms) {
-      unresolvedMeshTermsSet.add(u);
+    if (res) {
+      for (const t of res.nlmEntryTerms) {
+        mergedEntryTerms.add(t);
+      }
+      for (const t of res.truncationTerms) {
+        mergedTruncations.add(t);
+      }
+      for (const u of res.unresolvedMeshTerms) {
+        unresolvedMeshTermsSet.add(u);
+      }
     }
   }
 
@@ -1331,11 +1416,8 @@ async function resolveStructuredAxisMeshInternal(
     };
   } else if (mergedScrTerms.size > 0) {
     const scrList = Array.from(mergedScrTerms);
-    const firstScrGroup = retainedResults.find((_, idx) => {
-      const g = finalGroups[activeIndices.length > 0 ? activeIndices[idx] : idx];
-      return g.resolutionState === 'supplementary_concept';
-    });
-    const label = firstScrGroup?.group.conceptEn || scrList[0];
+    const firstScrGroup = retainedGroups.find((g) => g.resolutionState === 'supplementary_concept');
+    const label = firstScrGroup?.conceptEn || scrList[0];
     const titleCase = formatTitleCase(label);
     meshDetails = {
       descriptor: titleCase,
@@ -1349,7 +1431,7 @@ async function resolveStructuredAxisMeshInternal(
       ...(firstScopeNote ? { scopeNote: firstScopeNote } : {})
     };
   } else if (mergedEntryTerms.size > 0) {
-    const firstValidGroup = retainedResults[0]?.group;
+    const firstValidGroup = retainedGroups[0];
     const primaryLabel = firstValidGroup?.conceptEn || Array.from(mergedEntryTerms)[0];
     const titleCase = formatTitleCase(primaryLabel);
     const freeEntryTerms = Array.from(mergedEntryTerms).filter(
