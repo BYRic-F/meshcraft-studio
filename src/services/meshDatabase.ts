@@ -90,11 +90,12 @@ export async function fetchNcbiMeshWithBackoff(
   maxRetries = 3,
   postParams?: Record<string, string>
 ): Promise<Response> {
-  const minIntervalMs = getNcbiApiKey() ? 110 : 340;
+  const apiKey = getNcbiApiKey();
+  const minIntervalMs = apiKey ? 110 : 340;
   const encodedBody = postParams ? buildNcbiPostBody(postParams) : undefined;
   const sep = url.includes('?') ? '&' : '?';
   const candidateGetUrl = encodedBody !== undefined ? `${url}${sep}${encodedBody}` : url;
-  const usePost = encodedBody !== undefined && candidateGetUrl.length >= 1800;
+  const usePost = encodedBody !== undefined && (Boolean(apiKey) || candidateGetUrl.length >= 1800);
   const targetUrl = usePost ? url : candidateGetUrl;
   const buildInit = (): RequestInit =>
     usePost

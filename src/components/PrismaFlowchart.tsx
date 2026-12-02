@@ -55,7 +55,7 @@ import {
 import {
   Rob2ArticleEvaluation,
   StudyDesignType,
-  aiEvaluateBatchRoB2,
+  runRoB2BatchEvaluationIsolated,
   selectUnassessedRobBatch,
   PRISMA_EXCLUSION_CATEGORY_KEYS,
   PRISMA_EXCLUSION_LABELS_FR,
@@ -760,24 +760,18 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     const controller = new AbortController();
     robAbortRef.current = controller;
 
-    const batchSize = 20;
     let totalEvaluated = 0;
-    let wasCancelled = false;
 
     try {
       setRobProgress({ current: 0, total: toEvaluate.length });
-      for (let i = 0; i < toEvaluate.length; i += batchSize) {
-        if (cancelRobRef.current || controller.signal.aborted || sessionIdRef.current !== activeSession) {
-          wasCancelled = true;
-          break;
-        }
-        const batch = toEvaluate.slice(i, i + batchSize);
-        const results = await aiEvaluateBatchRoB2(batch, controller.signal);
-        if (sessionIdRef.current !== activeSession || controller.signal.aborted) {
-          wasCancelled = true;
-          break;
-        }
-        if (results && results.size > 0) {
+      const outcome = await runRoB2BatchEvaluationIsolated(toEvaluate, {
+        batchSize: 20,
+        concurrency: 2,
+        abortSignal: controller.signal,
+        onBatchComplete: (results) => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) {
+            return;
+          }
           totalEvaluated += results.size;
           setRobEvaluations(prev => {
             const next = { ...prev };
@@ -789,23 +783,36 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
             }
             return next;
           });
+        },
+        onProgress: (current, total) => {
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setRobProgress({ current, total });
+          }
         }
-        setRobProgress({
-          current: Math.min(i + batch.length, toEvaluate.length),
-          total: toEvaluate.length
-        });
-      }
+      });
 
       if (sessionIdRef.current !== activeSession) return;
-      if (wasCancelled) {
+      if (outcome.aborted || cancelRobRef.current || controller.signal.aborted) {
         setFeedbackBanner({
           kind: 'info',
           text: t.step4.robStoppedFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else if (outcome.failedBatches > 0 && totalEvaluated > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.robPartialFeedback
+            .replace('{n}', String(totalEvaluated))
+            .replace('{failed}', String(outcome.failedBatches))
         });
       } else if (totalEvaluated > 0) {
         setFeedbackBanner({
           kind: 'success',
           text: t.step4.robDoneFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else if (outcome.failedBatches > 0) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: t.step4.robFailedFeedback
         });
       }
     } catch (err: unknown) {

@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "test:watch": "vitest",
     "test:eval": "vitest run --config vitest.eval.config.ts",
     "test:benchmark": "vitest run --config vitest.benchmark.config.ts",

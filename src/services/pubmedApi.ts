@@ -102,7 +102,7 @@ export async function testNcbiConnection(apiKey: string): Promise<NcbiConnection
 
   const startMs = Date.now();
   try {
-    const params = new URLSearchParams({
+    const body = new URLSearchParams({
       db: 'pubmed',
       retmode: 'json',
       tool: 'MeshCraftStudio',
@@ -110,8 +110,13 @@ export async function testNcbiConnection(apiKey: string): Promise<NcbiConnection
       api_key: cleanKey
     });
     const res = await fetch(
-      `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi?${params.toString()}`,
-      { signal: AbortSignal.timeout(8000) }
+      'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: AbortSignal.timeout(8000)
+      }
     );
     const latencyMs = Math.max(1, Date.now() - startMs);
 
@@ -241,18 +246,35 @@ async function fetchNcbi(
   const useDevProxy = isBrowser && Boolean(import.meta.env?.DEV);
   const apiKey = getNcbiApiKey();
   const minInterval = apiKey ? 120 : 350;
-  const isPost = Boolean(postParams);
 
-  const requestPath = isPost ? endpoint : appendNcbiParams(endpoint);
+  let effectiveEndpoint = endpoint;
+  let effectivePostParams = postParams;
+  if (!effectivePostParams && apiKey && endpoint.includes('?')) {
+    const qIdx = endpoint.indexOf('?');
+    effectiveEndpoint = endpoint.slice(0, qIdx);
+    const parsed = new URLSearchParams(endpoint.slice(qIdx + 1));
+    const extracted: Record<string, string> = {};
+    parsed.forEach((v, k) => {
+      extracted[k] = v;
+    });
+    effectivePostParams = extracted;
+  }
+
+  const shouldForcePost = forcePost || Boolean(apiKey);
+  const isPost = Boolean(effectivePostParams) || Boolean(apiKey);
+
+  const requestPath = isPost ? effectiveEndpoint : appendNcbiParams(effectiveEndpoint);
   const proxyUrl = `/ncbi-api/${requestPath}`;
   const directUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/${requestPath}`;
 
   let encodedPostBody: string | undefined;
   let getUrlWithParams: string | undefined;
-  if (postParams) {
+  if (isPost) {
     const bodyParams = new URLSearchParams();
-    for (const [k, v] of Object.entries(postParams)) {
-      bodyParams.set(k, v);
+    if (effectivePostParams) {
+      for (const [k, v] of Object.entries(effectivePostParams)) {
+        bodyParams.set(k, v);
+      }
     }
     if (!bodyParams.has('retmode')) {
       bodyParams.set('retmode', 'json');
@@ -265,7 +287,7 @@ async function fetchNcbi(
     encodedPostBody = bodyParams.toString();
     const sep = directUrl.includes('?') ? '&' : '?';
     const candidateGetUrl = `${directUrl}${sep}${encodedPostBody}`;
-    if (!forcePost && candidateGetUrl.length < 1800) {
+    if (!shouldForcePost && candidateGetUrl.length < 1800) {
       getUrlWithParams = candidateGetUrl;
     }
   }

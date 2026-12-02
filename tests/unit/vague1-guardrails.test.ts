@@ -837,9 +837,12 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
 
       vi.stubGlobal(
         'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
-          if (url.includes('invalid-ncbi-key')) {
+          expect(url).not.toContain('api_key=');
+          expect(init?.method).toBe('POST');
+          const bodyStr = String(init?.body ?? '');
+          if (bodyStr.includes('invalid-ncbi-key')) {
             return new Response(JSON.stringify({ error: 'API key invalid' }), { status: 400 });
           }
           return jsonResponse({ einforesult: { dbinfo: { dbname: 'pubmed' } } });

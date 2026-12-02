@@ -63,6 +63,119 @@ export interface OpenAiUsage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  prompt_tokens_details?: {
+    readonly cached_tokens?: number;
+  };
+  completion_tokens_details?: {
+    readonly reasoning_tokens?: number;
+  };
+}
+
+export interface SessionOpenAiUsageSummary {
+  readonly callCount: number;
+  readonly promptTokens: number;
+  readonly cachedTokens: number;
+  readonly completionTokens: number;
+  readonly reasoningTokens: number;
+  readonly totalTokens: number;
+  readonly byModel: Readonly<Record<string, {
+    readonly calls: number;
+    readonly promptTokens: number;
+    readonly cachedTokens: number;
+    readonly completionTokens: number;
+    readonly reasoningTokens: number;
+  }>>;
+}
+
+let sessionUsageState: {
+  callCount: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  byModel: Record<string, {
+    calls: number;
+    promptTokens: number;
+    cachedTokens: number;
+    completionTokens: number;
+    reasoningTokens: number;
+  }>;
+} = {
+  callCount: 0,
+  promptTokens: 0,
+  cachedTokens: 0,
+  completionTokens: 0,
+  reasoningTokens: 0,
+  totalTokens: 0,
+  byModel: {}
+};
+
+function recordSessionOpenAiUsage(modelUsed: string, usage?: OpenAiUsage): void {
+  if (!usage) return;
+  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+  const reasoning = usage.completion_tokens_details?.reasoning_tokens ?? 0;
+  sessionUsageState.callCount += 1;
+  sessionUsageState.promptTokens += usage.prompt_tokens;
+  sessionUsageState.cachedTokens += cached;
+  sessionUsageState.completionTokens += usage.completion_tokens;
+  sessionUsageState.reasoningTokens += reasoning;
+  sessionUsageState.totalTokens += usage.total_tokens;
+
+  const prev = sessionUsageState.byModel[modelUsed] ?? {
+    calls: 0,
+    promptTokens: 0,
+    cachedTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0
+  };
+  sessionUsageState.byModel[modelUsed] = {
+    calls: prev.calls + 1,
+    promptTokens: prev.promptTokens + usage.prompt_tokens,
+    cachedTokens: prev.cachedTokens + cached,
+    completionTokens: prev.completionTokens + usage.completion_tokens,
+    reasoningTokens: prev.reasoningTokens + reasoning
+  };
+}
+
+/**
+ * Retourne un instantané immuable de la consommation OpenAI de la session courante (FinOps).
+ */
+export function getSessionOpenAiUsage(): SessionOpenAiUsageSummary {
+  const byModelCopy: Record<string, {
+    readonly calls: number;
+    readonly promptTokens: number;
+    readonly cachedTokens: number;
+    readonly completionTokens: number;
+    readonly reasoningTokens: number;
+  }> = {};
+  for (const [model, stats] of Object.entries(sessionUsageState.byModel)) {
+    byModelCopy[model] = { ...stats };
+  }
+  return {
+    callCount: sessionUsageState.callCount,
+    promptTokens: sessionUsageState.promptTokens,
+    cachedTokens: sessionUsageState.cachedTokens,
+    completionTokens: sessionUsageState.completionTokens,
+    reasoningTokens: sessionUsageState.reasoningTokens,
+    totalTokens: sessionUsageState.totalTokens,
+    byModel: byModelCopy
+  };
+}
+
+/**
+ * Réinitialise les compteurs FinOps de la session (utile en tests unitaires ou nouvelle session).
+ */
+export function resetSessionOpenAiUsage(): void {
+  sessionUsageState = {
+    callCount: 0,
+    promptTokens: 0,
+    cachedTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    byModel: {}
+  };
 }
 
 export interface OpenAiJsonSchemaSpec {
@@ -81,6 +194,7 @@ export interface OpenAiStructuredCallParams {
   readonly maxCompletionTokens?: number;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
+  readonly promptCacheKey?: string;
 }
 
 export interface OpenAiStructuredResult<T> {
@@ -185,10 +299,33 @@ function parseUsage(raw: unknown): OpenAiUsage | undefined {
     typeof u.completion_tokens === 'number' &&
     typeof u.total_tokens === 'number'
   ) {
+    const rawPromptDetails =
+      u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object'
+        ? (u.prompt_tokens_details as Record<string, unknown>)
+        : null;
+    const rawCompletionDetails =
+      u.completion_tokens_details && typeof u.completion_tokens_details === 'object'
+        ? (u.completion_tokens_details as Record<string, unknown>)
+        : null;
+    const cachedTokens =
+      rawPromptDetails && typeof rawPromptDetails.cached_tokens === 'number'
+        ? rawPromptDetails.cached_tokens
+        : undefined;
+    const reasoningTokens =
+      rawCompletionDetails && typeof rawCompletionDetails.reasoning_tokens === 'number'
+        ? rawCompletionDetails.reasoning_tokens
+        : undefined;
+
     return {
       prompt_tokens: u.prompt_tokens,
       completion_tokens: u.completion_tokens,
-      total_tokens: u.total_tokens
+      total_tokens: u.total_tokens,
+      ...(cachedTokens !== undefined
+        ? { prompt_tokens_details: { cached_tokens: cachedTokens } }
+        : {}),
+      ...(reasoningTokens !== undefined
+        ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
+        : {})
     };
   }
   return undefined;
@@ -205,6 +342,7 @@ export async function callOpenAiChatRaw(params: {
   readonly maxCompletionTokens?: number;
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
+  readonly promptCacheKey?: string;
 }): Promise<{ readonly rawText: string; readonly usage?: OpenAiUsage; readonly modelUsed: string }> {
   if (params.abortSignal?.aborted) throw createAbortError();
   const cleanKey = cleanApiKey(params.apiKey);
@@ -253,6 +391,9 @@ export async function callOpenAiChatRaw(params: {
     if (resolvedEffort) {
       requestBody.reasoning_effort = resolvedEffort;
     }
+    if (params.promptCacheKey && params.promptCacheKey.trim().length > 0) {
+      requestBody.prompt_cache_key = params.promptCacheKey.trim().slice(0, 64);
+    }
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (params.abortSignal?.aborted) throw createAbortError();
@@ -272,9 +413,11 @@ export async function callOpenAiChatRaw(params: {
             choices?: Array<{ message?: { content?: string | null } }>;
             usage?: unknown;
           };
+          const parsedUsage = parseUsage(payload?.usage);
+          recordSessionOpenAiUsage(currentModel, parsedUsage);
           return {
             rawText: payload?.choices?.[0]?.message?.content ?? '',
-            usage: parseUsage(payload?.usage),
+            usage: parsedUsage,
             modelUsed: currentModel
           };
         }
@@ -403,7 +546,7 @@ export async function testOpenAiConnection(
         ? 'Le serveur OpenAI a mis trop de temps à répondre (délai dépassé).'
         : lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')
           ? 'Connexion réseau interrompue ou serveur OpenAI injoignable.'
-          : raw.replace(/^Error:\s*/i, '');
+          : 'Impossible de joindre le serveur OpenAI. Vérifiez votre connexion et votre clé API.';
     return { ok: false, latencyMs, message };
   }
 }

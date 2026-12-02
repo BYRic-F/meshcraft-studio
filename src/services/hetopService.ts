@@ -1,5 +1,6 @@
 import type { MeshDetails } from './rustEngineService';
 import { notifyHetopCacheInvalidators } from './pubmedApi';
+import { redactSecretPatterns } from './openAiClient';
 
 /**
  * Service d'intégration officiel HeTOP (Health Terminology / Ontology Portal)
@@ -88,6 +89,19 @@ export function isHetopConfigured(): boolean {
 }
 
 /**
+ * Encode des identifiants Basic Auth en UTF-8 avant conversion Base64 (évite `InvalidCharacterError` sur `btoa`
+ * si l'identifiant ou le mot de passe contient des caractères accentués ou non Latin-1).
+ */
+export function encodeBasicAuthUtf8(username: string, password: string): string {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `Basic ${btoa(binary)}`;
+}
+
+/**
  * Teste la validité des identifiants HeTOP auprès du serveur CISMeF
  */
 export async function testHetopConnection(user?: string, pass?: string): Promise<{ success: boolean; message: string }> {
@@ -97,7 +111,7 @@ export async function testHetopConnection(user?: string, pass?: string): Promise
   }
 
   try {
-    const authHeader = 'Basic ' + btoa(`${creds.username}:${creds.password}`);
+    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
     // Recherche de test sur un concept fondamental (asthme)
     const url = `/api/hetop/searchConcepts/asthme/fr/*`;
     const res = await fetch(url, {
@@ -122,8 +136,12 @@ export async function testHetopConnection(user?: string, pass?: string): Promise
       message: `Connexion réussie au serveur CISMeF HeTOP (${data?.totalResults || 'Concepts'} indexés).` 
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Serveur injoignable';
-    return { success: false, message: `Erreur de connexion : ${message}` };
+    const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err)).toLowerCase();
+    const message =
+      raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')
+        ? 'Le serveur HeTOP a mis trop de temps à répondre (délai dépassé).'
+        : 'Impossible de joindre le serveur HeTOP. Vérifiez votre connexion ou vos identifiants.';
+    return { success: false, message };
   }
 }
 
@@ -154,7 +172,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
   }
 
   try {
-    const authHeader = 'Basic ' + btoa(`${creds.username}:${creds.password}`);
+    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
     const url = `/api/hetop/searchConcepts/${encodeURIComponent(cleanTerm)}/fr/*`;
 
     const res = await fetch(url, {

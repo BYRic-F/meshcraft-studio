@@ -88,6 +88,9 @@ export interface EquationOutputProps {
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
   readonly isUpdatingQuery?: boolean;
+  readonly onRunAiAudit?: () => void | Promise<void>;
+  readonly isRunningAiAudit?: boolean;
+  readonly isAiAuditStale?: boolean;
   readonly onBackToStep1?: () => void;
   readonly onGoToStep3?: () => void;
   readonly reviewProgress?: ProsperoReviewProgress;
@@ -110,6 +113,9 @@ export default function EquationOutput({
   onUpdatePubMedQuery,
   onUpdateSecondaryQuery,
   isUpdatingQuery,
+  onRunAiAudit,
+  isRunningAiAudit = false,
+  isAiAuditStale = false,
   onBackToStep1,
   onGoToStep3,
   reviewProgress,
@@ -1252,15 +1258,36 @@ export default function EquationOutput({
               )}
 
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    {t.step2.auditObservationsTitle}
-                  </h3>
-                  {resultData.critiqueReport.evaluatorModel && (
-                    <span className="text-[11px] font-medium text-slate-500">
-                      {resultData.critiqueReport.evaluatorModel}
-                    </span>
-                  )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      {t.step2.auditObservationsTitle}
+                    </h3>
+                    {isAiAuditStale && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium">
+                        <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span>{t.step2.aiAuditStaleHint}</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {resultData.critiqueReport.evaluatorModel && (
+                      <span className="text-[11px] font-medium text-slate-500">
+                        {resultData.critiqueReport.evaluatorModel}
+                      </span>
+                    )}
+                    {onRunAiAudit && (
+                      <button
+                        type="button"
+                        disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                        onClick={() => void onRunAiAudit()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
+                        <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">

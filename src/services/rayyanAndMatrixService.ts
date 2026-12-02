@@ -633,6 +633,22 @@ export function exportReadingMatrixCsv(rows: readonly ReadingMatrixRow[]): strin
 }
 
 /**
+ * Échappe une cellule de tableau Markdown afin d'empêcher toute rupture de colonne (`|`, sauts de ligne),
+ * toute injection HTML (`<`, `>`) et toute injection d'image/lien actif (`![]()`, `javascript:`, `vbscript:`, `data:`).
+ */
+export function escapeMarkdownTableCell(value: string): string {
+  return String(value ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '[$1]')
+    .replace(/\[([^\]]*)\]\(\s*(?:javascript|vbscript|data)\s*:[^)]*\)/gi, '$1')
+    .replace(/\b(?:javascript|vbscript|data)\s*:/gi, 'blocked:')
+    .trim();
+}
+
+/**
  * Exporte la Matrice de Synthèse au format tableau Markdown pour intégration directe dans un chapitre Résultats de thèse.
  */
 export function exportReadingMatrixMarkdown(rows: readonly ReadingMatrixRow[]): string {
@@ -641,10 +657,14 @@ export function exportReadingMatrixMarkdown(rows: readonly ReadingMatrixRow[]): 
   }
   const header = '| Référence | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | Risque de biais |\n| :--- | :--- | :--- | :--- | :--- |';
   const body = rows.map(r => {
-    const cleanSummary = r.abstractSummary.replace(/\|/g, '/').replace(/\r?\n/g, ' ');
-    const statusLabel = r.screeningStatus === 'included' ? 'Incluse' : 'À vérifier';
-    const robLabel = formatRobFrenchLabel(r.riskOfBiasOverall);
-    return `| ${r.identifierLabel} | **${r.firstAuthorYear}** (_${r.journal}_) | ${r.studyDesignLabel} · ${statusLabel} | ${cleanSummary} | ${robLabel} |`;
+    const cleanId = escapeMarkdownTableCell(r.identifierLabel);
+    const cleanAuthorYear = escapeMarkdownTableCell(r.firstAuthorYear);
+    const cleanJournal = escapeMarkdownTableCell(r.journal);
+    const cleanDesign = escapeMarkdownTableCell(r.studyDesignLabel);
+    const cleanStatus = escapeMarkdownTableCell(r.screeningStatus === 'included' ? 'Incluse' : 'À vérifier');
+    const cleanSummary = escapeMarkdownTableCell(r.abstractSummary);
+    const cleanRob = escapeMarkdownTableCell(formatRobFrenchLabel(r.riskOfBiasOverall));
+    return `| ${cleanId} | **${cleanAuthorYear}** (_${cleanJournal}_) | ${cleanDesign} · ${cleanStatus} | ${cleanSummary} | ${cleanRob} |`;
   }).join('\n');
 
   return `${header}\n${body}\n`;

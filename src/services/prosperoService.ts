@@ -20,8 +20,6 @@ import {
   type PipelineSettings
 } from './multiAgentWorkflow';
 import {
-  DEFAULT_FAST_MODEL,
-  DEFAULT_REASONING_MODEL,
   OpenAiAuthError,
   OpenAiJsonSchemaSpec,
   OpenAiParseError,
@@ -31,7 +29,9 @@ import {
 import {
   extractJsonFromLlmResponse,
   getAiConfig,
-  mapErrorToUserMessage
+  getFallbackModelsForTier,
+  mapErrorToUserMessage,
+  resolveActiveModelForTask
 } from './localAiService';
 
 export interface ProsperoReviewProgress {
@@ -614,7 +614,7 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - topicTags: at least 3 specific English indexing terms, NO acronyms, do NOT repeat the provided MeSH headings or PICO tags verbatim.
    - populationInclusion (5-180 words) and populationExclusion (0-180 words): MANDATORY PRIORITY RULE - faithfully translate P into populationInclusion, and ALWAYS extract, translate into English, and place in populationExclusion (or interventionExclusion if it excludes a therapy/exposure) EVERY explicit exclusion clause expressed in Population (P) via negation markers ("hors", "sauf", "excluant", "à l'exclusion de", "sans", "excluding", "except", "without", including parenthetical exclusions such as "(hors insuffisance rénale sévère)") OR present in Formal Exclusions (NOT). NEVER drop an exclusion from P or NOT, and NEVER invent extra exclusions absent from P or NOT.
    - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only; return "" if no specific exclusion or if no comparator is defined.
-   - studyDesignIncluded (0-220 words): strictly consistent with ${deterministic.section2.studyDesignCheckboxes.join(' + ')} without inventing crossover or period rules.
+   - studyDesignIncluded (0-220 words): strictly consistent with the provided "Study designs planned" field in the user input without inventing crossover or period rules.
    - studyDesignExcluded (<= 110 words; hard limit 0-150): aligned with PRISMA Section B (exclude preclinical animal/in vitro models, editorials, isolated conference abstracts without full report, protocols without results).
    - context (5-200 words; limit 5-250): return ONLY a single clean copyable English sentence (e.g., "Studies conducted in any country, healthcare setting, or care level will be eligible."), WITHOUT any "[Default: ...]" meta-prefix or bracketed instruction.
    - mainOutcomes (5-220 words; limit 5-250): translate EXCLUSIVELY the primary outcome entered in picoInputs.o (even if axis O was unchecked in the search equation) + neutral placeholders "[Measurement instrument(s): to be specified]", "[Time point(s): to be specified]", "[Effect measure: e.g., RR, OR, MD, SMD - to be confirmed]". STRICT PROHIBITION on adding any secondary outcomes (responder rate, adverse events, discontinuation, quality of life, etc.).
@@ -637,19 +637,23 @@ ${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (
 
 Generate the complete English PROSPERO registration draft JSON.`;
 
+  const primaryFastModel = resolveActiveModelForTask(aiConfig, 'fast');
+  const fastFallbackModels = getFallbackModelsForTier('fast', primaryFastModel);
+
   let rawResult: Awaited<ReturnType<typeof callOpenAiStructured<ProsperoAiFields>>>;
   try {
     rawResult = await callOpenAiStructured<ProsperoAiFields>(
       {
         apiKey: cleanKey,
-        model: DEFAULT_FAST_MODEL,
-        fallbackModels: [DEFAULT_REASONING_MODEL],
+        model: primaryFastModel,
+        fallbackModels: fastFallbackModels,
         systemPrompt,
         prompt,
         jsonSchema: PROSPERO_AI_JSON_SCHEMA,
         reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 60000,
+        promptCacheKey: 'meshcraft:prospero:v1',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<ProsperoAiFields>(raw)
