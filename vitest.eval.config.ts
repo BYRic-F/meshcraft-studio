@@ -7,7 +7,7 @@ export default defineConfig(({ mode }) => ({
     exclude: [...configDefaults.exclude, 'backups/**'],
     env: loadEnv(mode || 'development', process.cwd(), ''),
     fileParallelism: false,
-    testTimeout: 60000,
+    testTimeout: 180_000,
     hookTimeout: 60000,
   },
 }));

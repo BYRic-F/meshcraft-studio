@@ -152,7 +152,7 @@ describe.skipIf(!HAS_OPENAI_KEY)(
       const check = await verifyPubMedEsearchLive(pipeline.pubmedQuery);
       expect(check.hasErrorList, check.errorDetail).toBe(false);
       expect(check.count).toBeGreaterThan(10);
-    }, 60000);
+    }, 180_000);
 
     it('Vignette 2 — PECO observationnel (IPP vs anti-H2 et insuffisance rénale chronique)', async () => {
       const question =
@@ -181,7 +181,7 @@ describe.skipIf(!HAS_OPENAI_KEY)(
       const check = await verifyPubMedEsearchLive(pipeline.pubmedQuery);
       expect(check.hasErrorList, check.errorDetail).toBe(false);
       expect(check.count).toBeGreaterThan(5);
-    }, 60000);
+    }, 180_000);
 
     it('Vignette 3 — PICO non médicamenteux sans comparateur (C vide) avec « chez l’adulte » (lombalgie chronique)', async () => {
       const question =
@@ -221,7 +221,7 @@ describe.skipIf(!HAS_OPENAI_KEY)(
       expect(check.count).toBeLessThan(3500);
 
       vignette3Pmids = check.idList.slice(0, 12);
-    }, 60000);
+    }, 180_000);
 
     it('Vignette 4 — PICO avec sous-population spécifique (enfant asthmatique + corticoïdes inhalés)', async () => {
       const question =
@@ -253,7 +253,7 @@ describe.skipIf(!HAS_OPENAI_KEY)(
       const check = await verifyPubMedEsearchLive(pipeline.pubmedQuery);
       expect(check.hasErrorList, check.errorDetail).toBe(false);
       expect(check.count).toBeGreaterThan(10);
-    }, 60000);
+    }, 180_000);
 
     it('Vignette 5 — Mini-dépouillement réel sur 12 notices de la vignette 3 via aiScreenBatchArticles', async () => {
       expect(vignette3Pmids.length).toBeGreaterThan(0);
@@ -283,6 +283,6 @@ describe.skipIf(!HAS_OPENAI_KEY)(
         expect(expectedSet.has(d.pmid)).toBe(true);
         expect(['included', 'maybe', 'excluded']).toContain(d.status);
       }
-    }, 60000);
+    }, 180_000);
   }
 );
