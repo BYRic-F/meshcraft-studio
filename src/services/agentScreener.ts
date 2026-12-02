@@ -82,10 +82,37 @@ function hasMissingOrEmptyAbstract(abstractText?: string): boolean {
   return false;
 }
 
+const NARRATIVE_OR_EDITORIAL_PUBTYPE_SET = new Set([
+  'review',
+  'editorial',
+  'comment',
+  'letter',
+  'practice guideline',
+  'guideline'
+]);
+
+const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
+  'systematic review',
+  'meta-analysis',
+  'network meta-analysis',
+  'randomized controlled trial',
+  'controlled clinical trial',
+  'pragmatic clinical trial',
+  'clinical trial',
+  'observational study',
+  'comparative study',
+  'multicenter study',
+  'cohort studies'
+]);
+
+const PRIMARY_OR_SYSTEMATIC_TEXT_RE =
+  /\b(?:systematic\s+review|meta[\s-]analysis|randomi[sz]ed|clinical\s+trial|cohort|case[\s-]control|observational|multicenter\s+study)\b/i;
+
 /**
  * Garde-fou déterministe de précaution Cochrane au dépouillement :
  * plafonne toute décision IA `'included'` en `'maybe'` (À vérifier) si la notice est
- * un protocole/fiche registre sans résultats publiés ou un abstract de congrès isolé.
+ * un protocole/fiche registre sans résultats publiés, un abstract de congrès isolé,
+ * ou une revue narrative / éditorial probable dépourvu de marqueurs d'étude primaire ou systématique.
  */
 export function applyScreeningPrecautionGuardrail(
   record: {
@@ -95,6 +122,7 @@ export function applyScreeningPrecautionGuardrail(
     readonly url?: string;
     readonly source?: string;
     readonly title?: string;
+    readonly abstract?: string;
     readonly recordKind?: StudyRecordKind;
     readonly publicationTypes?: readonly string[];
     readonly identifiers?: StudyIdentifiers;
@@ -123,6 +151,25 @@ export function applyScreeningPrecautionGuardrail(
       status: 'maybe',
       evidenceSnippet: 'Abstract de congrès : vérifier l\'existence d\'une publication complète.'
     };
+  }
+
+  const normalizedPubTypes = (record.publicationTypes ?? [])
+    .map((pt) => pt.trim().toLowerCase())
+    .filter(Boolean);
+  const hasNarrativeOrEditorialType = normalizedPubTypes.some((pt) =>
+    NARRATIVE_OR_EDITORIAL_PUBTYPE_SET.has(pt)
+  );
+  if (hasNarrativeOrEditorialType) {
+    const hasPrimaryOrSystematicType = normalizedPubTypes.some((pt) =>
+      PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET.has(pt)
+    );
+    const combinedText = `${record.title || ''} ${record.abstract || ''}`;
+    if (!hasPrimaryOrSystematicType && !PRIMARY_OR_SYSTEMATIC_TEXT_RE.test(combinedText)) {
+      return {
+        status: 'maybe',
+        evidenceSnippet: 'Revue narrative / éditorial probable : vérifier l\'existence de données primaires.'
+      };
+    }
   }
 
   return {

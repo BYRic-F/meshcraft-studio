@@ -116,6 +116,22 @@ function findGroupLocation(
   return null;
 }
 
+const FORBIDDEN_BROADER_ROOT_SYNTAX_RE = /[[\]"“”«»*;#=<>\\|]/;
+
+/**
+ * Valide une racine MeSH NLM anglaise pour `update_broader_root` / `broaderMeshRoot`.
+ * Autorise la virgule NLM inversée (ex. "Nephritis, Interstitial", "Administration, Oral")
+ * tout en conservant le rejet des accents français, balises [Mesh] et caractères non-ASCII.
+ */
+function isValidBroaderMeshRootEn(rawRoot: string): boolean {
+  const clean = (rawRoot || '').trim();
+  if (clean.length < 2) return false;
+  if (FORBIDDEN_BROADER_ROOT_SYNTAX_RE.test(clean)) return false;
+  if (/(?:^,)|(?:,$)|(?:,\s*,)/.test(clean)) return false;
+  const commaNormalized = clean.replace(/\s*,\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return isValidEnglishSearchTerm(commaNormalized);
+}
+
 /**
  * Applique de façon pure, déterministe et synchrone une proposition de patch
  * sur les axes structurés PICO/PECO en appliquant les invariants de sécurité :
@@ -159,7 +175,7 @@ export function applyQueryPatchTransaction(
 
       const filteredFreeTerms = deduplicateEnglishTerms(op.freeTermsEn || []);
       const cleanBroaderRoot =
-        op.broaderMeshRoot && isValidEnglishSearchTerm(op.broaderMeshRoot)
+        op.broaderMeshRoot && isValidBroaderMeshRootEn(op.broaderMeshRoot)
           ? op.broaderMeshRoot.trim()
           : undefined;
 
@@ -315,7 +331,7 @@ export function applyQueryPatchTransaction(
       }
 
       const cleanBroader = (op.broaderMeshRoot || '').trim();
-      if (!isValidEnglishSearchTerm(cleanBroader)) {
+      if (!isValidBroaderMeshRootEn(cleanBroader)) {
         rejectedOps.push({
           op,
           reason: `Racine MeSH élargie invalide (filtre anglais strict) : "${op.broaderMeshRoot}".`
@@ -433,18 +449,6 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      const isCochraneSilence =
-        typeof options?.articleCount === 'number' &&
-        Number.isFinite(options.articleCount) &&
-        options.articleCount < 25;
-      if (!isCochraneSilence) {
-        rejectedOps.push({
-          op,
-          reason: `Désactivation de l'axe ${requestedAxis} refusée : réservée aux situations de silence documentaire (< 25 notices).`
-        });
-        continue;
-      }
-
       const targetAxis = nextAxes.find((a) => a.picoType === requestedAxis);
       if (!targetAxis) {
         rejectedOps.push({
@@ -460,6 +464,34 @@ export function applyQueryPatchTransaction(
           reason: `L'axe "${requestedAxis}" est déjà inactif.`
         });
         continue;
+      }
+
+      const hasArticleCount =
+        typeof options?.articleCount === 'number' && Number.isFinite(options.articleCount);
+
+      if (requestedAxis === 'O') {
+        const isAllowedForOutcome = !hasArticleCount || (options!.articleCount as number) < 2500;
+        if (!isAllowedForOutcome) {
+          rejectedOps.push({
+            op,
+            reason: `Désactivation de l'axe O refusée : le volume PubMed est déjà élevé (>= 2 500 notices).`
+          });
+          continue;
+        }
+      } else {
+        const isCochraneSilence = hasArticleCount && (options!.articleCount as number) < 25;
+        const isAllPassiveComparator =
+          targetAxis.groups.length > 0 &&
+          targetAxis.groups.every(
+            (g) => isPassiveComparatorConcept(g.labelFr) || isPassiveComparatorConcept(g.conceptEn)
+          );
+        if (!isCochraneSilence && !isAllPassiveComparator) {
+          rejectedOps.push({
+            op,
+            reason: `Désactivation de l'axe C refusée : réservée aux situations de silence documentaire (< 25 notices) ou aux comparateurs purement passifs.`
+          });
+          continue;
+        }
       }
 
       targetAxis.active = false;

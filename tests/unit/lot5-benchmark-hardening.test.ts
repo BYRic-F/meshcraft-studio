@@ -295,9 +295,11 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
   });
 
   describe('3. Comparateurs passifs avec parenthèses (isPassiveComparatorConcept)', () => {
-    it('reconnaît "placebo ou surveillance active (soins usuels)" comme passif mais rejette "placebo ou soins usuels (warfarine)"', () => {
+    it('reconnaît "placebo ou surveillance active (soins usuels)" et "placebo ou abstention hormonale (suivi habituel)" comme passifs mais rejette "placebo ou soins usuels (warfarine)"', () => {
       expect(isPassiveComparatorConcept('placebo ou surveillance active (soins usuels)')).toBe(true);
       expect(isPassiveComparatorConcept('surveillance active (placebo ou soins usuels)')).toBe(true);
+      expect(isPassiveComparatorConcept('placebo ou abstention hormonale (suivi habituel)')).toBe(true);
+      expect(isPassiveComparatorConcept('abstention thérapeutique ou suivi usuel')).toBe(true);
       expect(isPassiveComparatorConcept('placebo ou soins usuels (warfarine)')).toBe(false);
       expect(isPassiveComparatorConcept('soins usuels (anticoagulation par warfarine)')).toBe(false);
     });
@@ -407,7 +409,31 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       expect(res.rejectedOps[1].reason).toMatch(/viderait totalement/i);
     });
 
-    it('autorise deactivate_axis sur C/O uniquement en silence documentaire (< 25) et le bloque sur P/I ou si volume >= 25', () => {
+    it('autorise update_broader_root avec virgule NLM anglaise ("Nephritis, Interstitial") et rejette les accents français / balises', () => {
+      const okRes = applyQueryPatchTransaction(baseAxes, {
+        rationaleFr: 'Élargissement vers racine NLM inversée',
+        operations: [
+          { op: 'update_broader_root', groupId: 'p-1', broaderMeshRoot: 'Nephritis, Interstitial' }
+        ]
+      });
+      expect(okRes.appliedOps).toHaveLength(1);
+      expect(okRes.rejectedOps).toHaveLength(0);
+      expect(okRes.nextAxes.find((a) => a.picoType === 'P')?.groups[0].broaderMeshRoot).toBe(
+        'Nephritis, Interstitial'
+      );
+
+      const badRes = applyQueryPatchTransaction(baseAxes, {
+        rationaleFr: 'Rejet accents et balise',
+        operations: [
+          { op: 'update_broader_root', groupId: 'p-1', broaderMeshRoot: 'Néphrite, Interstitielle' },
+          { op: 'update_broader_root', groupId: 'p-1', broaderMeshRoot: 'Nephritis[Mesh]' }
+        ]
+      });
+      expect(badRes.appliedOps).toHaveLength(0);
+      expect(badRes.rejectedOps).toHaveLength(2);
+    });
+
+    it('autorise deactivate_axis sur O à 300 notices (< 2500), le bloque sur C actif à 300 notices et toujours sur P/I', () => {
       // Silence documentaire (8 notices) : autorisé sur C et O (groupes préservés)
       const silenceRes = applyQueryPatchTransaction(
         baseAxes,
@@ -428,20 +454,35 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       expect(cAxis?.active).toBe(false);
       expect(cAxis?.groups).toHaveLength(1);
 
-      // Volume >= 25 : bloqué sur C et O
-      const highVolRes = applyQueryPatchTransaction(
+      // Volume modéré (300 notices) : autorisé sur O (< 2500), mais toujours bloqué sur C actif (>= 25)
+      const midVolRes = applyQueryPatchTransaction(
         baseAxes,
         {
-          rationaleFr: 'Tentative hors silence',
+          rationaleFr: 'Retrait méthodologique Cochrane de O',
           operations: [
-            { op: 'deactivate_axis', axis: 'O', reason: 'Non justifié' }
+            { op: 'deactivate_axis', axis: 'O', reason: 'Axe Outcome trop restrictif' },
+            { op: 'deactivate_axis', axis: 'C', reason: 'Comparateur actif ne doit pas être désactivé à 300 notices' }
           ]
         },
-        { articleCount: 40 }
+        { articleCount: 300 }
       );
-      expect(highVolRes.appliedOps).toHaveLength(0);
-      expect(highVolRes.rejectedOps).toHaveLength(1);
-      expect(highVolRes.rejectedOps[0].reason).toMatch(/silence documentaire/i);
+      expect(midVolRes.appliedOps).toHaveLength(1);
+      expect(midVolRes.appliedOps[0]).toMatchObject({ op: 'deactivate_axis', axis: 'O' });
+      expect(midVolRes.nextAxes.find((a) => a.picoType === 'O')?.active).toBe(false);
+      expect(midVolRes.rejectedOps).toHaveLength(1);
+      expect(midVolRes.rejectedOps[0].reason).toMatch(/silence documentaire|passifs/i);
+
+      // Volume excessif (>= 2500 notices) : bloqué même sur O
+      const excessiveVolRes = applyQueryPatchTransaction(
+        baseAxes,
+        {
+          rationaleFr: 'Tentative sur volume élevé',
+          operations: [{ op: 'deactivate_axis', axis: 'O', reason: 'Trop de bruit' }]
+        },
+        { articleCount: 2600 }
+      );
+      expect(excessiveVolRes.appliedOps).toHaveLength(0);
+      expect(excessiveVolRes.rejectedOps).toHaveLength(1);
 
       // Axes P / I : toujours bloqués même si volume < 25
       const forbiddenAxisRes = applyQueryPatchTransaction(
@@ -577,6 +618,45 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       );
       expect(fullRctRes.status).toBe('included');
       expect(fullRctRes.evidenceSnippet).toBe('ECR conforme PICO');
+    });
+
+    it('plafonne included → maybe sur une revue narrative sans données primaires, mais laisse passer Systematic Review et cohorte observationnelle', () => {
+      const narrativeRes = applyScreeningPrecautionGuardrail(
+        {
+          id: 'pmid:41111111',
+          pmid: '41111111',
+          title: 'Drug-induced acute interstitial nephritis: an updated clinical overview',
+          abstract: 'We summarize pathophysiological mechanisms and general diagnostic concepts.',
+          publicationTypes: ['Journal Article', 'Review']
+        },
+        { status: 'included', evidenceSnippet: 'Mentionne la néphrite interstitielle' }
+      );
+      expect(narrativeRes.status).toBe('maybe');
+      expect(narrativeRes.evidenceSnippet).toMatch(/Revue narrative/i);
+
+      const sysRevRes = applyScreeningPrecautionGuardrail(
+        {
+          id: 'pmid:41111112',
+          pmid: '41111112',
+          title: 'Proton pump inhibitors and acute interstitial nephritis: a systematic review',
+          abstract: 'Systematic review and meta-analysis of 14 observational studies.',
+          publicationTypes: ['Journal Article', 'Review', 'Systematic Review']
+        },
+        { status: 'included', evidenceSnippet: 'Revue systématique éligible' }
+      );
+      expect(sysRevRes.status).toBe('included');
+
+      const cohortRes = applyScreeningPrecautionGuardrail(
+        {
+          id: 'pmid:41111113',
+          pmid: '41111113',
+          title: 'Proton pump inhibitor exposure and acute interstitial nephritis in a population-based cohort',
+          abstract: 'Retrospective cohort study of 290,592 older adults.',
+          publicationTypes: ['Journal Article', 'Observational Study']
+        },
+        { status: 'included', evidenceSnippet: 'Cohorte observationnelle éligible' }
+      );
+      expect(cohortRes.status).toBe('included');
     });
   });
 });
