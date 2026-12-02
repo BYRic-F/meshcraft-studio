@@ -36,7 +36,10 @@ import {
   aiAuditAndCritiqueQuery,
   AxisMeshResolutionSummary,
   mapErrorToUserMessage,
-  Rob2ArticleEvaluation
+  Rob2ArticleEvaluation,
+  sanitizePicoConcept,
+  stripInlineExclusionClauses,
+  stripIatrogenicTermsFromOutcome
 } from './services/localAiService';
 import type { CompiledAxisInventory, StructuredAxis } from './types/structuredQuery';
 import type { ScreenedArticle } from './services/agentScreener';
@@ -111,6 +114,7 @@ function MeSHcraftStudioShell() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [picoInputs, setPicoInputs] = useState<PicoInputs>(EMPTY_PICO_INPUTS);
+  const [rawClinicalQuestion, setRawClinicalQuestion] = useState<string>('');
 
   const [settings, setSettings] = useState<PipelineSettings>(DEFAULT_SETTINGS);
   const [reviewResetKey, setReviewResetKey] = useState<number>(0);
@@ -326,6 +330,8 @@ function MeSHcraftStudioShell() {
         setResultData(patchOutcome.result);
         setScreenedArticles([]);
         setRobEvaluations({});
+        setImportBatches([]);
+        setDeduplicationStats(undefined);
         setHydratedQuery('');
         setCurrentStep(6);
         setStepLogs(prev => ({
@@ -391,11 +397,26 @@ function MeSHcraftStudioShell() {
       const coreCount = (effectiveBlocks || []).filter((b) => b.picoType !== 'NOT').length;
 
       const activeUserAxes = [
-        ...(activeBlocks.p && picoInputs.p?.trim() ? [{ picoType: 'P' as const, text: picoInputs.p }] : []),
-        ...(activeBlocks.i && picoInputs.i?.trim() ? [{ picoType: 'I' as const, text: picoInputs.i }] : []),
-        ...(activeBlocks.c && picoInputs.c?.trim() ? [{ picoType: 'C' as const, text: picoInputs.c }] : []),
-        ...(activeBlocks.o && picoInputs.o?.trim() ? [{ picoType: 'O' as const, text: picoInputs.o }] : []),
-        ...(activeBlocks.not && picoInputs.not?.trim() ? [{ picoType: 'NOT' as const, text: picoInputs.not }] : [])
+        ...(activeBlocks.p && picoInputs.p?.trim()
+          ? [{ picoType: 'P' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p)) }]
+          : []),
+        ...(activeBlocks.i && picoInputs.i?.trim()
+          ? [{ picoType: 'I' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i)) }]
+          : []),
+        ...(activeBlocks.c && picoInputs.c?.trim()
+          ? [{ picoType: 'C' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c)) }]
+          : []),
+        ...(activeBlocks.o && picoInputs.o?.trim()
+          ? [{
+              picoType: 'O' as const,
+              text: stripIatrogenicTermsFromOutcome(
+                stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+              )
+            }].filter(item => item.text.length > 0)
+          : []),
+        ...(activeBlocks.not && picoInputs.not?.trim()
+          ? [{ picoType: 'NOT' as const, text: sanitizePicoConcept(picoInputs.not) }]
+          : [])
       ];
 
       const pressReport = evaluatePressIndexDeterministic({
@@ -546,6 +567,7 @@ function MeSHcraftStudioShell() {
         wizardStep,
         summary: computeReviewSummary(resultData, screenedArticles, robEvaluations),
         picoInputs: { ...picoInputs },
+        ...(rawClinicalQuestion.trim() ? { rawClinicalQuestion: rawClinicalQuestion.trim() } : {}),
         searchSettings: sanitizeSearchSettings(settings),
         resultData,
         refinementCount,
@@ -560,6 +582,7 @@ function MeSHcraftStudioShell() {
     [
       activeReviewTitle,
       picoInputs,
+      rawClinicalQuestion,
       wizardStep,
       resultData,
       screenedArticles,
@@ -575,8 +598,22 @@ function MeSHcraftStudioShell() {
 
   const applyRestoredSnapshot = useCallback((snapshot: SavedReviewSnapshot, isNamedReview: boolean) => {
     setPicoInputs({ ...snapshot.picoInputs });
+    setRawClinicalQuestion(snapshot.rawClinicalQuestion || '');
     setSettings(sanitizeSearchSettings(snapshot.searchSettings));
-    setResultData(snapshot.resultData);
+    setResultData(
+      snapshot.resultData
+        ? {
+            ...snapshot.resultData,
+            structuredAxes:
+              snapshot.resultData.structuredAxes ??
+              snapshot.resultData.mappedBlocks
+                .map((b) => b.structuredAxis)
+                .filter((a): a is StructuredAxis => Boolean(a)),
+            compiledInventory: snapshot.resultData.compiledInventory ?? [],
+            usedFallback: snapshot.resultData.usedFallback ?? false
+          }
+        : null
+    );
     setRefinementCount(snapshot.refinementCount || 0);
     setLastNoOpPatchFingerprint(null);
     setScreenedArticles([...snapshot.screenedArticles]);
@@ -636,6 +673,7 @@ function MeSHcraftStudioShell() {
     return () => clearTimeout(timer);
   }, [
     picoInputs,
+    rawClinicalQuestion,
     settings,
     resultData,
     refinementCount,
@@ -687,6 +725,7 @@ function MeSHcraftStudioShell() {
   const handleStartNewReview = async (): Promise<void> => {
     await clearActiveDraft();
     setPicoInputs(EMPTY_PICO_INPUTS);
+    setRawClinicalQuestion('');
     setSettings(DEFAULT_SETTINGS);
     setReviewResetKey(prev => prev + 1);
     setResultData(null);
@@ -777,6 +816,8 @@ function MeSHcraftStudioShell() {
               key={reviewResetKey}
               picoInputs={picoInputs}
               setPicoInputs={setPicoInputs}
+              rawClinicalQuestion={rawClinicalQuestion}
+              onRawClinicalQuestionChange={setRawClinicalQuestion}
               settings={settings}
               setSettings={setSettings}
               onGenerate={() => void handleGenerate()}
@@ -804,6 +845,7 @@ function MeSHcraftStudioShell() {
             <EquationOutput
               resultData={resultData}
               picoInputs={picoInputs}
+              rawClinicalQuestion={rawClinicalQuestion}
               settings={settings}
               onSaveHistory={() => { void handleSaveCurrentReview(); }}
               isSaved={isCurrentSaved}
@@ -852,6 +894,7 @@ function MeSHcraftStudioShell() {
               onBackToStep3={() => setWizardStep(3)}
               prosperoId={prosperoId}
               onProsperoIdChange={setProsperoId}
+              settings={settings}
             />
           </div>
         )}

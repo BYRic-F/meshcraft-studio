@@ -30,11 +30,12 @@ import {
   PressCriterionScore,
   PressStatusLevel
 } from '../services/multiAgentWorkflow';
-import type { CompiledAxisInventory } from '../types/structuredQuery';
+import type { CompiledAxisInventory, StructuredAxis } from '../types/structuredQuery';
 import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
-  shouldDisplayStrategyConverged
+  shouldDisplayStrategyConverged,
+  type MeshDescriptorItem
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
@@ -54,10 +55,14 @@ export interface EquationOutputProps {
     readonly embaseQuery: string;
     readonly cochraneQuery: string;
     readonly mappedBlocks: MappedBlock[];
+    readonly structuredAxes?: StructuredAxis[];
+    readonly compiledInventory?: CompiledAxisInventory[];
+    readonly usedFallback?: boolean;
     readonly droppedComparatorReason?: 'passive_comparator' | 'unresolved_mesh';
     readonly liveResult?: {
       readonly count: number;
       readonly idList?: readonly string[];
+      readonly error?: string | null;
       readonly articles: ReadonlyArray<{ readonly pmid: string; readonly title: string }>;
     };
     readonly critiqueReport?: {
@@ -71,6 +76,7 @@ export interface EquationOutputProps {
     };
   };
   readonly picoInputs?: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly onSaveHistory: (query: string) => void;
   readonly isSaved: boolean;
@@ -91,6 +97,7 @@ export interface EquationOutputProps {
 export default function EquationOutput({
   resultData,
   picoInputs,
+  rawClinicalQuestion,
   settings,
   onSaveHistory,
   isSaved,
@@ -1352,6 +1359,7 @@ export default function EquationOutput({
       {/* Accordéon replié par défaut : Préparation d'enregistrement PROSPERO 2025/2026 & PDF */}
       <ProsperoPrepPanel
         picoInputs={picoInputs || { p: '', i: '', c: '', o: '', not: '' }}
+        rawClinicalQuestion={rawClinicalQuestion}
         settings={settings}
         mappedBlocks={editableBlocks}
         pubmedQuery={customPubMedQuery || resultData.pubmedQuery || ''}

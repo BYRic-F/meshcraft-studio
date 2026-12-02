@@ -947,7 +947,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(pubmedQuery).toContain('NOT ("Animals"[Mesh] NOT "Humans"[Mesh])');
 
       // 3. Embase.com : syntaxe :ti,ab,kw et bornes [DD-MM-YYYY to DD-MM-YYYY]/pd
-      expect(embaseQuery).toContain("'parkinson disease, secondary'/exp");
+      expect(embaseQuery).toContain("'secondary parkinson disease'/exp");
       expect(embaseQuery).toContain(':ti,ab,kw');
       expect(embaseQuery).not.toContain(':ti,ab,kw,de');
       expect(embaseQuery).toContain('[29-10-2006 to 28-10-2026]/pd');
@@ -2317,7 +2317,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         customTruncations: []
       });
 
-      const matches = compiled.embaseClause.match(/'parkinson disease, secondary'\/exp/g) || [];
+      const matches = compiled.embaseClause.match(/'secondary parkinson disease'\/exp/g) || [];
       expect(matches).toHaveLength(1);
     });
 

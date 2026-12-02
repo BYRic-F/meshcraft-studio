@@ -6,6 +6,7 @@
  * aucune clé API ni identifiant sensible persisté ou exporté.
  */
 
+import type { StructuredAxis, CompiledAxisInventory } from '../types/structuredQuery';
 import type { PicoInputs, PipelineSettings, MappedBlock, CritiqueReport } from './multiAgentWorkflow';
 import type { PubMedResponse } from './rustEngineService';
 import type { ScreenedArticle } from './agentScreener';
@@ -48,12 +49,15 @@ export interface SavedReviewSummary {
 
 export interface SavedReviewResultData {
   readonly mappedBlocks: MappedBlock[];
+  readonly structuredAxes?: StructuredAxis[];
+  readonly compiledInventory?: CompiledAxisInventory[];
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
   readonly liveResult: PubMedResponse;
   readonly critiqueReport: CritiqueReport;
-  readonly droppedComparatorReason?: 'passive_comparator' | 'unrestricted_population';
+  readonly usedFallback?: boolean;
+  readonly droppedComparatorReason?: 'passive_comparator' | 'unresolved_mesh';
 }
 
 export interface SavedReviewSnapshot {
@@ -65,6 +69,7 @@ export interface SavedReviewSnapshot {
   readonly wizardStep: ReviewWizardStep;
   readonly summary: SavedReviewSummary;
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly searchSettings: PipelineSettings;
   readonly resultData: SavedReviewResultData | null;
   readonly refinementCount: number;
@@ -345,6 +350,9 @@ function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReview
       o: snapshot.picoInputs.o || '',
       not: snapshot.picoInputs.not || ''
     },
+    ...(snapshot.rawClinicalQuestion && snapshot.rawClinicalQuestion.trim()
+      ? { rawClinicalQuestion: snapshot.rawClinicalQuestion.trim() }
+      : {}),
     searchSettings: cleanSettings,
     resultData: snapshot.resultData,
     refinementCount: Number.isFinite(snapshot.refinementCount) ? snapshot.refinementCount : 0,
@@ -599,6 +607,10 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
   const prosperoDraft = isPlainObject(parsed.prosperoDraft)
     ? (stripSensitiveKeys(parsed.prosperoDraft) as unknown as ProsperoDraftRecord)
     : undefined;
+  const rawClinicalQuestion =
+    typeof parsed.rawClinicalQuestion === 'string' && parsed.rawClinicalQuestion.trim()
+      ? parsed.rawClinicalQuestion.trim()
+      : undefined;
   const now = Date.now();
 
   const rawId = typeof parsed.id === 'string' && parsed.id.trim() && parsed.id !== ACTIVE_DRAFT_ID
@@ -619,6 +631,7 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
     wizardStep,
     summary: computeReviewSummary(resultData, screenedArticles, robEvaluations),
     picoInputs,
+    ...(rawClinicalQuestion ? { rawClinicalQuestion } : {}),
     searchSettings: sanitizeSearchSettings(rawSettings),
     resultData,
     refinementCount:

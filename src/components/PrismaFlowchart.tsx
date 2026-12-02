@@ -35,6 +35,7 @@ import {
   mergeScreenedArticleUpdate
 } from '../services/agentScreener';
 import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../services/pubmedApi';
+import type { PipelineSettings } from '../services/multiAgentWorkflow';
 import { parseRisContent } from '../services/risParserService';
 import {
   deduplicateAndMergeCorpus,
@@ -138,6 +139,7 @@ export interface PrismaFlowchartProps {
   readonly onBackToStep3?: () => void;
   readonly prosperoId?: string;
   readonly onProsperoIdChange?: (value: string) => void;
+  readonly settings?: PipelineSettings;
 }
 
 const PAGE_SIZE = 25;
@@ -166,7 +168,8 @@ export default function PrismaFlowchart({
   onGoToStep4,
   onBackToStep3,
   prosperoId = '',
-  onProsperoIdChange
+  onProsperoIdChange,
+  settings
 }: PrismaFlowchartProps) {
   const { locale, t } = useTranslation();
   const [localArticles, setLocalArticles] = useState<ScreenedArticle[]>(() =>
@@ -827,7 +830,8 @@ export default function PrismaFlowchart({
       cochraneQuery,
       locale,
       includedDesignCounts,
-      prosperoId: prosperoId.trim() || undefined
+      prosperoId: prosperoId.trim() || undefined,
+      settings
     }
   );
 

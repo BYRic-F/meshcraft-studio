@@ -13,7 +13,12 @@
  * `secret`, `password` ou `credentials` dans son nom (utilisation de `topicTags`, jamais `keywords`).
  */
 
-import type { MappedBlock, PicoInputs, PipelineSettings } from './multiAgentWorkflow';
+import {
+  resolveEffectiveDateBounds,
+  type MappedBlock,
+  type PicoInputs,
+  type PipelineSettings
+} from './multiAgentWorkflow';
 import {
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
@@ -166,6 +171,7 @@ export interface DeterministicProsperoData {
 
 export interface BuildProsperoDataParams {
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks: readonly MappedBlock[];
   readonly pubmedQuery: string;
@@ -202,6 +208,7 @@ function hashFnv1a64Hex(input: string): string {
 
 export function computeProsperoSourceFingerprint(params: {
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly pubmedQuery: string;
   readonly embaseQuery?: string;
@@ -213,6 +220,9 @@ export function computeProsperoSourceFingerprint(params: {
     c: (params.picoInputs.c || '').trim(),
     o: (params.picoInputs.o || '').trim(),
     not: (params.picoInputs.not || '').trim(),
+    rawClinicalQuestion: (params.rawClinicalQuestion || '').trim(),
+    approach: params.settings?.approach ?? 'pico',
+    activePico: params.settings?.activePico ?? null,
     pubmedQuery: (params.pubmedQuery || '').trim(),
     embaseQuery: (params.embaseQuery || '').trim(),
     cochraneQuery: (params.cochraneQuery || '').trim(),
@@ -229,7 +239,7 @@ export function computeProsperoSourceFingerprint(params: {
   return hashFnv1a64Hex(payload);
 }
 
-function isPecoExposureReview(settings?: PipelineSettings): boolean {
+export function isPecoExposureReview(settings?: PipelineSettings): boolean {
   if (settings?.approach === 'peco') return true;
   const quals = settings?.qualifications;
   if (!quals) return false;
@@ -267,6 +277,11 @@ function extractValidatedDescriptorsFromBlocks(
   blocks: readonly MappedBlock[],
   targetAxis?: 'P' | 'I' | 'C' | 'O'
 ): string[] {
+  const isOfficialMeshId = (id?: string): boolean =>
+    Boolean(id && /^D\d+$/i.test(id.trim()));
+  const isPlaceholderMeshId = (id?: string): boolean =>
+    !id || /^(?:concept-|custom$)/i.test(id.trim());
+
   const collected: string[] = [];
   for (const block of blocks) {
     const axisUpper = String(block.picoType || '').toUpperCase();
@@ -278,18 +293,20 @@ function extractValidatedDescriptorsFromBlocks(
       for (const desc of block.descriptors) {
         const label = (desc?.descriptor || '').trim();
         if (!label || /^concept-libre$/i.test(label)) continue;
-        // Pour la liste MeSH finale (sans targetAxis), privilégier les descripteurs validés NLM
-        if (!targetAxis && desc.meshId && /^C\d+/i.test(desc.meshId.trim())) {
-          // SCR [nm] accepté uniquement en tags PICO, pas comme MeSH Heading Dxxxxxx
+        const meshId = (desc?.meshId || '').trim();
+        if (!targetAxis) {
+          // Section 12.3 & PDF : exiger strictement un descripteur officiel NLM Dxxxxxx
+          if (!isOfficialMeshId(meshId)) continue;
+        } else if (isPlaceholderMeshId(meshId)) {
           continue;
         }
         collected.push(label);
       }
     } else if (block.descriptor && !/^concept-libre$/i.test(block.descriptor.trim())) {
-      if (!targetAxis && block.meshId && /^C\d+/i.test(block.meshId.trim())) {
-        continue;
-      }
-      if (!targetAxis && !block.meshId) {
+      const blockMeshId = (block.meshId || '').trim();
+      if (!targetAxis) {
+        if (!isOfficialMeshId(blockMeshId)) continue;
+      } else if (isPlaceholderMeshId(blockMeshId)) {
         continue;
       }
       collected.push(block.descriptor.trim());
@@ -304,6 +321,8 @@ function buildOriginalLanguageNote(pico: PicoInputs): string {
   if ((pico.i || '').trim()) parts.push(`Intervention/Exposition : ${pico.i.trim()}`);
   if ((pico.c || '').trim()) parts.push(`Comparateur : ${pico.c.trim()}`);
   if ((pico.o || '').trim()) parts.push(`Critères de jugement : ${pico.o.trim()}`);
+  const cleanNot = (pico.not || '').trim();
+  if (cleanNot) parts.push(`Exclusions (NOT) : ${cleanNot}`);
   const summary = parts.length > 0 ? parts.join(' ; ') : 'Non renseigné';
   return `Original language review topic (French): ${summary}.`;
 }
@@ -324,6 +343,7 @@ export function buildDeterministicProsperoData(
 
   const sourceFingerprint = computeProsperoSourceFingerprint({
     picoInputs: pico,
+    rawClinicalQuestion: params.rawClinicalQuestion,
     settings,
     pubmedQuery,
     embaseQuery,
@@ -372,22 +392,11 @@ export function buildDeterministicProsperoData(
     ? 'Language restrictions detected in the PubMed query ([la]/[lang]) - specify exact eligible languages in PROSPERO'
     : 'No search language restrictions';
 
-  const dateRangeEnabled = Boolean(settings?.dateRange?.enabled);
-  const rawStart =
-    (settings?.dateRange?.startDate || '').trim() ||
-    (settings?.dateRange?.startYear !== undefined && String(settings.dateRange.startYear).trim()
-      ? String(settings.dateRange.startYear).trim()
-      : '');
-  const rawEnd =
-    (settings?.dateRange?.endDate || '').trim() ||
-    (settings?.dateRange?.endYear !== undefined && String(settings.dateRange.endYear).trim()
-      ? String(settings.dateRange.endYear).trim()
-      : '');
-  const dateStartBound = dateRangeEnabled ? rawStart || 'from inception' : null;
-  const dateEndBound = dateRangeEnabled ? rawEnd || 'up to date of searching' : null;
-  const dateRestrictions = dateRangeEnabled
-    ? `Date restrictions applied: start = ${dateStartBound}; end = ${dateEndBound}`
-    : 'There are no search date restrictions';
+  const dateBounds = resolveEffectiveDateBounds(settings?.dateRange, settings?.filters);
+  const dateRangeEnabled = dateBounds.enabled;
+  const dateStartBound = dateBounds.prosperoStartLabel;
+  const dateEndBound = dateBounds.prosperoEndLabel;
+  const dateRestrictions = dateBounds.prosperoSummary;
 
   const sourcesNarrative =
     mainSources.length > 0 ? mainSources.join(', ') : 'PubMed, Embase, and Cochrane CENTRAL';
@@ -619,7 +628,7 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
 - Comparator (C): "${(picoInputs.c || '').trim() || 'None specified'}" (active in search query: ${Boolean(settings?.activePico?.c)})
 - Outcome (O): "${outcomeInputForPrompt}" (active in search query: ${Boolean(settings?.activePico?.o ?? true)})
 - Formal Exclusions (NOT): "${(picoInputs.not || '').trim() || 'None specified'}"
-- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
+${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (preserve every explicit population or clinical exclusion clause found here in populationExclusion / interventionExclusion): ${JSON.stringify(params.rawClinicalQuestion.trim())}\n` : ''}- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
 - Validated HeTOP/NCBI Intervention tags (I): ${JSON.stringify(deterministic.section2.defaultInterventionTags)}
 - Validated HeTOP/NCBI Comparator tags (C): ${JSON.stringify(deterministic.section2.defaultComparatorTags)}
 - Validated MeSH Headings (Section 12.3, do not repeat in topicTags): ${JSON.stringify(deterministic.section12.meshHeadings)}

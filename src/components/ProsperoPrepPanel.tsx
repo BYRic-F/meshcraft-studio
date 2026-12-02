@@ -32,6 +32,7 @@ import { useTranslation } from '../i18n';
 
 export interface ProsperoPrepPanelProps {
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks: readonly MappedBlock[];
   readonly pubmedQuery: string;
@@ -44,6 +45,7 @@ export interface ProsperoPrepPanelProps {
 
 export default function ProsperoPrepPanel({
   picoInputs,
+  rawClinicalQuestion,
   settings,
   mappedBlocks,
   pubmedQuery,
@@ -64,6 +66,7 @@ export default function ProsperoPrepPanel({
     () =>
       buildDeterministicProsperoData({
         picoInputs,
+        rawClinicalQuestion,
         settings,
         mappedBlocks,
         pubmedQuery,
@@ -71,7 +74,7 @@ export default function ProsperoPrepPanel({
         cochraneQuery,
         reviewProgress
       }),
-    [picoInputs, settings, mappedBlocks, pubmedQuery, embaseQuery, cochraneQuery, reviewProgress]
+    [picoInputs, rawClinicalQuestion, settings, mappedBlocks, pubmedQuery, embaseQuery, cochraneQuery, reviewProgress]
   );
 
   const isDraftStale = Boolean(
@@ -115,6 +118,7 @@ export default function ProsperoPrepPanel({
     try {
       const nextDraft = await generateProsperoEnglishDraft({
         picoInputs,
+        rawClinicalQuestion,
         settings,
         mappedBlocks,
         pubmedQuery,
