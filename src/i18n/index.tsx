@@ -123,9 +123,11 @@ export interface TranslationDictionary {
     readonly patchRejectedCountLabel: string;
     readonly patchOpAddGroup: string;
     readonly patchOpAddSynonyms: string;
+    readonly patchOpRemoveSynonyms: string;
     readonly patchOpUpdateBroaderRoot: string;
     readonly patchOpSetOperator: string;
     readonly patchOpRemoveGroup: string;
+    readonly patchOpDeactivateAxis: string;
     readonly patchGuardrailTitle: string;
     readonly patchIncrementalAppliedNotice: string;
     readonly patchNoAppliedOpsNotice: string;
@@ -620,9 +622,11 @@ export const frDictionary: TranslationDictionary = {
     patchRejectedCountLabel: 'bloquée(s) par garde-fou',
     patchOpAddGroup: 'Ajout de concept',
     patchOpAddSynonyms: 'Ajout de synonymes',
+    patchOpRemoveSynonyms: 'Retrait de synonymes',
     patchOpUpdateBroaderRoot: 'Élargissement MeSH',
     patchOpSetOperator: 'Opérateur inter-groupes',
     patchOpRemoveGroup: 'Retrait de concept',
+    patchOpDeactivateAxis: 'Désactivation d\'axe',
     patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
     patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
@@ -1125,9 +1129,11 @@ export const enDictionary: TranslationDictionary = {
     patchRejectedCountLabel: 'blocked by guardrail',
     patchOpAddGroup: 'Add concept',
     patchOpAddSynonyms: 'Add synonyms',
+    patchOpRemoveSynonyms: 'Remove synonyms',
     patchOpUpdateBroaderRoot: 'Broader MeSH root',
     patchOpSetOperator: 'Inter-group operator',
     patchOpRemoveGroup: 'Remove concept',
+    patchOpDeactivateAxis: 'Deactivate axis',
     patchGuardrailTitle: 'Operations blocked by methodological guardrails',
     patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',

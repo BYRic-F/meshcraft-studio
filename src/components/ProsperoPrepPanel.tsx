@@ -23,7 +23,8 @@ import {
   countWords,
   exportProsperoMarkdown,
   generateProsperoEnglishDraft,
-  isWithinProsperoWordLimit
+  isWithinProsperoWordLimit,
+  resolveEffectiveProsperoComparatorMode
 } from '../services/prosperoService';
 import { downloadProsperoSearchStrategyPdf } from '../services/prosperoPdfExport';
 import { cleanApiKey } from '../services/openAiClient';
@@ -449,19 +450,26 @@ export default function ProsperoPrepPanel({
                 {renderTextField('s2-int-inc', 'Intervention / Exposure - Inclusion', f?.interventionInclusion || '', PROSPERO_WORD_LIMITS.interventionInclusion)}
                 {renderTextField('s2-int-exc', 'Intervention / Exposure - Exclusion', f?.interventionExclusion || '', PROSPERO_WORD_LIMITS.interventionExclusion)}
               </div>
-              <div className="p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-200 text-xs">
-                <span className="font-semibold text-indigo-950 block">Comparator radio</span>
-                <span className="text-indigo-900">{deterministic.section2.comparatorMode}</span>
-              </div>
-              {deterministic.section2.hasComparator && (
-                <>
-                  {renderTagsField('s2-comp-tags', 'Comparator tags', comparatorTags)}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {renderTextField('s2-comp-inc', 'Comparator - Inclusion', f?.comparatorInclusion || '', PROSPERO_WORD_LIMITS.comparatorInclusion)}
-                    {renderTextField('s2-comp-exc', 'Comparator - Exclusion', f?.comparatorExclusion || '', PROSPERO_WORD_LIMITS.comparatorExclusion)}
-                  </div>
-                </>
-              )}
+              {(() => {
+                const effectiveComparator = resolveEffectiveProsperoComparatorMode(deterministic, prosperoDraft);
+                return (
+                  <>
+                    <div className="p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-200 text-xs">
+                      <span className="font-semibold text-indigo-950 block">Comparator radio</span>
+                      <span className="text-indigo-900">{effectiveComparator.comparatorMode}</span>
+                    </div>
+                    {effectiveComparator.hasComparator && (
+                      <>
+                        {renderTagsField('s2-comp-tags', 'Comparator tags', comparatorTags)}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {renderTextField('s2-comp-inc', 'Comparator - Inclusion', f?.comparatorInclusion || '', PROSPERO_WORD_LIMITS.comparatorInclusion)}
+                          {renderTextField('s2-comp-exc', 'Comparator - Exclusion', f?.comparatorExclusion || '', PROSPERO_WORD_LIMITS.comparatorExclusion)}
+                        </div>
+                      </>
+                    )}
+                  </>
+                );
+              })()}
               <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
                 <span className="font-semibold text-slate-700 block">Study design checkboxes</span>
                 <div className="flex flex-wrap gap-1.5">

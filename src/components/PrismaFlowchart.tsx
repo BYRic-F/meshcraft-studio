@@ -729,19 +729,36 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         : [],
     [wizardMode, articles, step4IncludeMaybe]
   );
+  const resolveEffectiveRobDesign = (art: ScreenedArticle): StudyDesignType => {
+    if (isTrialRegistryOrProtocolRecord(art)) {
+      return 'trial_registry';
+    }
+    const artKey = getArticleKey(art);
+    const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
+    if (rob?.studyDesign) {
+      return rob.studyDesign;
+    }
+    return inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+  };
+
   const eligibleRobArticles = useMemo(
     () =>
       wizardMode === 'step4'
         ? step4ScopedArticles.filter(a => {
-            const design = inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
+            if (isTrialRegistryOrProtocolRecord(a)) return false;
+            const artKey = getArticleKey(a);
+            const rob = robEvaluations[artKey] ?? (a.pmid ? robEvaluations[a.pmid] : undefined);
+            const design =
+              rob?.studyDesign ||
+              inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
             return design !== 'other' && design !== 'trial_registry';
           })
         : [],
-    [wizardMode, step4ScopedArticles]
+    [wizardMode, step4ScopedArticles, robEvaluations]
   );
   const unassessedRobArticles = useMemo(
-    () => (wizardMode === 'step4' ? selectUnassessedRobBatch(step4ScopedArticles, robEvaluations) : []),
-    [wizardMode, step4ScopedArticles, robEvaluations]
+    () => (wizardMode === 'step4' ? selectUnassessedRobBatch(eligibleRobArticles, robEvaluations) : []),
+    [wizardMode, eligibleRobArticles, robEvaluations]
   );
   const assessedEligibleRobCount = eligibleRobArticles.length - unassessedRobArticles.length;
   const nextRobBatchSize = Math.min(20, unassessedRobArticles.length);
@@ -2315,12 +2332,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                     {paginatedRobArticles.map(art => {
                       const artKey = getArticleKey(art);
                       const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
-                      const isRegistry = isTrialRegistryOrProtocolRecord(art);
-                      const design: StudyDesignType = isRegistry
-                        ? 'trial_registry'
-                        : rob?.studyDesign ||
-                          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
-                      const isOtherFormat = design === 'other' || design === 'trial_registry';
+                      const design: StudyDesignType = resolveEffectiveRobDesign(art);
+                      const isRegistry = design === 'trial_registry';
+                      const isOtherFormat = design === 'other' || isRegistry;
                       const designTag = design === 'trial_registry'
                         ? t.step4.designRegistryTag
                         : design === 'rct'

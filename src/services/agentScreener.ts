@@ -25,6 +25,8 @@ import {
   extractPubYear,
   getArticleKey,
   inferRecordKindFromPubTypes,
+  isConferenceAbstractRecord,
+  isTrialRegistryOrProtocolRecord,
   normalizeDoi,
   normalizePmid,
   normalizeTitleForDedup,
@@ -78,6 +80,55 @@ function hasMissingOrEmptyAbstract(abstractText?: string): boolean {
   if (clean.length < 25) return true;
   if (/aucun r[ée]sum[ée] disponible|no abstract available/i.test(clean)) return true;
   return false;
+}
+
+/**
+ * Garde-fou déterministe de précaution Cochrane au dépouillement :
+ * plafonne toute décision IA `'included'` en `'maybe'` (À vérifier) si la notice est
+ * un protocole/fiche registre sans résultats publiés ou un abstract de congrès isolé.
+ */
+export function applyScreeningPrecautionGuardrail(
+  record: {
+    readonly id?: string;
+    readonly pmid?: string;
+    readonly doi?: string;
+    readonly url?: string;
+    readonly source?: string;
+    readonly title?: string;
+    readonly recordKind?: StudyRecordKind;
+    readonly publicationTypes?: readonly string[];
+    readonly identifiers?: StudyIdentifiers;
+  },
+  aiDecision: Pick<BatchScreenItemResult, 'status' | 'evidenceSnippet'>
+): {
+  readonly status: BatchScreenItemResult['status'];
+  readonly evidenceSnippet?: string;
+} {
+  if (aiDecision.status !== 'included') {
+    return {
+      status: aiDecision.status,
+      ...(aiDecision.evidenceSnippet ? { evidenceSnippet: aiDecision.evidenceSnippet } : {})
+    };
+  }
+
+  if (isTrialRegistryOrProtocolRecord(record)) {
+    return {
+      status: 'maybe',
+      evidenceSnippet: 'Protocole / registre sans résultats publiés : à vérifier.'
+    };
+  }
+
+  if (isConferenceAbstractRecord(record)) {
+    return {
+      status: 'maybe',
+      evidenceSnippet: 'Abstract de congrès : vérifier l\'existence d\'une publication complète.'
+    };
+  }
+
+  return {
+    status: aiDecision.status,
+    ...(aiDecision.evidenceSnippet ? { evidenceSnippet: aiDecision.evidenceSnippet } : {})
+  };
 }
 
 export interface RawPubMedArticleInput {
@@ -362,18 +413,19 @@ export async function runAgentScreeningDeep(
         continue;
       }
 
+      const guarded = applyScreeningPrecautionGuardrail(base, aiRes);
       const screened: ScreenedArticle = {
         ...base,
-        status: aiRes.status,
+        status: guarded.status,
         exclusionReason:
-          aiRes.status === 'excluded'
+          guarded.status === 'excluded'
             ? formatPrismaExclusionReason(aiRes.exclusionCategory, aiRes.exclusionReason)
             : undefined,
         evidenceSnippet:
-          aiRes.evidenceSnippet ||
-          (aiRes.status === 'included'
+          guarded.evidenceSnippet ||
+          (guarded.status === 'included'
             ? 'Conforme aux critères PICO'
-            : aiRes.status === 'maybe'
+            : guarded.status === 'maybe'
               ? 'Information partielle au résumé : à vérifier sur texte intégral.'
               : PRISMA_EXCLUSION_LABELS_FR.other),
         evaluatedBy

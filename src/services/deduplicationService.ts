@@ -260,10 +260,8 @@ function hasStrongIdentifierConflict(a: CanonicalStudyRecord, b: CanonicalStudyR
   const pmidB = normalizePmid(b.identifiers.pmid ?? b.pmid);
   if (pmidA && pmidB && pmidA !== pmidB) return true;
 
-  const embaseA = normalizeEmbaseId(a.identifiers.embaseId);
-  const embaseB = normalizeEmbaseId(b.identifiers.embaseId);
-  if (embaseA && embaseB && embaseA !== embaseB) return true;
-
+  // Deux accession numbers Embase (`L...`) différents ne constituent pas un conflit bloquant :
+  // Embase attribue souvent deux IDs distincts à des doublons d'abstracts ou double indexation.
   return false;
 }
 

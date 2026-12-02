@@ -57,6 +57,11 @@ export type QueryPatchOp =
       freeTermsEn: string[];
     }
   | {
+      op: 'remove_synonyms';
+      groupId: string;
+      freeTermsEn: string[];
+    }
+  | {
       op: 'update_broader_root';
       groupId: string;
       broaderMeshRoot: string;
@@ -69,6 +74,11 @@ export type QueryPatchOp =
   | {
       op: 'remove_group';
       groupId: string;
+      reason: string;
+    }
+  | {
+      op: 'deactivate_axis';
+      axis: 'C' | 'O';
       reason: string;
     };
 

@@ -1025,12 +1025,16 @@ export default function EquationOutput({
                         return t.step2.patchOpAddGroup;
                       case 'add_synonyms':
                         return t.step2.patchOpAddSynonyms;
+                      case 'remove_synonyms':
+                        return t.step2.patchOpRemoveSynonyms;
                       case 'update_broader_root':
                         return t.step2.patchOpUpdateBroaderRoot;
                       case 'set_axis_operator':
                         return t.step2.patchOpSetOperator;
                       case 'remove_group':
                         return t.step2.patchOpRemoveGroup;
+                      case 'deactivate_axis':
+                        return t.step2.patchOpDeactivateAxis;
                     }
                   };
                   const describeOp = (opItem: typeof preview.appliedOps[number]): { axisBadge?: string; detail: string } => {
@@ -1047,6 +1051,13 @@ export default function EquationOutput({
                         return {
                           axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
                           detail: `${meta.label ? `${meta.label}: ` : ''}${opItem.freeTermsEn.join(', ')}`
+                        };
+                      }
+                      case 'remove_synonyms': {
+                        const meta = findGroupMeta(opItem.groupId);
+                        return {
+                          axisBadge: meta.axis ? formatAxisBadge(meta.axis) : undefined,
+                          detail: `${meta.label ? `${meta.label}: ` : ''}-${opItem.freeTermsEn.join(', -')}`
                         };
                       }
                       case 'update_broader_root': {
@@ -1068,6 +1079,11 @@ export default function EquationOutput({
                           detail: meta.label || opItem.groupId
                         };
                       }
+                      case 'deactivate_axis':
+                        return {
+                          axisBadge: formatAxisBadge(opItem.axis),
+                          detail: opItem.reason
+                        };
                     }
                   };
 

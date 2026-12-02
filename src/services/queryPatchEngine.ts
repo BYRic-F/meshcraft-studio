@@ -232,6 +232,78 @@ export function applyQueryPatchTransaction(
       continue;
     }
 
+    if (op.op === 'remove_synonyms') {
+      const loc = findGroupLocation(nextAxes, op.groupId);
+      if (!loc) {
+        rejectedOps.push({
+          op,
+          reason: `Groupe introuvable pour remove_synonyms : "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      const requestedNorm = new Set(
+        (op.freeTermsEn || []).map((t) => t.trim().toLowerCase()).filter(Boolean)
+      );
+      if (requestedNorm.size === 0) {
+        rejectedOps.push({
+          op,
+          reason: `Aucun synonyme valide fourni pour remove_synonyms sur "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const canonicalInnNorm = targetGroup.conceptEn.trim().toLowerCase();
+      if (targetGroup.kind === 'drug_inn' && canonicalInnNorm && requestedNorm.has(canonicalInnNorm)) {
+        rejectedOps.push({
+          op,
+          reason: `Retrait refusé : impossible de retirer la DCI canonique "${targetGroup.conceptEn}" du groupe "${targetGroup.id}".`
+        });
+        continue;
+      }
+
+      const matchedTerms: string[] = [];
+      const remainingFreeTerms: string[] = [];
+      for (const term of targetGroup.freeTermsEn) {
+        if (requestedNorm.has(term.trim().toLowerCase())) {
+          matchedTerms.push(term);
+        } else {
+          remainingFreeTerms.push(term);
+        }
+      }
+
+      if (matchedTerms.length === 0) {
+        rejectedOps.push({
+          op,
+          reason: `Aucun des synonymes demandés n'est présent dans "${op.groupId}".`
+        });
+        continue;
+      }
+
+      const stillEmittable =
+        targetGroup.meshDescriptors.length > 0 ||
+        targetGroup.scrTerms.length > 0 ||
+        remainingFreeTerms.length > 0;
+      if (!stillEmittable) {
+        rejectedOps.push({
+          op,
+          reason: `Retrait refusé : supprimer ces synonymes viderait totalement le groupe "${targetGroup.id}".`
+        });
+        continue;
+      }
+
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+        ...targetGroup,
+        freeTermsEn: remainingFreeTerms
+      };
+      appliedOps.push({
+        ...op,
+        freeTermsEn: matchedTerms
+      });
+      continue;
+    }
+
     if (op.op === 'update_broader_root') {
       const loc = findGroupLocation(nextAxes, op.groupId);
       if (!loc) {
@@ -347,6 +419,50 @@ export function applyQueryPatchTransaction(
         targetAxis.active = false;
       }
       dirtyGroupIds.delete(targetGroup.id);
+      appliedOps.push(op);
+      continue;
+    }
+
+    if (op.op === 'deactivate_axis') {
+      const requestedAxis = op.axis as string;
+      if (requestedAxis !== 'C' && requestedAxis !== 'O') {
+        rejectedOps.push({
+          op,
+          reason: `Désactivation d'axe refusée : seul l'axe Comparateur (C) ou Critère de jugement (O) peut être désactivé (reçu "${requestedAxis}").`
+        });
+        continue;
+      }
+
+      const isCochraneSilence =
+        typeof options?.articleCount === 'number' &&
+        Number.isFinite(options.articleCount) &&
+        options.articleCount < 25;
+      if (!isCochraneSilence) {
+        rejectedOps.push({
+          op,
+          reason: `Désactivation de l'axe ${requestedAxis} refusée : réservée aux situations de silence documentaire (< 25 notices).`
+        });
+        continue;
+      }
+
+      const targetAxis = nextAxes.find((a) => a.picoType === requestedAxis);
+      if (!targetAxis) {
+        rejectedOps.push({
+          op,
+          reason: `Axe "${requestedAxis}" introuvable pour deactivate_axis.`
+        });
+        continue;
+      }
+
+      if (!targetAxis.active) {
+        rejectedOps.push({
+          op,
+          reason: `L'axe "${requestedAxis}" est déjà inactif.`
+        });
+        continue;
+      }
+
+      targetAxis.active = false;
       appliedOps.push(op);
     }
   }
