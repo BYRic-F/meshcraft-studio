@@ -580,8 +580,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         'Risque de syndrome parkinsonien secondaire sous halopéridol ou rispéridone chez l’adulte.'
       );
 
-      expect(capturedBody.model).toBe('gpt-5-mini');
-      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody.model).toBe('gpt-5.4');
+      expect(capturedBody.reasoning_effort).toBe('low');
       expect(capturedBody).not.toHaveProperty('temperature');
       assertStrictJsonSchemaPayload(capturedBody);
       const rfSchema = (capturedBody.response_format as { json_schema: { schema: { properties: { qualifications: { properties: Record<string, { properties: Record<string, unknown> }> } } } } }).json_schema.schema;
@@ -1090,8 +1090,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         articles,
         { p: 'Adultes', i: 'PRP', c: '', o: 'Douleur' },
         undefined,
-        art => {
-          streamedPmids.push(art.pmid);
+        batch => {
+          streamedPmids.push(...batch.map(art => art.pmid));
         }
       );
 
@@ -1138,8 +1138,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         articles,
         { p: 'Adultes', i: 'PRP', c: '', o: 'Douleur' },
         undefined,
-        art => {
-          streamedPmids.push(art.pmid);
+        batch => {
+          streamedPmids.push(...batch.map(art => art.pmid));
         }
       );
 

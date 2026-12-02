@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Header, { WizardStepNumber } from './components/Header';
 import PicoForm from './components/PicoForm';
 import AgentStepper from './components/AgentStepper';
@@ -25,7 +25,7 @@ import {
 } from './services/queryPatchEngine';
 import { generatePrismaSummaryData } from './services/prismaReport';
 import { isHetopConfigured } from './services/hetopService';
-import { hasNcbiApiKey } from './services/pubmedApi';
+import { hasNcbiApiKey, MAX_PUBMED_IMPORT_LIMIT } from './services/pubmedApi';
 import {
   checkLocalAiStatus,
   LocalModelStatus,
@@ -36,13 +36,19 @@ import {
   aiAuditAndCritiqueQuery,
   AxisMeshResolutionSummary,
   mapErrorToUserMessage,
-  Rob2ArticleEvaluation
+  Rob2ArticleEvaluation,
+  sanitizePicoConcept,
+  stripInlineExclusionClauses,
+  stripIatrogenicTermsFromOutcome
 } from './services/localAiService';
 import type { CompiledAxisInventory, StructuredAxis } from './types/structuredQuery';
 import type { ScreenedArticle } from './services/agentScreener';
 import type { CorpusDeduplicationStats, SourceImportBatch } from './services/studyRecordTypes';
+import type { ProsperoDraftRecord, ProsperoReviewProgress } from './services/prosperoService';
 import {
   SavedReviewSnapshot,
+  StorageQuotaExceededError,
+  isQuotaExceededError,
   listReviews,
   saveReview,
   deleteReview,
@@ -50,6 +56,7 @@ import {
   loadActiveDraft,
   clearActiveDraft,
   parseAndValidateReviewJson,
+  serializeReviewToJson,
   buildDefaultReviewTitle,
   hasMeaningfulDraftContent,
   computeReviewSummary,
@@ -110,14 +117,17 @@ function MeSHcraftStudioShell() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [picoInputs, setPicoInputs] = useState<PicoInputs>(EMPTY_PICO_INPUTS);
+  const [rawClinicalQuestion, setRawClinicalQuestion] = useState<string>('');
 
   const [settings, setSettings] = useState<PipelineSettings>(DEFAULT_SETTINGS);
   const [reviewResetKey, setReviewResetKey] = useState<number>(0);
+  const [reviewSessionId, setReviewSessionId] = useState<number>(0);
 
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [stepLogs, setStepLogs] = useState<Record<number, { status: string; message: string }>>({});
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [isRefiningAudit, setIsRefiningAudit] = useState<boolean>(false);
+  const [isScreeningActive, setIsScreeningActive] = useState<boolean>(false);
   const [refinementCount, setRefinementCount] = useState<number>(0);
   const [resultData, setResultData] = useState<PipelineResultData | null>(null);
   const [screenedArticles, setScreenedArticles] = useState<ScreenedArticle[]>([]);
@@ -126,13 +136,23 @@ function MeSHcraftStudioShell() {
   const [deduplicationStats, setDeduplicationStats] = useState<CorpusDeduplicationStats | undefined>(
     undefined
   );
+  const [prosperoId, setProsperoId] = useState<string>('');
+  const [prosperoDraft, setProsperoDraft] = useState<ProsperoDraftRecord | null>(null);
   const [hydratedQuery, setHydratedQuery] = useState<string>('');
 
   const [activeReviewId, setActiveReviewId] = useState<string | null>(null);
   const [activeReviewTitle, setActiveReviewTitle] = useState<string>('');
   const [savedReviews, setSavedReviews] = useState<SavedReviewSnapshot[]>([]);
   const [justSavedStep2, setJustSavedStep2] = useState<boolean>(false);
+  const [hasUnsavedStep2Edits, setHasUnsavedStep2Edits] = useState<boolean>(false);
+  const [isRunningAiAudit, setIsRunningAiAudit] = useState<boolean>(false);
+  const [isAiAuditStale, setIsAiAuditStale] = useState<boolean>(false);
   const isDraftHydratedRef = useRef<boolean>(false);
+  const hasUserEditedRef = useRef<boolean>(false);
+  const pipelineEpochRef = useRef<number>(0);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit;
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
@@ -140,7 +160,32 @@ function MeSHcraftStudioShell() {
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
+  const handleUserPicoChange = useCallback(
+    (updater: React.SetStateAction<PicoInputs>) => {
+      hasUserEditedRef.current = true;
+      setPicoInputs(updater);
+    },
+    []
+  );
+
+  const handleUserRawQuestionChange = useCallback((value: string) => {
+    hasUserEditedRef.current = true;
+    setRawClinicalQuestion(value);
+  }, []);
+
+  const handleUserSettingsChange = useCallback(
+    (updater: React.SetStateAction<PipelineSettings>) => {
+      hasUserEditedRef.current = true;
+      setSettings(updater);
+    },
+    []
+  );
+
   const handleGenerate = async (customInputs?: unknown, customSettings?: unknown): Promise<boolean> => {
+    if (isBusyStep2) return false;
+    hasUserEditedRef.current = true;
+    const epoch = ++pipelineEpochRef.current;
+
     const inputsToUse: PicoInputs = isPicoInputsCandidate(customInputs) ? customInputs : picoInputs;
     const settingsToUse: PipelineSettings = isPipelineSettingsCandidate(customSettings) ? customSettings : settings;
 
@@ -158,6 +203,7 @@ function MeSHcraftStudioShell() {
         inputsToUse,
         settingsToUse,
         (stepId: number, status: string, message: string) => {
+          if (pipelineEpochRef.current !== epoch) return;
           setCurrentStep(stepId);
           setStepLogs(prev => ({
             ...prev,
@@ -165,12 +211,14 @@ function MeSHcraftStudioShell() {
           }));
         }
       );
+      if (pipelineEpochRef.current !== epoch) return false;
       setResultData(result);
       setScreenedArticles([]);
       setRobEvaluations({});
       setImportBatches([]);
       setDeduplicationStats(undefined);
       setHydratedQuery('');
+      setReviewSessionId(prev => prev + 1);
       setCurrentStep(6);
       setWizardStep(2);
       if (result.critiqueReport?.auditError) {
@@ -178,19 +226,23 @@ function MeSHcraftStudioShell() {
       }
       return true;
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return false;
       setErrorBanner(mapErrorToUserMessage(err));
       return false;
     } finally {
-      setIsGenerating(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsGenerating(false);
+      }
     }
   };
 
   const handlePreviewAuditRefinement = async (): Promise<AuditRefinementResult | null> => {
-    if (!resultData?.critiqueReport || isRefiningAudit || isGenerating) return null;
+    if (!resultData?.critiqueReport || isBusyStep2) return null;
     const currentFingerprint = computeRefinementStateFingerprint(resultData.pubmedQuery, settings);
     if (lastNoOpPatchFingerprint === currentFingerprint) {
       return null;
     }
+    const epoch = ++pipelineEpochRef.current;
     const currentReport = resultData.critiqueReport;
     setIsRefiningAudit(true);
     setErrorBanner(null);
@@ -216,6 +268,7 @@ function MeSHcraftStudioShell() {
           pubmedQuery: resultData.pubmedQuery
         }
       );
+      if (pipelineEpochRef.current !== epoch) return null;
       const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
       const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
         initialComparatorActive,
@@ -245,15 +298,18 @@ function MeSHcraftStudioShell() {
         patchPreview
       };
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return null;
       setErrorBanner(mapErrorToUserMessage(err));
       return null;
     } finally {
-      setIsRefiningAudit(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsRefiningAudit(false);
+      }
     }
   };
 
   const handleCommitAuditRefinement = async (preview: AuditRefinementResult): Promise<boolean> => {
-    if (isGenerating || isRefiningAudit) return false;
+    if (isBusyStep2) return false;
     setErrorBanner(null);
     const mergedQualifications = {
       ...(settings.qualifications || {}),
@@ -299,14 +355,19 @@ function MeSHcraftStudioShell() {
     };
 
     if (preview.patchProposal && resultData?.structuredAxes && resultData.structuredAxes.length > 0) {
+      const epoch = ++pipelineEpochRef.current;
       setIsRefiningAudit(true);
       try {
+        // Découplage strict : l'affinage modifie les axes de l'équation (structuredAxes / mappedBlocks),
+        // mais préserve intégralement le cadrage clinique initial saisi par l'utilisateur (`picoInputs`)
+        // pour PROSPERO et le rapport PRISMA (Sections A et B).
         const patchOutcome = await applyIncrementalPatchPipeline({
           currentResult: resultData,
-          picoInputs: preview.refinedPico,
+          picoInputs,
           settings: newSettings,
           proposal: preview.patchProposal,
           onStepProgress: (stepId: number, status: string, message: string) => {
+            if (pipelineEpochRef.current !== epoch) return;
             setCurrentStep(stepId);
             setStepLogs(prev => ({
               ...prev,
@@ -314,14 +375,17 @@ function MeSHcraftStudioShell() {
             }));
           }
         });
+        if (pipelineEpochRef.current !== epoch) return false;
         setRefinementCount(nextCount);
         setLastNoOpPatchFingerprint(null);
-        setPicoInputs(preview.refinedPico);
         setSettings(newSettings);
         setResultData(patchOutcome.result);
         setScreenedArticles([]);
         setRobEvaluations({});
+        setImportBatches([]);
+        setDeduplicationStats(undefined);
         setHydratedQuery('');
+        setReviewSessionId(prev => prev + 1);
         setCurrentStep(6);
         setStepLogs(prev => ({
           ...prev,
@@ -337,10 +401,13 @@ function MeSHcraftStudioShell() {
         }
         return true;
       } catch (err: unknown) {
+        if (pipelineEpochRef.current !== epoch) return false;
         setErrorBanner(mapErrorToUserMessage(err));
         return false;
       } finally {
-        setIsRefiningAudit(false);
+        if (pipelineEpochRef.current === epoch) {
+          setIsRefiningAudit(false);
+        }
       }
     }
 
@@ -348,11 +415,22 @@ function MeSHcraftStudioShell() {
     if (!succeeded) {
       return false;
     }
-    setPicoInputs(preview.refinedPico);
     setSettings(newSettings);
     setRefinementCount(nextCount);
     return true;
   };
+
+  const handleUpdateSecondaryQuery = useCallback((target: 'embase' | 'cochrane', query: string) => {
+    hasUserEditedRef.current = true;
+    setHasUnsavedStep2Edits(true);
+    setJustSavedStep2(false);
+    setResultData((prev) => {
+      if (!prev) return prev;
+      return target === 'embase'
+        ? { ...prev, embaseQuery: query }
+        : { ...prev, cochraneQuery: query };
+    });
+  }, []);
 
   const handleUpdatePubMedQuery = async (
     newQuery: string,
@@ -363,7 +441,8 @@ function MeSHcraftStudioShell() {
       readonly compiledInventory?: CompiledAxisInventory[];
     }
   ) => {
-    if (!resultData || isGenerating || isUpdatingQuery) return;
+    if (!resultData || isBusyStep2) return;
+    const epoch = ++pipelineEpochRef.current;
     setIsUpdatingQuery(true);
     setErrorBanner(null);
     const effectiveBlocks = syncPayload?.mappedBlocks ?? resultData.mappedBlocks;
@@ -378,7 +457,8 @@ function MeSHcraftStudioShell() {
       syncPayload?.compiledInventory ?? resultData.compiledInventory;
 
     try {
-      const live = await queryPubMedLive(newQuery, { maxResults: 2500, sort: 'relevance' });
+      const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
+      if (pipelineEpochRef.current !== epoch) return;
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
       const totalSynonyms = (effectiveBlocks || []).reduce(
         (acc, b) => acc + (b.entryTerms?.length || 0),
@@ -387,11 +467,26 @@ function MeSHcraftStudioShell() {
       const coreCount = (effectiveBlocks || []).filter((b) => b.picoType !== 'NOT').length;
 
       const activeUserAxes = [
-        ...(activeBlocks.p && picoInputs.p?.trim() ? [{ picoType: 'P' as const, text: picoInputs.p }] : []),
-        ...(activeBlocks.i && picoInputs.i?.trim() ? [{ picoType: 'I' as const, text: picoInputs.i }] : []),
-        ...(activeBlocks.c && picoInputs.c?.trim() ? [{ picoType: 'C' as const, text: picoInputs.c }] : []),
-        ...(activeBlocks.o && picoInputs.o?.trim() ? [{ picoType: 'O' as const, text: picoInputs.o }] : []),
-        ...(activeBlocks.not && picoInputs.not?.trim() ? [{ picoType: 'NOT' as const, text: picoInputs.not }] : [])
+        ...(activeBlocks.p && picoInputs.p?.trim()
+          ? [{ picoType: 'P' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p)) }]
+          : []),
+        ...(activeBlocks.i && picoInputs.i?.trim()
+          ? [{ picoType: 'I' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i)) }]
+          : []),
+        ...(activeBlocks.c && picoInputs.c?.trim()
+          ? [{ picoType: 'C' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c)) }]
+          : []),
+        ...(activeBlocks.o && picoInputs.o?.trim()
+          ? [{
+              picoType: 'O' as const,
+              text: stripIatrogenicTermsFromOutcome(
+                stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+              )
+            }].filter(item => item.text.length > 0)
+          : []),
+        ...(activeBlocks.not && picoInputs.not?.trim()
+          ? [{ picoType: 'NOT' as const, text: sanitizePicoConcept(picoInputs.not) }]
+          : [])
       ];
 
       const pressReport = evaluatePressIndexDeterministic({
@@ -409,89 +504,27 @@ function MeSHcraftStudioShell() {
         activeUserAxes
       });
 
-      const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
-        .filter((item) => item.status === 'warning' || item.status === 'penalty')
-        .map((item) => `${item.label} : ${item.detail}`);
+      const finalized = finalizePressStatus(
+        pressReport,
+        pressReport.observations,
+        live.count,
+        false
+      );
+      const updatedCritique: CritiqueReport = {
+        ...pressReport,
+        pressStatus: finalized.pressStatus,
+        pressAlertCount: finalized.pressAlertCount,
+        evaluatorModel: t.step2.deterministicPressOnlyModel
+      };
 
-      let updatedCritique: CritiqueReport = pressReport;
-      const aiConfig = getAiConfig();
-      try {
-        const sampleTitles = (live.articles || []).map(a => a.title).filter(Boolean);
-        const descriptorsList = (effectiveBlocks || [])
-          .map((b: MappedBlock) => b.descriptor)
-          .filter(Boolean);
-        const effectiveAuditPico: PicoInputs = {
-          p: activeBlocks.p ? picoInputs.p : '',
-          i: activeBlocks.i ? picoInputs.i : '',
-          c: activeBlocks.c ? picoInputs.c : '',
-          o: activeBlocks.o ? picoInputs.o : '',
-          not: activeBlocks.not ? (picoInputs.not || '') : ''
-        };
-        const meshResolutionByAxis: AxisMeshResolutionSummary[] = (effectiveBlocks || []).map((b) => ({
-          axis: b.picoType,
-          validatedDescriptors: b.descriptors
-            .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
-            .map((d) => d.descriptor),
-          unresolvedTerms: b.unresolvedMeshTerms ?? []
-        }));
-        const critique = await aiAuditAndCritiqueQuery(
-          effectiveAuditPico,
-          newQuery,
-          descriptorsList,
-          live.count,
-          sampleTitles,
-          undefined,
-          live.stratifiedSample,
-          meshResolutionByAxis,
-          effectiveCompiledInventory,
-          deterministicPressAlerts
-        );
-        if (critique) {
-          const finalized = finalizePressStatus(
-            pressReport,
-            critique.observations,
-            live.count,
-            false
-          );
-          updatedCritique = {
-            score: pressReport.score,
-            pressBreakdown: pressReport.pressBreakdown,
-            pressStatus: finalized.pressStatus,
-            pressAlertCount: finalized.pressAlertCount,
-            observations: critique.observations,
-            recommendations: critique.recommendations,
-            source: aiConfig.provider,
-            evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
-          };
-        }
-      } catch (auditErrRaw: unknown) {
-        const auditErr = mapErrorToUserMessage(auditErrRaw);
-        const degradedObservations = [
-          ...pressReport.observations,
-          { severity: 'warning' as const, text: `Audit qualitatif IA indisponible : ${auditErr}` }
-        ];
-        const finalized = finalizePressStatus(
-          pressReport,
-          degradedObservations,
-          live.count,
-          false
-        );
-        updatedCritique = {
-          ...pressReport,
-          observations: degradedObservations,
-          recommendations: [
-            ...pressReport.recommendations,
-            `Vérifiez votre configuration IA dans les Paramètres : ${auditErr}`
-          ],
-          pressStatus: finalized.pressStatus,
-          pressAlertCount: finalized.pressAlertCount,
-          evaluatorModel: 'Contrôles PRESS (Audit IA indisponible)',
-          auditError: auditErr
-        };
-        setErrorBanner(auditErr);
-      }
-
+      if (pipelineEpochRef.current !== epoch) return;
       const queryChanged = (resultData.pubmedQuery || '').trim() !== newQuery.trim();
+      hasUserEditedRef.current = true;
+      setHasUnsavedStep2Edits(true);
+      setJustSavedStep2(false);
+      if (queryChanged) {
+        setIsAiAuditStale(true);
+      }
       setResultData({
         ...resultData,
         mappedBlocks: effectiveBlocks,
@@ -509,11 +542,133 @@ function MeSHcraftStudioShell() {
         setImportBatches([]);
         setDeduplicationStats(undefined);
         setHydratedQuery('');
+        setReviewSessionId(prev => prev + 1);
       }
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return;
       setErrorBanner(mapErrorToUserMessage(err));
     } finally {
-      setIsUpdatingQuery(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsUpdatingQuery(false);
+      }
+    }
+  };
+
+  const handleRunManualAiAudit = async (): Promise<void> => {
+    if (!resultData || isBusyStep2) return;
+    const epoch = ++pipelineEpochRef.current;
+    setIsRunningAiAudit(true);
+    setErrorBanner(null);
+
+    const effectiveBlocks = resultData.mappedBlocks || [];
+    const effectiveCompiledInventory = resultData.compiledInventory;
+    const pubmedQuery = resultData.pubmedQuery || '';
+    const liveCount = resultData.liveResult?.count ?? 0;
+    const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
+    const totalSynonyms = effectiveBlocks.reduce((acc, b) => acc + (b.entryTerms?.length || 0), 0);
+    const coreCount = effectiveBlocks.filter((b) => b.picoType !== 'NOT').length;
+
+    const activeUserAxes = [
+      ...(activeBlocks.p && picoInputs.p?.trim()
+        ? [{ picoType: 'P' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p)) }]
+        : []),
+      ...(activeBlocks.i && picoInputs.i?.trim()
+        ? [{ picoType: 'I' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i)) }]
+        : []),
+      ...(activeBlocks.c && picoInputs.c?.trim()
+        ? [{ picoType: 'C' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c)) }]
+        : []),
+      ...(activeBlocks.o && picoInputs.o?.trim()
+        ? [{
+            picoType: 'O' as const,
+            text: stripIatrogenicTermsFromOutcome(
+              stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+            )
+          }].filter(item => item.text.length > 0)
+        : []),
+      ...(activeBlocks.not && picoInputs.not?.trim()
+        ? [{ picoType: 'NOT' as const, text: sanitizePicoConcept(picoInputs.not) }]
+        : [])
+    ];
+
+    const pressReport = evaluatePressIndexDeterministic({
+      pubmedQuery,
+      embaseQuery: resultData.embaseQuery || '',
+      cochraneQuery: resultData.cochraneQuery || '',
+      blocks: effectiveBlocks,
+      activeCoreAxesCount: coreCount,
+      articleCount: liveCount,
+      totalSynonyms,
+      hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
+      hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
+      hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
+      compiledInventory: effectiveCompiledInventory,
+      activeUserAxes
+    });
+
+    const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
+      .filter((item) => item.status === 'warning' || item.status === 'penalty')
+      .map((item) => `${item.label} : ${item.detail}`);
+
+    try {
+      const aiConfig = getAiConfig();
+      const sampleTitles = (resultData.liveResult?.articles || []).map(a => a.title).filter(Boolean);
+      const descriptorsList = effectiveBlocks.map((b: MappedBlock) => b.descriptor).filter(Boolean);
+      const effectiveAuditPico: PicoInputs = {
+        p: activeBlocks.p ? picoInputs.p : '',
+        i: activeBlocks.i ? picoInputs.i : '',
+        c: activeBlocks.c ? picoInputs.c : '',
+        o: activeBlocks.o ? picoInputs.o : '',
+        not: activeBlocks.not ? (picoInputs.not || '') : ''
+      };
+      const meshResolutionByAxis: AxisMeshResolutionSummary[] = effectiveBlocks.map((b) => ({
+        axis: b.picoType,
+        validatedDescriptors: b.descriptors
+          .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
+          .map((d) => d.descriptor),
+        unresolvedTerms: b.unresolvedMeshTerms ?? []
+      }));
+      const critique = await aiAuditAndCritiqueQuery(
+        effectiveAuditPico,
+        pubmedQuery,
+        descriptorsList,
+        liveCount,
+        sampleTitles,
+        undefined,
+        resultData.liveResult?.stratifiedSample,
+        meshResolutionByAxis,
+        effectiveCompiledInventory,
+        deterministicPressAlerts
+      );
+      if (pipelineEpochRef.current !== epoch) return;
+      if (critique) {
+        const finalized = finalizePressStatus(pressReport, critique.observations, liveCount, false);
+        setIsAiAuditStale(false);
+        setResultData((prev) =>
+          prev
+            ? {
+                ...prev,
+                critiqueReport: {
+                  score: pressReport.score,
+                  pressBreakdown: pressReport.pressBreakdown,
+                  pressStatus: finalized.pressStatus,
+                  pressAlertCount: finalized.pressAlertCount,
+                  observations: critique.observations,
+                  recommendations: critique.recommendations,
+                  source: aiConfig.provider,
+                  evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
+                }
+              }
+            : prev
+        );
+      }
+    } catch (auditErrRaw: unknown) {
+      if (pipelineEpochRef.current !== epoch) return;
+      setErrorBanner(mapErrorToUserMessage(auditErrRaw));
+    } finally {
+      if (pipelineEpochRef.current === epoch) {
+        setIsRunningAiAudit(false);
+      }
     }
   };
 
@@ -542,39 +697,92 @@ function MeSHcraftStudioShell() {
         wizardStep,
         summary: computeReviewSummary(resultData, screenedArticles, robEvaluations),
         picoInputs: { ...picoInputs },
+        ...(rawClinicalQuestion.trim() ? { rawClinicalQuestion: rawClinicalQuestion.trim() } : {}),
         searchSettings: sanitizeSearchSettings(settings),
         resultData,
         refinementCount,
         screenedArticles,
         robEvaluations,
         ...(importBatches.length > 0 ? { importBatches: [...importBatches] } : {}),
-        ...(deduplicationStats ? { deduplicationStats } : {})
+        ...(deduplicationStats ? { deduplicationStats } : {}),
+        ...(prosperoId.trim() ? { prosperoId: prosperoId.trim() } : {}),
+        ...(prosperoDraft ? { prosperoDraft } : {}),
+        ...(id === '__draft_tmp__' ? { sourceReviewId: activeReviewId } : {})
       };
     },
     [
+      activeReviewId,
       activeReviewTitle,
       picoInputs,
+      rawClinicalQuestion,
       wizardStep,
       resultData,
       screenedArticles,
       robEvaluations,
       importBatches,
       deduplicationStats,
+      prosperoId,
+      prosperoDraft,
       settings,
       refinementCount
     ]
   );
 
+  const persistActiveDraftSafely = useCallback(
+    async (payload: SavedReviewSnapshot) => {
+      const { id: _unused, ...draftWithoutId } = payload;
+      void _unused;
+      try {
+        await saveActiveDraft(draftWithoutId);
+      } catch (err: unknown) {
+        if (isQuotaExceededError(err)) {
+          setErrorBanner((err as Error).message);
+        }
+      }
+    },
+    []
+  );
+
   const applyRestoredSnapshot = useCallback((snapshot: SavedReviewSnapshot, isNamedReview: boolean) => {
+    pipelineEpochRef.current += 1;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setIsGenerating(false);
+    setIsRefiningAudit(false);
+    setIsUpdatingQuery(false);
+    setIsRunningAiAudit(false);
+    setIsAiAuditStale(false);
+    setHasUnsavedStep2Edits(false);
+    setJustSavedStep2(false);
     setPicoInputs({ ...snapshot.picoInputs });
+    setRawClinicalQuestion(snapshot.rawClinicalQuestion || '');
     setSettings(sanitizeSearchSettings(snapshot.searchSettings));
-    setResultData(snapshot.resultData);
+    setReviewResetKey(prev => prev + 1);
+    setReviewSessionId(prev => prev + 1);
+    setResultData(
+      snapshot.resultData
+        ? {
+            ...snapshot.resultData,
+            structuredAxes:
+              snapshot.resultData.structuredAxes ??
+              snapshot.resultData.mappedBlocks
+                .map((b) => b.structuredAxis)
+                .filter((a): a is StructuredAxis => Boolean(a)),
+            compiledInventory: snapshot.resultData.compiledInventory ?? [],
+            usedFallback: snapshot.resultData.usedFallback ?? false
+          }
+        : null
+    );
     setRefinementCount(snapshot.refinementCount || 0);
     setLastNoOpPatchFingerprint(null);
     setScreenedArticles([...snapshot.screenedArticles]);
     setRobEvaluations({ ...snapshot.robEvaluations });
     setImportBatches(snapshot.importBatches ? [...snapshot.importBatches] : []);
     setDeduplicationStats(snapshot.deduplicationStats);
+    setProsperoId(snapshot.prosperoId || '');
+    setProsperoDraft(snapshot.prosperoDraft ?? null);
     const restoredQuery = (snapshot.resultData?.pubmedQuery || '').trim();
     setHydratedQuery(snapshot.screenedArticles.length > 0 && restoredQuery ? restoredQuery : '');
     setWizardStep(snapshot.resultData ? snapshot.wizardStep : 1);
@@ -583,7 +791,7 @@ function MeSHcraftStudioShell() {
       setActiveReviewId(snapshot.id);
       setActiveReviewTitle(snapshot.title);
     } else {
-      setActiveReviewId(null);
+      setActiveReviewId(snapshot.sourceReviewId ?? null);
       setActiveReviewTitle(snapshot.title || '');
     }
   }, []);
@@ -596,7 +804,7 @@ function MeSHcraftStudioShell() {
         const [reviews, draft] = await Promise.all([listReviews(), loadActiveDraft()]);
         if (!active) return;
         setSavedReviews(reviews);
-        if (draft) {
+        if (draft && !hasUserEditedRef.current) {
           applyRestoredSnapshot(draft, false);
         }
       } finally {
@@ -611,21 +819,40 @@ function MeSHcraftStudioShell() {
     };
   }, [applyRestoredSnapshot]);
 
-  // Auto-sauvegarde anti-F5 (debounce 1 000 ms) dès qu'un PICO ou un résultat existe
-  useEffect(() => {
+  const flushPendingDraft = useCallback(() => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     if (!isDraftHydratedRef.current) return;
+    if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
+    const payload = buildSnapshotPayload('__draft_tmp__');
+    void persistActiveDraftSafely(payload);
+  }, [picoInputs, resultData, buildSnapshotPayload, persistActiveDraftSafely]);
+
+  // Auto-sauvegarde anti-F5 (debounce 1 000 ms, suspendue pendant le screening pour éviter le deep-clone sur 5 000 notices)
+  useEffect(() => {
+    if (!isDraftHydratedRef.current || isScreeningActive) return;
     if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
 
     const timer = setTimeout(() => {
+      autoSaveTimerRef.current = null;
       const payload = buildSnapshotPayload('__draft_tmp__');
-      const { id: _unused, ...draftWithoutId } = payload;
-      void _unused;
-      void saveActiveDraft(draftWithoutId);
+      void persistActiveDraftSafely(payload);
     }, 1000);
+    autoSaveTimerRef.current = timer;
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      if (autoSaveTimerRef.current === timer) {
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [
+    isScreeningActive,
+    activeReviewId,
     picoInputs,
+    rawClinicalQuestion,
     settings,
     resultData,
     refinementCount,
@@ -633,31 +860,83 @@ function MeSHcraftStudioShell() {
     robEvaluations,
     importBatches,
     deduplicationStats,
+    prosperoId,
+    prosperoDraft,
     wizardStep,
-    buildSnapshotPayload
+    buildSnapshotPayload,
+    persistActiveDraftSafely
   ]);
 
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingDraft();
+      }
+    };
+    const onPageHide = () => {
+      flushPendingDraft();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushPendingDraft]);
+
+  const handleExportCurrentReviewJson = useCallback(() => {
+    const id = activeReviewId || `rev-${Date.now()}`;
+    const snapshot = buildSnapshotPayload(id, activeReviewTitle || undefined);
+    const json = serializeReviewToJson(snapshot);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeSlug =
+      snapshot.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || 'revue_meshcraft';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeSlug}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [activeReviewId, activeReviewTitle, buildSnapshotPayload]);
+
   const handleSaveCurrentReview = async (customTitle?: string): Promise<void> => {
-    const existing = activeReviewId ? savedReviews.find(r => r.id === activeReviewId) : undefined;
-    const reviewId = existing?.id || `rev-${Date.now()}`;
-    const snapshot = buildSnapshotPayload(reviewId, customTitle, existing?.createdAt);
-    const saved = await saveReview(snapshot);
-    setActiveReviewId(saved.id);
-    setActiveReviewTitle(saved.title);
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
-    setJustSavedStep2(true);
-    setTimeout(() => setJustSavedStep2(false), 2500);
+    try {
+      const existing = activeReviewId ? savedReviews.find(r => r.id === activeReviewId) : undefined;
+      const reviewId = existing?.id || `rev-${Date.now()}`;
+      const snapshot = buildSnapshotPayload(reviewId, customTitle, existing?.createdAt);
+      const saved = await saveReview(snapshot);
+      setActiveReviewId(saved.id);
+      setActiveReviewTitle(saved.title);
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+      setHasUnsavedStep2Edits(false);
+      setJustSavedStep2(true);
+      setTimeout(() => setJustSavedStep2(false), 2500);
+    } catch (err: unknown) {
+      if (err instanceof StorageQuotaExceededError) {
+        setErrorBanner(err.message);
+      }
+      throw err;
+    }
   };
 
   const handleDeleteReview = async (id: string): Promise<void> => {
-    await deleteReview(id);
-    if (activeReviewId === id) {
-      setActiveReviewId(null);
-      setActiveReviewTitle('');
+    try {
+      await deleteReview(id);
+      if (activeReviewId === id) {
+        setActiveReviewId(null);
+        setActiveReviewTitle('');
+      }
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+    } catch (err: unknown) {
+      setErrorBanner(mapErrorToUserMessage(err));
+      throw err;
     }
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
   };
 
   const handleImportReviewJson = async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
@@ -665,23 +944,52 @@ function MeSHcraftStudioShell() {
     if (!parsed.ok) {
       return { ok: false, error: parsed.error };
     }
-    const saved = await saveReview(parsed.snapshot);
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
-    applyRestoredSnapshot(saved, true);
-    return { ok: true };
+    try {
+      const saved = await saveReview(parsed.snapshot);
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+      applyRestoredSnapshot(saved, true);
+      return { ok: true };
+    } catch (err: unknown) {
+      if (isQuotaExceededError(err)) {
+        const message =
+          err instanceof StorageQuotaExceededError
+            ? err.message
+            : new StorageQuotaExceededError(undefined, err).message;
+        setErrorBanner(message);
+        return { ok: false, error: message };
+      }
+      return { ok: false, error: mapErrorToUserMessage(err) };
+    }
   };
 
   const handleStartNewReview = async (): Promise<void> => {
+    pipelineEpochRef.current += 1;
+    hasUserEditedRef.current = false;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     await clearActiveDraft();
+    setIsGenerating(false);
+    setIsRefiningAudit(false);
+    setIsUpdatingQuery(false);
+    setIsRunningAiAudit(false);
+    setIsAiAuditStale(false);
+    setHasUnsavedStep2Edits(false);
+    setJustSavedStep2(false);
     setPicoInputs(EMPTY_PICO_INPUTS);
+    setRawClinicalQuestion('');
     setSettings(DEFAULT_SETTINGS);
     setReviewResetKey(prev => prev + 1);
+    setReviewSessionId(prev => prev + 1);
     setResultData(null);
     setScreenedArticles([]);
     setRobEvaluations({});
     setImportBatches([]);
     setDeduplicationStats(undefined);
+    setProsperoId('');
+    setProsperoDraft(null);
     setHydratedQuery('');
     setRefinementCount(0);
     setLastNoOpPatchFingerprint(null);
@@ -694,16 +1002,36 @@ function MeSHcraftStudioShell() {
   };
 
   const canSaveCurrent = hasMeaningfulDraftContent(picoInputs, resultData);
-  const isCurrentSaved = Boolean(justSavedStep2 || (activeReviewId && savedReviews.some(r => r.id === activeReviewId)));
-  const prismaData = resultData
-    ? generatePrismaSummaryData(
-        resultData.liveResult,
-        resultData.mappedBlocks,
-        picoInputs,
-        screenedArticles,
-        deduplicationStats
-      )
-    : null;
+  const isCurrentSaved = Boolean(
+    !hasUnsavedStep2Edits && (justSavedStep2 || (activeReviewId && savedReviews.some(r => r.id === activeReviewId)))
+  );
+  const prismaData = useMemo(
+    () =>
+      resultData
+        ? generatePrismaSummaryData(
+            resultData.liveResult,
+            resultData.mappedBlocks,
+            picoInputs,
+            screenedArticles,
+            deduplicationStats
+          )
+        : null,
+    [resultData, picoInputs, screenedArticles, deduplicationStats]
+  );
+
+  const reviewProgress: ProsperoReviewProgress = useMemo(() => {
+    let totalScreened = 0;
+    for (const art of screenedArticles) {
+      if (art.status === 'included' || art.status === 'maybe' || art.status === 'excluded') {
+        totalScreened += 1;
+      }
+    }
+    return {
+      corpusLoadedCount: screenedArticles.length,
+      totalScreened,
+      robEvaluatedCount: Object.keys(robEvaluations).length
+    };
+  }, [screenedArticles, robEvaluations]);
 
   const isPatchStabilized = Boolean(
     resultData &&
@@ -748,9 +1076,11 @@ function MeSHcraftStudioShell() {
             <PicoForm
               key={reviewResetKey}
               picoInputs={picoInputs}
-              setPicoInputs={setPicoInputs}
+              setPicoInputs={handleUserPicoChange}
+              rawClinicalQuestion={rawClinicalQuestion}
+              onRawClinicalQuestionChange={handleUserRawQuestionChange}
               settings={settings}
-              setSettings={setSettings}
+              setSettings={handleUserSettingsChange}
               onGenerate={() => void handleGenerate()}
               isGenerating={isGenerating}
               onOpenAiSettings={() => setIsAiSettingsOpen(true)}
@@ -776,6 +1106,7 @@ function MeSHcraftStudioShell() {
             <EquationOutput
               resultData={resultData}
               picoInputs={picoInputs}
+              rawClinicalQuestion={rawClinicalQuestion}
               settings={settings}
               onSaveHistory={() => { void handleSaveCurrentReview(); }}
               isSaved={isCurrentSaved}
@@ -785,9 +1116,16 @@ function MeSHcraftStudioShell() {
               isPatchStabilized={isPatchStabilized}
               refinementCount={refinementCount}
               onUpdatePubMedQuery={(q, syncPayload) => handleUpdatePubMedQuery(q, syncPayload)}
+              onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
               isUpdatingQuery={isUpdatingQuery}
+              onRunAiAudit={() => { void handleRunManualAiAudit(); }}
+              isRunningAiAudit={isRunningAiAudit}
+              isAiAuditStale={isAiAuditStale}
               onBackToStep1={() => setWizardStep(1)}
               onGoToStep3={() => setWizardStep(3)}
+              reviewProgress={reviewProgress}
+              prosperoDraft={prosperoDraft}
+              onProsperoDraftChange={setProsperoDraft}
             />
           </div>
         )}
@@ -819,6 +1157,11 @@ function MeSHcraftStudioShell() {
               onBackToStep2={() => setWizardStep(2)}
               onGoToStep4={() => setWizardStep(4)}
               onBackToStep3={() => setWizardStep(3)}
+              prosperoId={prosperoId}
+              onProsperoIdChange={setProsperoId}
+              settings={settings}
+              reviewSessionId={reviewSessionId}
+              onScreeningActiveChange={setIsScreeningActive}
             />
           </div>
         )}
@@ -848,6 +1191,7 @@ function MeSHcraftStudioShell() {
         onDeleteReview={handleDeleteReview}
         onImportReviewJson={handleImportReviewJson}
         onNewReview={handleStartNewReview}
+        onExportCurrentJson={handleExportCurrentReviewJson}
       />
 
       {isPrerequisitesOpen && (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -32,9 +32,10 @@ import {
   runAgentScreeningDeep,
   computeScreeningMetrics,
   selectPendingArticlesBatch,
-  mergeScreenedArticleUpdate
+  mergeScreenedArticlesBatch
 } from '../services/agentScreener';
-import { fetchExtendedPubMedArticles } from '../services/pubmedApi';
+import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../services/pubmedApi';
+import type { PipelineSettings } from '../services/multiAgentWorkflow';
 import { parseRisContent } from '../services/risParserService';
 import {
   deduplicateAndMergeCorpus,
@@ -54,7 +55,7 @@ import {
 import {
   Rob2ArticleEvaluation,
   StudyDesignType,
-  aiEvaluateBatchRoB2,
+  runRoB2BatchEvaluationIsolated,
   selectUnassessedRobBatch,
   PRISMA_EXCLUSION_CATEGORY_KEYS,
   PRISMA_EXCLUSION_LABELS_FR,
@@ -136,11 +137,16 @@ export interface PrismaFlowchartProps {
   readonly onBackToStep2?: () => void;
   readonly onGoToStep4?: () => void;
   readonly onBackToStep3?: () => void;
+  readonly prosperoId?: string;
+  readonly onProsperoIdChange?: (value: string) => void;
+  readonly settings?: PipelineSettings;
+  readonly reviewSessionId?: number;
+  readonly onScreeningActiveChange?: (active: boolean) => void;
 }
 
 const PAGE_SIZE = 25;
 
-export default function PrismaFlowchart({
+const PrismaFlowchart = React.memo(function PrismaFlowchart({
   prismaData,
   pico,
   pubmedQuery,
@@ -162,7 +168,12 @@ export default function PrismaFlowchart({
   wizardMode = 'step3',
   onBackToStep2,
   onGoToStep4,
-  onBackToStep3
+  onBackToStep3,
+  prosperoId = '',
+  onProsperoIdChange,
+  settings,
+  reviewSessionId = 0,
+  onScreeningActiveChange
 }: PrismaFlowchartProps) {
   const { locale, t } = useTranslation();
   const [localArticles, setLocalArticles] = useState<ScreenedArticle[]>(() =>
@@ -182,7 +193,13 @@ export default function PrismaFlowchart({
   const setDeduplicationStats = onDeduplicationStatsChange ?? setLocalDedupStats;
 
   const importBatchesRef = useRef<readonly SourceImportBatch[]>(importBatches);
-  importBatchesRef.current = importBatches;
+  const articlesRef = useRef<readonly ScreenedArticle[]>(articles);
+  useEffect(() => {
+    importBatchesRef.current = importBatches;
+  }, [importBatches]);
+  useEffect(() => {
+    articlesRef.current = articles;
+  }, [articles]);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'included' | 'maybe' | 'excluded' | 'pending'>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | BibliographicSource | 'trial_registry'>('all');
@@ -193,10 +210,14 @@ export default function PrismaFlowchart({
 
   // État du chargement PubMed à la demande (Étape 3 uniquement)
   const [isLoadingCorpus, setIsLoadingCorpus] = useState<boolean>(false);
+  const [isImportingRis, setIsImportingRis] = useState<boolean>(false);
   const [loadProgress, setLoadProgress] = useState<{ current: number; total: number } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadRetryToken, setLoadRetryToken] = useState<number>(0);
   const loadedQueryRef = useRef<string>('');
+  const activeLoadIdRef = useRef<number>(0);
+  const sessionIdRef = useRef<number>(reviewSessionId);
+  const [prevSessionId, setPrevSessionId] = useState<number>(reviewSessionId);
 
   // État du pré-dépouillement IA par lots
   const [isScreening, setIsScreening] = useState<boolean>(false);
@@ -223,7 +244,19 @@ export default function PrismaFlowchart({
   const robAbortRef = useRef<AbortController | null>(null);
   const [copiedFlag, setCopiedFlag] = useState<string | null>(null);
 
-  const metrics = computeScreeningMetrics(articles, locale);
+  if (reviewSessionId !== prevSessionId) {
+    setPrevSessionId(reviewSessionId);
+    setIsScreening(false);
+    setScreeningProgress(null);
+    setIsEvaluatingRob(false);
+    setRobProgress(null);
+    setConfirmAllScreening(false);
+    setConfirmAllRob(false);
+    setLoadError(null);
+    setFeedbackBanner(null);
+  }
+
+  const metrics = useMemo(() => computeScreeningMetrics(articles, locale), [articles, locale]);
   const totalCohort = articles.length;
   const pubmedIdentified = prismaData?.identification?.pubmedHits ?? prismaData?.pubmedCount ?? totalCohort;
   const embaseIdentified =
@@ -246,10 +279,13 @@ export default function PrismaFlowchart({
     deduplicationStats?.rawBySource.other_ris ??
     prismaData?.identification?.otherRisHits ??
     0;
-  const registersIdentified =
-    deduplicationStats?.totalIdentifiedRegisters ??
-    prismaData?.identification?.registersHits ??
-    articles.filter((a) => a.recordKind === 'trial_registry').length;
+  const registersIdentified = useMemo(
+    () =>
+      deduplicationStats?.totalIdentifiedRegisters ??
+      prismaData?.identification?.registersHits ??
+      articles.filter((a) => a.recordKind === 'trial_registry').length,
+    [deduplicationStats?.totalIdentifiedRegisters, prismaData?.identification?.registersHits, articles]
+  );
   const identifiedTotal =
     pubmedIdentified + embaseIdentified + cochraneIdentified + otherRisIdentified;
   const duplicatesRemoved =
@@ -257,15 +293,22 @@ export default function PrismaFlowchart({
     prismaData?.identification?.duplicatesRemoved ??
     prismaData?.duplicatesRemoved ??
     0;
-  const pubmedBatchRawCount = importBatches
-    .filter(b => b.source === 'pubmed')
-    .reduce((sum, b) => sum + b.rawRecordCount, 0);
-  const loadedPubmedCount =
-    deduplicationStats?.rawBySource.pubmed ??
-    (pubmedBatchRawCount > 0
-      ? pubmedBatchRawCount
-      : articles.filter(a => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')).length);
-  const isPartialPreview = pubmedIdentified > 2500;
+  const pubmedBatchRawCount = useMemo(
+    () =>
+      importBatches
+        .filter(b => b.source === 'pubmed')
+        .reduce((sum, b) => sum + b.rawRecordCount, 0),
+    [importBatches]
+  );
+  const loadedPubmedCount = useMemo(
+    () =>
+      deduplicationStats?.rawBySource.pubmed ??
+      (pubmedBatchRawCount > 0
+        ? pubmedBatchRawCount
+        : articles.filter(a => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')).length),
+    [deduplicationStats?.rawBySource.pubmed, pubmedBatchRawCount, articles]
+  );
+  const isPartialPreview = pubmedIdentified > MAX_PUBMED_IMPORT_LIMIT;
   const isPubmedPartial = loadedPubmedCount > 0 && loadedPubmedCount < pubmedIdentified;
   const pubmedUnloadedCount = isPubmedPartial ? Math.max(0, pubmedIdentified - loadedPubmedCount) : 0;
   const loadedRawTotal =
@@ -277,7 +320,38 @@ export default function PrismaFlowchart({
   const fullTextAssessed = metrics.totalIncluded + metrics.totalMaybe;
   const includedFinal = metrics.totalIncluded;
 
-  // Chargement exhaustif à la demande (efetch XML par lots de 100) déclenché uniquement
+  // Annulation propre des tâches asynchrones (screening / RoB 2) lors d'un changement de revue ou au démontage
+  useEffect(() => {
+    sessionIdRef.current = reviewSessionId;
+    cancelScreeningRef.current = true;
+    screeningAbortRef.current?.abort();
+    screeningAbortRef.current = null;
+    cancelRobRef.current = true;
+    robAbortRef.current?.abort();
+    robAbortRef.current = null;
+    activeLoadIdRef.current += 1;
+  }, [reviewSessionId]);
+
+  useEffect(() => {
+    return () => {
+      cancelScreeningRef.current = true;
+      screeningAbortRef.current?.abort();
+      cancelRobRef.current = true;
+      robAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    onScreeningActiveChange?.(isScreening);
+  }, [isScreening, onScreeningActiveChange]);
+
+  useEffect(() => {
+    if (!hydratedForQuery) {
+      loadedQueryRef.current = '';
+    }
+  }, [hydratedForQuery]);
+
+  // Chargement exhaustif à la demande (efetch XML par lots de 500, plafond 5 000) déclenché uniquement
   // lors de l'activation de l'Étape 3 pour une nouvelle pubmedQuery non encore chargée.
   // Garde-fou critique : si la revue a été restaurée (F5, « Reprendre » ou import .json)
   // avec des articles déjà peuplés pour cette requête, on synchronise loadedQueryRef sans ré-interroger PubMed.
@@ -288,7 +362,7 @@ export default function PrismaFlowchart({
     if (
       hydratedForQuery &&
       hydratedForQuery.trim() === trimmedQuery &&
-      articles.length > 0 &&
+      articlesRef.current.length > 0 &&
       loadRetryToken === 0
     ) {
       loadedQueryRef.current = trimmedQuery;
@@ -298,9 +372,10 @@ export default function PrismaFlowchart({
     if (!isActive) return;
     if (loadedQueryRef.current === trimmedQuery && loadRetryToken === 0) return;
 
-    const targetToLoad = pubmedIdentified > 2500
-      ? 1000
-      : Math.min(2500, pubmedIdentified || (pubmedIdList?.length ?? realArticles.length));
+    const targetToLoad = Math.min(
+      MAX_PUBMED_IMPORT_LIMIT,
+      pubmedIdentified || (pubmedIdList?.length ?? realArticles.length)
+    );
 
     if (targetToLoad === 0) {
       loadedQueryRef.current = trimmedQuery;
@@ -309,7 +384,12 @@ export default function PrismaFlowchart({
     }
 
     const controller = new AbortController();
+    const loadId = ++activeLoadIdRef.current;
+    const activeSession = sessionIdRef.current;
     let cancelled = false;
+
+    const isStillCurrentLoad = (): boolean =>
+      !cancelled && activeLoadIdRef.current === loadId && sessionIdRef.current === activeSession;
 
     const loadFullCorpus = async () => {
       setIsLoadingCorpus(true);
@@ -322,7 +402,7 @@ export default function PrismaFlowchart({
           targetToLoad,
           [],
           (current, total) => {
-            if (!cancelled) {
+            if (isStillCurrentLoad()) {
               setLoadProgress({ current, total });
             }
           },
@@ -330,7 +410,7 @@ export default function PrismaFlowchart({
           controller.signal
         );
 
-        if (!cancelled) {
+        if (isStillCurrentLoad()) {
           loadedQueryRef.current = trimmedQuery;
           setLoadRetryToken(0);
 
@@ -346,30 +426,30 @@ export default function PrismaFlowchart({
             importBatchesRef.current,
             pubmedBatch
           );
+          const existingCanonical = (articlesRef.current || []).map(item =>
+            hydrateLegacyScreenedArticle(item)
+          );
+          const merged = deduplicateAndMergeCorpus(
+            existingCanonical,
+            pubmedCanonical,
+            nextBatches
+          );
+
           importBatchesRef.current = nextBatches;
           setImportBatches(nextBatches);
-
-          setArticles(prev => {
-            const existingCanonical = (prev || []).map(item => hydrateLegacyScreenedArticle(item));
-            const merged = deduplicateAndMergeCorpus(
-              existingCanonical,
-              pubmedCanonical,
-              nextBatches
-            );
-            setDeduplicationStats(merged.stats);
-            return merged.records;
-          });
+          setDeduplicationStats(merged.stats);
+          setArticles(merged.records);
           onCorpusLoadedForQuery?.(trimmedQuery);
           setCurrentPage(1);
           setExpandedAbstracts({});
           setConfirmAllScreening(false);
         }
       } catch (err: unknown) {
-        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
+        if (isStillCurrentLoad() && !(err instanceof DOMException && err.name === 'AbortError')) {
           setLoadError(mapErrorToUserMessage(err));
         }
       } finally {
-        if (!cancelled) {
+        if (activeLoadIdRef.current === loadId) {
           setIsLoadingCorpus(false);
           setLoadProgress(null);
         }
@@ -381,6 +461,10 @@ export default function PrismaFlowchart({
     return () => {
       cancelled = true;
       controller.abort();
+      if (activeLoadIdRef.current === loadId) {
+        setIsLoadingCorpus(false);
+        setLoadProgress(null);
+      }
     };
   }, [
     isActive,
@@ -390,9 +474,10 @@ export default function PrismaFlowchart({
     loadRetryToken,
     realArticles.length,
     hydratedForQuery,
-    articles.length,
     onCorpusLoadedForQuery,
-    setArticles
+    setArticles,
+    setImportBatches,
+    setDeduplicationStats
   ]);
 
   const aiConfig = getAiConfig();
@@ -431,19 +516,26 @@ export default function PrismaFlowchart({
   // Import multi-fichiers RIS (Cochrane Reviews, CENTRAL, Embase) avec fusion idempotente
   const handleImportRisFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0 || isImportingRis || isLoadingCorpus || isScreening) {
+      e.target.value = '';
+      return;
+    }
+
+    const activeSession = sessionIdRef.current;
+    setIsImportingRis(true);
+    setFeedbackBanner(null);
 
     try {
-      let currentRecords = articles.map(art => hydrateLegacyScreenedArticle(art));
-      let currentBatches = [...importBatchesRef.current];
-      let latestStats = deduplicationStats;
-      let totalAdded = 0;
-      let totalMerged = 0;
-      let skippedDuplicateFiles = 0;
-      const detectedSourceLabels = new Set<string>();
+      const files = Array.from(fileList);
+      const parsedPayloads: Array<{
+        readonly fileName: string;
+        readonly contentHash: string;
+        readonly parsed: ReturnType<typeof parseRisContent>;
+      }> = [];
 
-      for (const file of Array.from(fileList)) {
+      for (const file of files) {
         const text = await file.text();
+        if (sessionIdRef.current !== activeSession) return;
         const parsed = parseRisContent(text, { fileName: file.name });
         if (parsed.records.length === 0) {
           setFeedbackBanner({
@@ -452,44 +544,59 @@ export default function PrismaFlowchart({
           });
           continue;
         }
-
-        const contentHash = computeContentFingerprint(text);
-        const batch: SourceImportBatch = {
-          batchId: `ris:${parsed.detectedSource}:${contentHash}`,
-          source: parsed.detectedSource,
+        parsedPayloads.push({
           fileName: file.name,
-          contentHash,
-          importedAt: Date.now(),
-          rawRecordCount: parsed.rawRecordCount,
-          registryRecordCount: parsed.registryRecordCount
-        };
+          contentHash: computeContentFingerprint(text),
+          parsed
+        });
+      }
 
+      if (sessionIdRef.current !== activeSession) return;
+
+      let currentBatches = [...importBatchesRef.current];
+      const acceptedBatches: SourceImportBatch[] = [];
+      const newRisRecords: ReturnType<typeof hydrateLegacyScreenedArticle>[] = [];
+      let skippedDuplicateFiles = 0;
+      const detectedSourceLabels = new Set<string>();
+
+      for (const item of parsedPayloads) {
+        const batch: SourceImportBatch = {
+          batchId: `ris:${item.parsed.detectedSource}:${item.contentHash}`,
+          source: item.parsed.detectedSource,
+          fileName: item.fileName,
+          contentHash: item.contentHash,
+          importedAt: Date.now(),
+          rawRecordCount: item.parsed.rawRecordCount,
+          registryRecordCount: item.parsed.registryRecordCount
+        };
         const batchMerge = mergeImportBatchIdempotent(currentBatches, batch);
         if (batchMerge.wasDuplicateBatch) {
           skippedDuplicateFiles += 1;
           continue;
         }
-
         currentBatches = batchMerge.batches;
-        const merged = deduplicateAndMergeCorpus(currentRecords, parsed.records, currentBatches);
-        currentRecords = merged.records;
-        latestStats = merged.stats;
-        totalAdded += merged.addedRecordsCount;
-        totalMerged += merged.mergedDuplicatesCount;
-        detectedSourceLabels.add(getSourceDisplayBadge(parsed.detectedSource));
+        acceptedBatches.push(batch);
+        newRisRecords.push(...item.parsed.records);
+        detectedSourceLabels.add(getSourceDisplayBadge(item.parsed.detectedSource));
       }
 
-      if (totalAdded > 0 || totalMerged > 0) {
+      if (acceptedBatches.length > 0 && newRisRecords.length > 0) {
+        const latestExisting = (articlesRef.current || []).map(art => hydrateLegacyScreenedArticle(art));
+        const previewMerge = deduplicateAndMergeCorpus(latestExisting, newRisRecords, currentBatches);
+
         importBatchesRef.current = currentBatches;
         setImportBatches(currentBatches);
-        setArticles(currentRecords);
-        if (latestStats) setDeduplicationStats(latestStats);
+        setDeduplicationStats(previewMerge.stats);
+        setArticles(prev => {
+          const prevCanonical = (prev || []).map(art => hydrateLegacyScreenedArticle(art));
+          return deduplicateAndMergeCorpus(prevCanonical, newRisRecords, currentBatches).records;
+        });
         setCurrentPage(1);
         setFeedbackBanner({
           kind: 'success',
           text: t.step3.multiBaseImportSuccess
-            .replace('{added}', String(totalAdded))
-            .replace('{merged}', String(totalMerged))
+            .replace('{added}', String(previewMerge.addedRecordsCount))
+            .replace('{merged}', String(previewMerge.mergedDuplicatesCount))
             .replace('{source}', Array.from(detectedSourceLabels).join(', '))
         });
       } else if (skippedDuplicateFiles > 0) {
@@ -499,18 +606,22 @@ export default function PrismaFlowchart({
         });
       }
     } catch (err: unknown) {
-      setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      if (sessionIdRef.current === activeSession) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
     } finally {
+      setIsImportingRis(false);
       e.target.value = '';
     }
   };
 
   // Lancement du pré-dépouillement IA par lots (tranche de 50 en attente ou totalité après confirmation)
   const handleRunBatchScreening = async (limit?: number) => {
-    if (isScreening || isLoadingCorpus || articles.length === 0) return;
+    if (isScreening || isLoadingCorpus || isImportingRis || articles.length === 0) return;
     const pendingSlice = selectPendingArticlesBatch(articles, limit);
     if (pendingSlice.length === 0) return;
 
+    const activeSession = sessionIdRef.current;
     setConfirmAllScreening(false);
     setIsScreening(true);
     setFeedbackBanner(null);
@@ -524,28 +635,35 @@ export default function PrismaFlowchart({
         pendingSlice,
         pico,
         (current, total, message) => {
-          setScreeningProgress({ current, total, message });
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setScreeningProgress({ current, total, message });
+          }
         },
-        screenedArt => {
-          setArticles(prev => mergeScreenedArticleUpdate(prev, screenedArt));
+        screenedBatch => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+          setArticles(prev => mergeScreenedArticlesBatch(prev, screenedBatch));
         },
-        () => cancelScreeningRef.current,
+        () => cancelScreeningRef.current || sessionIdRef.current !== activeSession,
         controller.signal
       );
-      if (report.failedPendingCount && report.failedPendingCount > 0) {
+      if (sessionIdRef.current === activeSession && report.failedPendingCount && report.failedPendingCount > 0) {
         setFeedbackBanner({
           kind: 'error',
           text: `${report.lastErrorMessage || 'Erreur de dépouillement IA.'} (${report.failedPendingCount} notice(s) restée(s) en attente — les autres lots ont été enregistrés.)`
         });
       }
     } catch (err: unknown) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
-      screeningAbortRef.current = null;
-      setIsScreening(false);
-      setScreeningProgress(null);
+      if (screeningAbortRef.current === controller) {
+        screeningAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsScreening(false);
+        setScreeningProgress(null);
+      }
     }
   };
 
@@ -572,9 +690,14 @@ export default function PrismaFlowchart({
   // Import décisions Rayyan (.ris ou .csv)
   const handleImportRayyanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isImportingRis || isLoadingCorpus) {
+      e.target.value = '';
+      return;
+    }
+    const activeSession = sessionIdRef.current;
     try {
       const text = await file.text();
+      if (sessionIdRef.current !== activeSession) return;
       const decisions = parseRayyanImport(text);
       if (decisions.size === 0) {
         setFeedbackBanner({ kind: 'error', text: t.step3.rayyanImportEmpty });
@@ -586,23 +709,57 @@ export default function PrismaFlowchart({
         });
       }
     } catch (err: unknown) {
-      setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      if (sessionIdRef.current === activeSession) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
     } finally {
       e.target.value = '';
     }
   };
 
-  // Périmètre unifié Étape 4 (Incluses uniquement par défaut, ou Incluses + À vérifier)
+  // Périmètre unifié Étape 4 (mémoïsé et activé uniquement en mode step4)
   const includedOnlyCount = metrics.totalIncluded;
   const includedAndMaybeCount = metrics.totalIncluded + metrics.totalMaybe;
-  const step4ScopedArticles = articles.filter(a =>
-    step4IncludeMaybe ? (a.status === 'included' || a.status === 'maybe') : a.status === 'included'
+  const step4ScopedArticles = useMemo(
+    () =>
+      wizardMode === 'step4'
+        ? articles.filter(a =>
+            step4IncludeMaybe ? (a.status === 'included' || a.status === 'maybe') : a.status === 'included'
+          )
+        : [],
+    [wizardMode, articles, step4IncludeMaybe]
   );
-  const eligibleRobArticles = step4ScopedArticles.filter(a => {
-    const design = inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
-    return design !== 'other' && design !== 'trial_registry';
-  });
-  const unassessedRobArticles = selectUnassessedRobBatch(step4ScopedArticles, robEvaluations);
+  const resolveEffectiveRobDesign = (art: ScreenedArticle): StudyDesignType => {
+    if (isTrialRegistryOrProtocolRecord(art)) {
+      return 'trial_registry';
+    }
+    const artKey = getArticleKey(art);
+    const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
+    if (rob?.studyDesign) {
+      return rob.studyDesign;
+    }
+    return inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+  };
+
+  const eligibleRobArticles = useMemo(
+    () =>
+      wizardMode === 'step4'
+        ? step4ScopedArticles.filter(a => {
+            if (isTrialRegistryOrProtocolRecord(a)) return false;
+            const artKey = getArticleKey(a);
+            const rob = robEvaluations[artKey] ?? (a.pmid ? robEvaluations[a.pmid] : undefined);
+            const design =
+              rob?.studyDesign ||
+              inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
+            return design !== 'other' && design !== 'trial_registry';
+          })
+        : [],
+    [wizardMode, step4ScopedArticles, robEvaluations]
+  );
+  const unassessedRobArticles = useMemo(
+    () => (wizardMode === 'step4' ? selectUnassessedRobBatch(eligibleRobArticles, robEvaluations) : []),
+    [wizardMode, eligibleRobArticles, robEvaluations]
+  );
   const assessedEligibleRobCount = eligibleRobArticles.length - unassessedRobArticles.length;
   const nextRobBatchSize = Math.min(20, unassessedRobArticles.length);
 
@@ -611,6 +768,7 @@ export default function PrismaFlowchart({
     const toEvaluate = selectUnassessedRobBatch(step4ScopedArticles, robEvaluations, limit);
     if (toEvaluate.length === 0) return;
 
+    const activeSession = sessionIdRef.current;
     setConfirmAllRob(false);
     setIsEvaluatingRob(true);
     setFeedbackBanner(null);
@@ -619,20 +777,18 @@ export default function PrismaFlowchart({
     const controller = new AbortController();
     robAbortRef.current = controller;
 
-    const batchSize = 20;
     let totalEvaluated = 0;
-    let wasCancelled = false;
 
     try {
       setRobProgress({ current: 0, total: toEvaluate.length });
-      for (let i = 0; i < toEvaluate.length; i += batchSize) {
-        if (cancelRobRef.current || controller.signal.aborted) {
-          wasCancelled = true;
-          break;
-        }
-        const batch = toEvaluate.slice(i, i + batchSize);
-        const results = await aiEvaluateBatchRoB2(batch, controller.signal);
-        if (results && results.size > 0) {
+      const outcome = await runRoB2BatchEvaluationIsolated(toEvaluate, {
+        batchSize: 20,
+        concurrency: 2,
+        abortSignal: controller.signal,
+        onBatchComplete: (results) => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) {
+            return;
+          }
           totalEvaluated += results.size;
           setRobEvaluations(prev => {
             const next = { ...prev };
@@ -644,25 +800,40 @@ export default function PrismaFlowchart({
             }
             return next;
           });
+        },
+        onProgress: (current, total) => {
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setRobProgress({ current, total });
+          }
         }
-        setRobProgress({
-          current: Math.min(i + batch.length, toEvaluate.length),
-          total: toEvaluate.length
-        });
-      }
+      });
 
-      if (wasCancelled) {
+      if (sessionIdRef.current !== activeSession) return;
+      if (outcome.aborted || cancelRobRef.current || controller.signal.aborted) {
         setFeedbackBanner({
           kind: 'info',
           text: t.step4.robStoppedFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else if (outcome.failedBatches > 0 && totalEvaluated > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.robPartialFeedback
+            .replace('{n}', String(totalEvaluated))
+            .replace('{failed}', String(outcome.failedBatches))
         });
       } else if (totalEvaluated > 0) {
         setFeedbackBanner({
           kind: 'success',
           text: t.step4.robDoneFeedback.replace('{n}', String(totalEvaluated))
         });
+      } else if (outcome.failedBatches > 0) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: t.step4.robFailedFeedback
+        });
       }
     } catch (err: unknown) {
+      if (sessionIdRef.current !== activeSession) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
         setFeedbackBanner({
           kind: 'info',
@@ -672,9 +843,13 @@ export default function PrismaFlowchart({
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
-      robAbortRef.current = null;
-      setIsEvaluatingRob(false);
-      setRobProgress(null);
+      if (robAbortRef.current === controller) {
+        robAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsEvaluatingRob(false);
+        setRobProgress(null);
+      }
     }
   };
 
@@ -719,33 +894,39 @@ export default function PrismaFlowchart({
     }));
   };
 
-  // Filtrage et pagination client (25 notices/page) pour l'étape 3
-  const hasMultiBaseOrRegistries =
-    articles.some(a => (a.sources && a.sources.some(s => s !== 'pubmed')) || a.recordKind === 'trial_registry') ||
-    importBatches.some(b => b.source !== 'pubmed');
+  // Filtrage et pagination client (25 notices/page) pour l'étape 3 (mémoïsés)
+  const hasMultiBaseOrRegistries = useMemo(
+    () =>
+      articles.some(a => (a.sources && a.sources.some(s => s !== 'pubmed')) || a.recordKind === 'trial_registry') ||
+      importBatches.some(b => b.source !== 'pubmed'),
+    [articles, importBatches]
+  );
 
-  const filteredArticles = articles.filter(art => {
-    if (statusFilter !== 'all' && art.status !== statusFilter) return false;
-    if (sourceFilter === 'trial_registry') {
-      if (art.recordKind !== 'trial_registry') return false;
-    } else if (sourceFilter !== 'all') {
-      const srcs = art.sources && art.sources.length > 0 ? art.sources : ['pubmed'];
-      if (!srcs.includes(sourceFilter)) return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        art.title.toLowerCase().includes(q) ||
-        art.authors.toLowerCase().includes(q) ||
-        art.pmid.toLowerCase().includes(q) ||
-        (art.doi || '').toLowerCase().includes(q) ||
-        (art.identifiers?.cochraneId || '').toLowerCase().includes(q) ||
-        (art.identifiers?.embasePui || '').toLowerCase().includes(q) ||
-        (art.identifiers?.registryIds || []).some(r => r.toLowerCase().includes(q))
-      );
-    }
-    return true;
-  });
+  const filteredArticles = useMemo(() => {
+    if (wizardMode !== 'step3') return [];
+    const q = searchQuery.trim().toLowerCase();
+    return articles.filter(art => {
+      if (statusFilter !== 'all' && art.status !== statusFilter) return false;
+      if (sourceFilter === 'trial_registry') {
+        if (art.recordKind !== 'trial_registry') return false;
+      } else if (sourceFilter !== 'all') {
+        const srcs = art.sources && art.sources.length > 0 ? art.sources : ['pubmed'];
+        if (!srcs.includes(sourceFilter)) return false;
+      }
+      if (q) {
+        return (
+          art.title.toLowerCase().includes(q) ||
+          art.authors.toLowerCase().includes(q) ||
+          art.pmid.toLowerCase().includes(q) ||
+          (art.doi || '').toLowerCase().includes(q) ||
+          (art.identifiers?.cochraneId || '').toLowerCase().includes(q) ||
+          (art.identifiers?.embasePui || '').toLowerCase().includes(q) ||
+          (art.identifiers?.registryIds || []).some(r => r.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [wizardMode, articles, statusFilter, sourceFilter, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredArticles.length / PAGE_SIZE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -770,12 +951,23 @@ export default function PrismaFlowchart({
   const nextBatchSize = Math.min(50, metrics.totalPending);
   const pubmedDirectUrl = `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(pubmedQuery)}`;
 
-  // Matrice de synthèse, pagination Étape 4 et Rapport PRISMA
-  const readingMatrixRows = buildReadingMatrixRows(articles, robEvaluations, { includeMaybe: step4IncludeMaybe });
-  const includedDesignCounts: Partial<Record<StudyDesignType, number>> = {};
-  for (const row of readingMatrixRows) {
-    includedDesignCounts[row.studyDesign] = (includedDesignCounts[row.studyDesign] ?? 0) + 1;
-  }
+  // Matrice de synthèse, pagination Étape 4 et Rapport PRISMA (mémoïsés & conditionnés à Étape 4)
+  const readingMatrixRows = useMemo(
+    () =>
+      wizardMode === 'step4'
+        ? buildReadingMatrixRows(articles, robEvaluations, { includeMaybe: step4IncludeMaybe })
+        : [],
+    [wizardMode, articles, robEvaluations, step4IncludeMaybe]
+  );
+
+  const includedDesignCounts = useMemo(() => {
+    const counts: Partial<Record<StudyDesignType, number>> = {};
+    for (const row of readingMatrixRows) {
+      counts[row.studyDesign] = (counts[row.studyDesign] ?? 0) + 1;
+    }
+    return counts;
+  }, [readingMatrixRows]);
+
   const robTotalPages = Math.max(1, Math.ceil(step4ScopedArticles.length / PAGE_SIZE));
   const safeRobPage = Math.min(step4Page, robTotalPages);
   const paginatedRobArticles = step4ScopedArticles.slice(
@@ -794,41 +986,86 @@ export default function PrismaFlowchart({
   const remainingExclusionReasons = metrics.exclusionBreakdown.slice(5);
   const remainingExclusionRecords = remainingExclusionReasons.reduce((sum, item) => sum + item.count, 0);
 
-  const methodsReportText = generatePrismaReportText(
-    pubmedQuery,
-    {
-      identifiedTotal,
-      pubmedCount: pubmedIdentified,
-      pubmedLoadedCount: loadedPubmedCount,
-      embaseCount: embaseIdentified,
-      cochraneCount: cochraneIdentified,
-      cochraneReviewsCount: cochraneReviewsIdentified,
-      cochraneCentralCount: cochraneCentralIdentified,
-      otherRisCount: otherRisIdentified,
-      registersCount: registersIdentified,
-      duplicatesRemoved,
-      screened: screenedCount,
-      pendingScreening: metrics.totalPending,
-      excludedScreening: metrics.totalExcluded,
-      fullTextAssessed,
-      pendingFullText: metrics.totalMaybe,
-      excludedFullText: 0,
-      includedFinal,
-      exclusionBreakdown: metrics.exclusionBreakdown
-    },
-    {
-      pico,
-      embaseQuery,
-      cochraneQuery,
-      locale,
-      includedDesignCounts
-    }
+  const readingMatrixMarkdown = useMemo(
+    () =>
+      wizardMode === 'step4' && (step4Tab === 'matrix' || step4Tab === 'report')
+        ? exportReadingMatrixMarkdown(readingMatrixRows)
+        : '',
+    [wizardMode, step4Tab, readingMatrixRows]
   );
 
-  const fullReportText =
-    methodsReportText +
-    '\n\n## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES\n\n' +
-    exportReadingMatrixMarkdown(readingMatrixRows);
+  const methodsReportText = useMemo(() => {
+    if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
+    return generatePrismaReportText(
+      pubmedQuery,
+      {
+        identifiedTotal,
+        pubmedCount: pubmedIdentified,
+        pubmedLoadedCount: loadedPubmedCount,
+        embaseCount: embaseIdentified,
+        cochraneCount: cochraneIdentified,
+        cochraneReviewsCount: cochraneReviewsIdentified,
+        cochraneCentralCount: cochraneCentralIdentified,
+        otherRisCount: otherRisIdentified,
+        registersCount: registersIdentified,
+        duplicatesRemoved,
+        screened: screenedCount,
+        pendingScreening: metrics.totalPending,
+        excludedScreening: metrics.totalExcluded,
+        fullTextAssessed,
+        pendingFullText: metrics.totalMaybe,
+        excludedFullText: 0,
+        includedFinal,
+        exclusionBreakdown: metrics.exclusionBreakdown
+      },
+      {
+        pico,
+        embaseQuery,
+        cochraneQuery,
+        locale,
+        includedDesignCounts,
+        prosperoId: prosperoId.trim() || undefined,
+        settings
+      }
+    );
+  }, [
+    wizardMode,
+    step4Tab,
+    pubmedQuery,
+    identifiedTotal,
+    pubmedIdentified,
+    loadedPubmedCount,
+    embaseIdentified,
+    cochraneIdentified,
+    cochraneReviewsIdentified,
+    cochraneCentralIdentified,
+    otherRisIdentified,
+    registersIdentified,
+    duplicatesRemoved,
+    screenedCount,
+    metrics.totalPending,
+    metrics.totalExcluded,
+    metrics.totalMaybe,
+    metrics.exclusionBreakdown,
+    fullTextAssessed,
+    includedFinal,
+    pico,
+    embaseQuery,
+    cochraneQuery,
+    locale,
+    includedDesignCounts,
+    prosperoId,
+    settings
+  ]);
+
+  const fullReportText = useMemo(() => {
+    if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
+    return (
+      methodsReportText +
+      '\n\n## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES\n\n' +
+      readingMatrixMarkdown
+    );
+  }, [wizardMode, step4Tab, methodsReportText, readingMatrixMarkdown]);
 
   const handleCopyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -840,9 +1077,10 @@ export default function PrismaFlowchart({
   // VUE ÉTAPE 3 : SÉLECTION DES ÉTUDES (TRI SUR TITRES/RÉSUMÉS & PONT RAYYAN)
   // ============================================================================
   if (wizardMode === 'step3') {
+    const numLocale = locale === 'en' ? 'en-US' : 'fr-FR';
     const partialBannerText = t.step3.partialPreviewBanner
-      .replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))
-      .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'));
+      .replace('{loaded}', (loadedPubmedCount || MAX_PUBMED_IMPORT_LIMIT).toLocaleString(numLocale))
+      .replace('{total}', pubmedIdentified.toLocaleString(numLocale));
     const next50Label = t.step3.runAiNext50Btn.replace('{n}', String(nextBatchSize || 50));
     const allPendingLabel = t.step3.runAiAllPendingBtn.replace('{n}', String(metrics.totalPending));
     const confirmAllLabel = t.step3.confirmAllTitle.replace('{n}', String(metrics.totalPending));
@@ -857,16 +1095,40 @@ export default function PrismaFlowchart({
       <section className="space-y-5">
         {/* En-tête Étape 3 */}
         <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
-          <div className="space-y-1">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-              {t.step3.badge}
-            </span>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-              {t.step3.title}
-            </h1>
-            <p className="text-xs text-slate-500 max-w-2xl">
-              {t.step3.subtitle}
-            </p>
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+            <div className="space-y-1">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {t.step3.badge}
+              </span>
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                {t.step3.title}
+              </h1>
+              <p className="text-xs text-slate-500 max-w-2xl">
+                {t.step3.subtitle}
+              </p>
+            </div>
+
+            {onProsperoIdChange && (
+              <div className="w-full lg:w-72 shrink-0 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-700 block">
+                  {t.prospero.step3CrdLabel}
+                </label>
+                <input
+                  type="text"
+                  value={prosperoId}
+                  onChange={e => onProsperoIdChange(e.target.value)}
+                  placeholder={t.prospero.step3CrdPlaceholder}
+                  spellCheck={false}
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-indigo-600 focus:outline-none"
+                />
+                {prosperoId.trim().length > 0 && !/^CRD/i.test(prosperoId.trim()) && (
+                  <p className="text-[10px] text-amber-700 leading-snug">
+                    {t.prospero.step3CrdFormatHint}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Barre d'actions scindée en 2 zones : Pré-dépouillement IA à gauche / Rayyan-Zotero à droite */}
@@ -887,7 +1149,7 @@ export default function PrismaFlowchart({
                   <>
                     <button
                       type="button"
-                      disabled={isLoadingCorpus || metrics.totalPending === 0}
+                      disabled={isLoadingCorpus || isImportingRis || metrics.totalPending === 0}
                       onClick={() => void handleRunBatchScreening(50)}
                       className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
                     >
@@ -898,7 +1160,7 @@ export default function PrismaFlowchart({
                     {metrics.totalPending > 50 && (
                       <button
                         type="button"
-                        disabled={isLoadingCorpus}
+                        disabled={isLoadingCorpus || isImportingRis}
                         onClick={() => setConfirmAllScreening(prev => !prev)}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
                       >
@@ -979,8 +1241,9 @@ export default function PrismaFlowchart({
                 />
                 <button
                   type="button"
+                  disabled={isLoadingCorpus || isImportingRis}
                   onClick={() => rayyanFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-semibold cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 text-emerald-700" />
                   <span>{t.step3.importRayyanBtn}</span>
@@ -1042,7 +1305,7 @@ export default function PrismaFlowchart({
               />
               <button
                 type="button"
-                disabled={isLoadingCorpus}
+                disabled={isLoadingCorpus || isImportingRis || isScreening}
                 onClick={() => risImportInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-300 bg-white hover:bg-indigo-50 disabled:opacity-50 text-indigo-700 text-xs font-semibold cursor-pointer transition-colors"
               >
@@ -1062,9 +1325,15 @@ export default function PrismaFlowchart({
               <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
                 <span className="inline-flex items-center gap-2">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                  <span>{t.step3.loadingCorpusLabel}</span>
+                  <span>
+                    {t.step3.loadingCorpusLabel
+                      .replace('{current}', loadProgress.current.toLocaleString(numLocale))
+                      .replace('{total}', loadProgress.total.toLocaleString(numLocale))}
+                  </span>
                 </span>
-                <span className="font-mono">{loadProgress.current} / {loadProgress.total}</span>
+                <span className="font-mono">
+                  {Math.min(100, Math.round((loadProgress.current / Math.max(1, loadProgress.total)) * 100))}%
+                </span>
               </div>
               <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
                 <div
@@ -1089,7 +1358,7 @@ export default function PrismaFlowchart({
             </div>
           )}
 
-          {/* Bandeau d'aperçu partiel lorsque pubmedHits > 2 500 */}
+          {/* Bandeau d'import partiel lorsque pubmedHits > 5 000 */}
           {(isPartialPreview || isPubmedPartial) && !isLoadingCorpus && (
             <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2 leading-relaxed">
@@ -2063,12 +2332,9 @@ export default function PrismaFlowchart({
                     {paginatedRobArticles.map(art => {
                       const artKey = getArticleKey(art);
                       const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
-                      const isRegistry = isTrialRegistryOrProtocolRecord(art);
-                      const design: StudyDesignType = isRegistry
-                        ? 'trial_registry'
-                        : rob?.studyDesign ||
-                          inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
-                      const isOtherFormat = design === 'other' || design === 'trial_registry';
+                      const design: StudyDesignType = resolveEffectiveRobDesign(art);
+                      const isRegistry = design === 'trial_registry';
+                      const isOtherFormat = design === 'other' || isRegistry;
                       const designTag = design === 'trial_registry'
                         ? t.step4.designRegistryTag
                         : design === 'rct'
@@ -2224,7 +2490,7 @@ export default function PrismaFlowchart({
                 <button
                   type="button"
                   disabled={readingMatrixRows.length === 0}
-                  onClick={() => handleCopyText(exportReadingMatrixMarkdown(readingMatrixRows), 'matrix-md')}
+                  onClick={() => handleCopyText(readingMatrixMarkdown, 'matrix-md')}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   {copiedFlag === 'matrix-md' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -2454,4 +2720,6 @@ export default function PrismaFlowchart({
       )}
     </section>
   );
-}
+});
+
+export default PrismaFlowchart;

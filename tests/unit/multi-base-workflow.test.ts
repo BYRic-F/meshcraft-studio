@@ -175,8 +175,8 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
       o: 'Douleur et qualité de vie'
     });
 
-    expect(capturedPrompt).toContain('ID_LOT: "1"');
-    expect(capturedPrompt).toContain('ID_LOT: "4"');
+    expect(capturedPrompt).toContain('"idLot":"1"');
+    expect(capturedPrompt).toContain('"idLot":"4"');
     expect(report.totalScreened).toBe(4);
     expect(report.totalIncluded).toBe(2);
     expect(report.totalExcluded).toBe(1);

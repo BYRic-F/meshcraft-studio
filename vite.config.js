@@ -19,6 +19,11 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rolldownOptions: {
+      external: ['html2canvas', 'canvg', 'dompurify'],
+    },
+  },
   test: {
     fileParallelism: false,
   },

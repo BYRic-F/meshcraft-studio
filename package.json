@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "test:watch": "vitest",
     "test:eval": "vitest run --config vitest.eval.config.ts",
     "test:benchmark": "vitest run --config vitest.benchmark.config.ts",
@@ -15,6 +17,7 @@
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
+    "jspdf": "^4.2.1",
     "lucide-react": "^1.53.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
@@ -26,6 +29,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.81.0",
     "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2",
     "vite": "^8.3.0",
     "vitest": "^5.0.4"
   }

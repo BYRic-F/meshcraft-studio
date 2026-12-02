@@ -18,6 +18,7 @@ import {
   PicoAxisRoleRust
 } from './rustEngineService';
 import { resolveStructuredAxisMesh } from './meshDatabase';
+import { MAX_PUBMED_IMPORT_LIMIT } from './pubmedApi';
 import {
   StructuredAxis,
   CompiledAxisInventory,
@@ -43,6 +44,7 @@ import {
   getActiveProviderLabel,
   mapErrorToUserMessage,
   sanitizePicoConcept,
+  stripInlineExclusionClauses,
   inferDeterministicAxisQualification,
   stripIatrogenicTermsFromOutcome
 } from './localAiService';
@@ -67,6 +69,7 @@ export interface PicoInputs {
 }
 
 export interface PipelineSettings {
+  approach?: 'pico' | 'peco';
   strategy?: 'sensitive' | 'balanced' | 'specific';
   useTruncation?: boolean;
   noExplode?: boolean;
@@ -159,7 +162,7 @@ function normalizeToRustAxisRole(
 }
 
 /**
- * Prépare et normalise le payload `AxisCompilationInputRust` destiné au moteur Rust/WASM (`compileAxisBlockWasm`).
+ * Prépare et normalise le payload `AxisCompilationInputRust` destiné au moteur algébrique déterministe.
  */
 export function buildAxisCompilationPayload(
   block: MappedBlock,
@@ -245,15 +248,29 @@ export function buildAxisCompilationPayload(
     descriptors: descriptorNodes,
     entryTerms: block.entryTerms || [],
     rawClinicalTokens,
-    customTruncations: settings.useTruncation !== false ? (block.truncationTerms || []) : []
+    customTruncations: settings.useTruncation !== false ? (block.truncationTerms || []) : [],
+    disableTruncation: settings.useTruncation === false
   };
+}
+
+export interface PipelineExecutionResult {
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+  readonly mappedBlocks: MappedBlock[];
+  readonly structuredAxes: StructuredAxis[];
+  readonly compiledInventory: CompiledAxisInventory[];
+  readonly droppedComparatorReason?: 'passive_comparator' | 'unresolved_mesh';
+  readonly liveResult: Awaited<ReturnType<typeof queryPubMedLive>>;
+  readonly usedFallback: boolean;
+  readonly critiqueReport: CritiqueReport;
 }
 
 export async function runMultiAgentPipeline(
   picoInputs: PicoInputs,
   settings: PipelineSettings,
   onStepProgress?: (stepId: number, status: string, message: string) => void
-) {
+): Promise<PipelineExecutionResult> {
   onStepProgress?.(1, 'running', "Structuration des axes PICO & critères d'exclusion...");
   await new Promise((r) => setTimeout(r, 80));
 
@@ -261,16 +278,30 @@ export async function runMultiAgentPipeline(
   const activeConcepts: Array<{ type: 'P' | 'I' | 'C' | 'O' | 'NOT'; label: string; text: string }> = [];
 
   if (activeBlocks.p && picoInputs.p?.trim()) {
-    activeConcepts.push({ type: 'P', label: 'Population', text: sanitizePicoConcept(picoInputs.p) });
+    activeConcepts.push({
+      type: 'P',
+      label: 'Population',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p))
+    });
   }
   if (activeBlocks.i && picoInputs.i?.trim()) {
-    activeConcepts.push({ type: 'I', label: 'Intervention', text: sanitizePicoConcept(picoInputs.i) });
+    activeConcepts.push({
+      type: 'I',
+      label: 'Intervention',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i))
+    });
   }
   if (activeBlocks.c && picoInputs.c?.trim()) {
-    activeConcepts.push({ type: 'C', label: 'Comparaison', text: sanitizePicoConcept(picoInputs.c) });
+    activeConcepts.push({
+      type: 'C',
+      label: 'Comparaison',
+      text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c))
+    });
   }
   if (activeBlocks.o && picoInputs.o?.trim()) {
-    const cleanOutcome = stripIatrogenicTermsFromOutcome(sanitizePicoConcept(picoInputs.o));
+    const cleanOutcome = stripIatrogenicTermsFromOutcome(
+      stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+    );
     if (cleanOutcome) {
       activeConcepts.push({ type: 'O', label: 'Outcome', text: cleanOutcome });
     }
@@ -301,23 +332,24 @@ export async function runMultiAgentPipeline(
   const coreConcepts = filteredConcepts.filter((c) => c.type !== 'NOT');
   if (coreConcepts.length === 0) {
     onStepProgress?.(1, 'error', "0 axe PICO actif. Renseignez au moins la Population (P) ou l'Intervention (I).");
-    return {
-      pubmedQuery: '',
-      embaseQuery: '',
-      cochraneQuery: '',
-      mappedBlocks: [],
-      structuredAxes: [],
-      compiledInventory: [],
-      liveResult: { count: 0, queryTranslation: '', articles: [], error: 'Aucun concept clinique PICO actif sélectionné.' },
-      usedFallback: false,
-      critiqueReport: {
+      const critiqueReport: CritiqueReport = {
         score: 0,
-        pressStatus: 'revision_required' as PressStatusLevel,
+        pressStatus: 'revision_required',
         pressAlertCount: 1,
         observations: ["🔴 Aucun axe PICO n'est actif. L'audit nécessite au moins un axe Population ou Intervention renseigné."],
         recommendations: ['Renseignez vos termes cliniques (Population ou Intervention) et vérifiez que leurs cases sont cochées.']
-      }
-    };
+      };
+      return {
+        pubmedQuery: '',
+        embaseQuery: '',
+        cochraneQuery: '',
+        mappedBlocks: [],
+        structuredAxes: [],
+        compiledInventory: [],
+        liveResult: { count: 0, queryTranslation: '', articles: [], error: 'Aucun concept clinique PICO actif sélectionné.' },
+        usedFallback: false,
+        critiqueReport
+      };
   }
 
   onStepProgress?.(
@@ -440,7 +472,7 @@ export async function runMultiAgentPipeline(
         selectedQualifiers: mergedQualifiers,
         allowedSubheadings: meshDetails.allowedSubheadings || [],
         axisRole: resolvedRole,
-        impliedSubheadings: qualification.impliedSubheadings,
+        impliedSubheadings: [...qualification.impliedSubheadings],
         isPharmacologicalSubstance: isPharmaAxis,
         structuredAxis,
         descriptorMetadata: Object.fromEntries(descriptorMetadata.entries()),
@@ -463,7 +495,7 @@ export async function runMultiAgentPipeline(
     `${totalDescriptors} descripteur(s) MeSH et ${totalSynonyms} termes d'entrée identifiés.`
   );
 
-  onStepProgress?.(3, 'running', 'Compilation algébrique Rust/WASM (Filtre [tw], Dominance dérivationnelle, Subsomption)...');
+  onStepProgress?.(3, 'running', 'Compilation algébrique déterministe (Filtre [tw], Dominance dérivationnelle, Subsomption)...');
   await new Promise((r) => setTimeout(r, 80));
 
   const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(deduplicatedBlocks, settings);
@@ -472,7 +504,7 @@ export async function runMultiAgentPipeline(
 
   onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match, échantillon stratifié)...");
 
-  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
 
   const sampleNote =
     liveResult.articles.length > 0
@@ -802,7 +834,9 @@ function buildUpdatedMappedBlocksFromAxes(
       selectedQualifiers: mergedQualifiers,
       allowedSubheadings: existingBlock?.allowedSubheadings || [],
       axisRole: existingBlock?.axisRole ?? normalizeToRustAxisRole(axis.picoType, inferred.axisRole),
-      impliedSubheadings: existingBlock?.impliedSubheadings ?? inferred.impliedSubheadings,
+      impliedSubheadings: existingBlock?.impliedSubheadings
+        ? [...existingBlock.impliedSubheadings]
+        : [...inferred.impliedSubheadings],
       isPharmacologicalSubstance:
         existingBlock?.isPharmacologicalSubstance ??
         groupsForSummary.every((g) => g.kind === 'drug_inn'),
@@ -865,7 +899,7 @@ export async function applyIncrementalPatchPipeline(
     `${resolvedCount} groupe(s) résolu(s) de manière incrémentale (${totalDescriptors} descripteur(s) MeSH, ${totalSynonyms} termes).`
   );
 
-  onStepProgress?.(3, 'running', 'Recompilation algébrique Rust/WASM...');
+  onStepProgress?.(3, 'running', 'Recompilation algébrique déterministe...');
   const { pubmedQuery, embaseQuery, cochraneQuery, compiledInventory } = buildQuerySyntax(
     deduplicatedBlocks,
     settings
@@ -873,7 +907,7 @@ export async function applyIncrementalPatchPipeline(
   onStepProgress?.(3, 'completed', 'Équations booléennes multi-bases recompilées.');
 
   onStepProgress?.(4, 'running', "Interrogation de l'API PubMed en direct (Best Match)...");
-  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: 2500, sort: 'relevance' });
+  const liveResult = await queryPubMedLive(pubmedQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
   onStepProgress?.(
     4,
     'completed',
@@ -1003,6 +1037,120 @@ function toEmbaseDate(isoOrSlashDate: string): string {
     return `${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[0]}`;
   }
   return isoOrSlashDate;
+}
+
+function formatYmdSlash(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}/${m}/${d}`;
+}
+
+function normalizeStartBoundForSearch(rawStart: string): string {
+  const clean = rawStart.trim().replace(/-/g, '/');
+  if (/^\d{4}$/.test(clean)) return `${clean}/01/01`;
+  return clean;
+}
+
+function normalizeEndBoundForSearch(rawEnd: string): string {
+  const clean = rawEnd.trim().replace(/-/g, '/');
+  if (/^\d{4}$/.test(clean)) return `${clean}/12/31`;
+  return clean;
+}
+
+export interface EffectiveDateBounds {
+  readonly enabled: boolean;
+  readonly isLast5Years: boolean;
+  readonly pubmedStart: string | null;
+  readonly pubmedEnd: string | null;
+  readonly embaseStart: string | null;
+  readonly embaseEnd: string | null;
+  readonly prosperoStartLabel: string | null;
+  readonly prosperoEndLabel: string | null;
+  readonly prosperoSummary: string;
+}
+
+/**
+ * Calcule de façon déterministe et partagée les bornes de dates effectives pour PubMed,
+ * Embase.com et PROSPERO (sans aucune date codée en dur).
+ */
+export function resolveEffectiveDateBounds(
+  dateRange?: PipelineSettings['dateRange'],
+  filters?: readonly string[],
+  referenceDate: Date = new Date()
+): EffectiveDateBounds {
+  const todayYmd = formatYmdSlash(referenceDate);
+
+  if (dateRange?.enabled === true) {
+    const rawStartDate = (dateRange.startDate || '').trim();
+    const rawStartYear =
+      dateRange.startYear !== undefined && String(dateRange.startYear).trim()
+        ? String(dateRange.startYear).trim()
+        : '';
+    const rawEndDate = (dateRange.endDate || '').trim();
+    const rawEndYear =
+      dateRange.endYear !== undefined && String(dateRange.endYear).trim()
+        ? String(dateRange.endYear).trim()
+        : '';
+
+    const searchStartInput = rawStartDate || rawStartYear;
+    const searchEndInput = rawEndDate || rawEndYear;
+
+    if (searchStartInput || searchEndInput) {
+      const pubmedStart = searchStartInput
+        ? normalizeStartBoundForSearch(searchStartInput)
+        : '1800/01/01';
+      const pubmedEnd = searchEndInput
+        ? normalizeEndBoundForSearch(searchEndInput)
+        : '3000/12/31';
+      const embaseStart = toEmbaseDate(pubmedStart);
+      const embaseEnd = searchEndInput ? toEmbaseDate(pubmedEnd) : toEmbaseDate(todayYmd);
+      const prosperoStartLabel = searchStartInput || 'from inception';
+      const prosperoEndLabel = searchEndInput || 'up to date of searching';
+
+      return {
+        enabled: true,
+        isLast5Years: false,
+        pubmedStart,
+        pubmedEnd,
+        embaseStart,
+        embaseEnd,
+        prosperoStartLabel,
+        prosperoEndLabel,
+        prosperoSummary: `Date restrictions applied: start = ${prosperoStartLabel}; end = ${prosperoEndLabel}`
+      };
+    }
+  }
+
+  if (filters?.includes('last5')) {
+    const fiveYearsAgo = new Date(referenceDate.getTime());
+    fiveYearsAgo.setUTCFullYear(fiveYearsAgo.getUTCFullYear() - 5);
+    const fiveYearsAgoYmd = formatYmdSlash(fiveYearsAgo);
+
+    return {
+      enabled: true,
+      isLast5Years: true,
+      pubmedStart: fiveYearsAgoYmd,
+      pubmedEnd: todayYmd,
+      embaseStart: toEmbaseDate(fiveYearsAgoYmd),
+      embaseEnd: toEmbaseDate(todayYmd),
+      prosperoStartLabel: 'last 5 years',
+      prosperoEndLabel: 'up to date of searching',
+      prosperoSummary: 'Date restrictions applied: last 5 years'
+    };
+  }
+
+  return {
+    enabled: false,
+    isLast5Years: false,
+    pubmedStart: null,
+    pubmedEnd: null,
+    embaseStart: null,
+    embaseEnd: null,
+    prosperoStartLabel: null,
+    prosperoEndLabel: null,
+    prosperoSummary: 'There are no search date restrictions'
+  };
 }
 
 function extractGenericCollisionStem(descriptorNorm: string): string {
@@ -1563,14 +1711,14 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     }
   });
 
-  let fullPubMed = pubmedPositiveParts.join('\nAND\n');
-  let corePubMed = corePositiveParts.length > 0 ? corePositiveParts.join('\nAND\n') : fullPubMed;
-
   const pubmedFilterElements: string[] = [];
   const embaseFilterElements: string[] = [];
+  const cochraneFilterElements: string[] = [];
   let pubmedAnimalExclusion = '';
   let embaseAnimalExclusion = '';
   let cochraneAnimalExclusion = '';
+
+  const dateBounds = resolveEffectiveDateBounds(settings.dateRange, settings.filters);
 
   if (settings.filters && settings.filters.length > 0) {
     const pubmedStudyTypes: string[] = [];
@@ -1586,12 +1734,18 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       } else if (f === 'humans') {
         pubmedFilterElements.push(`"Humans"[mh]`);
         embaseFilterElements.push(`'human'/exp`);
+        cochraneFilterElements.push(`[mh "Humans"]`);
       } else if (f === 'humans_cochrane') {
         pubmedAnimalExclusion = `NOT ("Animals"[Mesh] NOT "Humans"[Mesh])`;
         embaseAnimalExclusion = `NOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)`;
         cochraneAnimalExclusion = `NOT ([mh "Animals"] NOT [mh "Humans"])`;
       } else if (f === 'last5') {
-        pubmedFilterElements.push(`"last 5 years"[dp]`);
+        if (!dateBounds.enabled || dateBounds.isLast5Years) {
+          pubmedFilterElements.push(`"last 5 years"[dp]`);
+          if (dateBounds.embaseStart && dateBounds.embaseEnd) {
+            embaseFilterElements.push(`[${dateBounds.embaseStart} to ${dateBounds.embaseEnd}]/pd`);
+          }
+        }
       }
     });
 
@@ -1607,84 +1761,77 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     }
   }
 
-  if (settings.dateRange?.enabled || (settings.dateRange?.startDate && settings.dateRange?.endDate)) {
-    const start = (
-      settings.dateRange.startDate ||
-      (settings.dateRange.startYear ? `${settings.dateRange.startYear}/01/01` : '2006/10/29')
-    ).replace(/-/g, '/');
-    const end = (
-      settings.dateRange.endDate ||
-      (settings.dateRange.endYear ? `${settings.dateRange.endYear}/12/31` : '2026/10/28')
-    ).replace(/-/g, '/');
-    pubmedFilterElements.push(`("${start}"[dp] : "${end}"[dp])`);
-    embaseFilterElements.push(`[${toEmbaseDate(start)} to ${toEmbaseDate(end)}]/pd`);
-  }
-
-  if (pubmedNotParts.length > 0) {
-    const pubmedNotClause =
-      pubmedNotParts.length > 1 ? `\nNOT\n(${pubmedNotParts.join(' OR ')})` : `\nNOT\n${pubmedNotParts[0]}`;
-    fullPubMed += pubmedNotClause;
-    corePubMed += pubmedNotClause;
-  }
-
-  if (pubmedFilterElements.length > 0) {
-    const filterBlock =
-      pubmedFilterElements.length > 1 ? `(${pubmedFilterElements.join(' AND ')})` : pubmedFilterElements[0];
-    if (fullPubMed.trim().length > 0) {
-      fullPubMed += `\nAND\n${filterBlock}`;
-      corePubMed += `\nAND\n${filterBlock}`;
-    } else {
-      fullPubMed = filterBlock;
-      corePubMed = filterBlock;
+  if (dateBounds.enabled && !dateBounds.isLast5Years && dateBounds.pubmedStart && dateBounds.pubmedEnd) {
+    pubmedFilterElements.push(`("${dateBounds.pubmedStart}"[dp] : "${dateBounds.pubmedEnd}"[dp])`);
+    if (dateBounds.embaseStart && dateBounds.embaseEnd) {
+      embaseFilterElements.push(`[${dateBounds.embaseStart} to ${dateBounds.embaseEnd}]/pd`);
     }
   }
 
-  if (pubmedAnimalExclusion && fullPubMed.trim().length > 0) {
-    fullPubMed += `\n${pubmedAnimalExclusion}`;
-    corePubMed += `\n${pubmedAnimalExclusion}`;
-  }
+  const pubmedFilterBlock =
+    pubmedFilterElements.length > 1
+      ? `(${pubmedFilterElements.join(' AND ')})`
+      : pubmedFilterElements[0] || '';
+
+  const assembleBooleanQuery = (
+    positiveParts: readonly string[],
+    filterTail: readonly string[],
+    notParts: readonly string[],
+    animalExclusion: string
+  ): string => {
+    const positives =
+      positiveParts.length > 0
+        ? [...positiveParts, ...filterTail]
+        : [...filterTail];
+    const hasAnyNot = notParts.length > 0 || Boolean(animalExclusion);
+    let assembled =
+      positives.length > 1 && hasAnyNot
+        ? `(${positives.join('\nAND\n')})`
+        : positives.join('\nAND\n');
+
+    if (notParts.length > 0 && assembled.trim().length > 0) {
+      const notClause =
+        notParts.length > 1 ? `\nNOT\n(${notParts.join(' OR ')})` : `\nNOT\n${notParts[0]}`;
+      assembled += notClause;
+    }
+    if (animalExclusion && assembled.trim().length > 0) {
+      if (notParts.length > 0) {
+        assembled = `(${assembled})`;
+      }
+      assembled += `\n${animalExclusion}`;
+    }
+    return assembled;
+  };
+
+  const fullPubMed = assembleBooleanQuery(
+    pubmedPositiveParts,
+    pubmedFilterBlock ? [pubmedFilterBlock] : [],
+    pubmedNotParts,
+    pubmedAnimalExclusion
+  );
+  const corePubMedBase = corePositiveParts.length > 0 ? corePositiveParts : pubmedPositiveParts;
+  const corePubMed = assembleBooleanQuery(
+    corePubMedBase,
+    pubmedFilterBlock ? [pubmedFilterBlock] : [],
+    pubmedNotParts,
+    pubmedAnimalExclusion
+  );
 
   // Assemblage Embase.com : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
-  const allEmbasePositives = [
-    ...embasePositiveParts,
-    ...(embasePositiveParts.length > 0 ? embaseFilterElements : [])
-  ];
-  const hasEmbaseNot = embaseNotParts.length > 0 || Boolean(embaseAnimalExclusion);
-  let fullEmbase =
-    allEmbasePositives.length > 1 && hasEmbaseNot
-      ? `(${allEmbasePositives.join('\nAND\n')})`
-      : allEmbasePositives.join('\nAND\n');
-
-  if (embaseNotParts.length > 0 && fullEmbase.trim().length > 0) {
-    const embaseNotClause =
-      embaseNotParts.length > 1 ? `\nNOT\n(${embaseNotParts.join(' OR ')})` : `\nNOT\n${embaseNotParts[0]}`;
-    fullEmbase += embaseNotClause;
-  }
-  if (embaseAnimalExclusion && fullEmbase.trim().length > 0) {
-    if (embaseNotParts.length > 0) {
-      fullEmbase = `(${fullEmbase})`;
-    }
-    fullEmbase += `\n${embaseAnimalExclusion}`;
-  }
+  const fullEmbase = assembleBooleanQuery(
+    embasePositiveParts,
+    embaseFilterElements,
+    embaseNotParts,
+    embaseAnimalExclusion
+  );
 
   // Assemblage Cochrane CENTRAL : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
-  const hasCochraneNot = cochraneNotParts.length > 0 || Boolean(cochraneAnimalExclusion);
-  let fullCochrane =
-    cochranePositiveParts.length > 1 && hasCochraneNot
-      ? `(${cochranePositiveParts.join('\nAND\n')})`
-      : cochranePositiveParts.join('\nAND\n');
-
-  if (cochraneNotParts.length > 0 && fullCochrane.trim().length > 0) {
-    const cochraneNotClause =
-      cochraneNotParts.length > 1 ? `\nNOT\n(${cochraneNotParts.join(' OR ')})` : `\nNOT\n${cochraneNotParts[0]}`;
-    fullCochrane += cochraneNotClause;
-  }
-  if (cochraneAnimalExclusion && fullCochrane.trim().length > 0) {
-    if (cochraneNotParts.length > 0) {
-      fullCochrane = `(${fullCochrane})`;
-    }
-    fullCochrane += `\n${cochraneAnimalExclusion}`;
-  }
+  const fullCochrane = assembleBooleanQuery(
+    cochranePositiveParts,
+    cochraneFilterElements,
+    cochraneNotParts,
+    cochraneAnimalExclusion
+  );
 
   return {
     pubmedQuery: fullPubMed,

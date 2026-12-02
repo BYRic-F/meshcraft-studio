@@ -26,6 +26,8 @@ import { useTranslation } from '../i18n';
 export interface PicoFormProps {
   readonly picoInputs: PicoInputs;
   readonly setPicoInputs: React.Dispatch<React.SetStateAction<PicoInputs>>;
+  readonly rawClinicalQuestion?: string;
+  readonly onRawClinicalQuestionChange?: (value: string) => void;
   readonly settings: PipelineSettings;
   readonly setSettings: React.Dispatch<React.SetStateAction<PipelineSettings>>;
   readonly onGenerate: () => void;
@@ -51,6 +53,8 @@ const AVAILABLE_QUALIFIERS: ReadonlyArray<{ readonly value: string; readonly lab
 export default function PicoForm({
   picoInputs,
   setPicoInputs,
+  rawClinicalQuestion = '',
+  onRawClinicalQuestionChange,
   settings,
   setSettings,
   onGenerate,
@@ -59,10 +63,16 @@ export default function PicoForm({
 }: PicoFormProps) {
   const { locale, t } = useTranslation();
   const [inputMode, setInputMode] = useState<'structured' | 'freetext'>('structured');
-  const [frameworkMode, setFrameworkMode] = useState<'pico' | 'peco'>('pico');
+  const frameworkMode: 'pico' | 'peco' = settings.approach === 'peco' ? 'peco' : 'pico';
+  const setFrameworkMode = (mode: 'pico' | 'peco') => {
+    setSettings((prev) => ({
+      ...prev,
+      approach: mode
+    }));
+  };
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
-  const [rawNlpText, setRawNlpText] = useState<string>('');
+  const [rawNlpText, setRawNlpText] = useState<string>(() => rawClinicalQuestion);
   const [isParsingNlp, setIsParsingNlp] = useState<boolean>(false);
   const [nlpResult, setNlpResult] = useState<ClinicalPicoExtractionResult | null>(null);
   const [nlpError, setNlpError] = useState<string | null>(null);
@@ -133,9 +143,7 @@ export default function PicoForm({
 
   const handleApplyExtracted = () => {
     if (!nlpResult) return;
-    if (nlpResult.approach === 'pico' || nlpResult.approach === 'peco') {
-      setFrameworkMode(nlpResult.approach);
-    }
+    onRawClinicalQuestionChange?.(rawNlpText.trim());
     setPicoInputs({
       p: nlpResult.p || '',
       i: nlpResult.i || '',
@@ -146,6 +154,9 @@ export default function PicoForm({
     const nextActivePico = resolveActivePicoFromExtraction(nlpResult);
     setSettings((prev) => ({
       ...prev,
+      ...(nlpResult.approach === 'pico' || nlpResult.approach === 'peco'
+        ? { approach: nlpResult.approach }
+        : {}),
       qualifications: nlpResult.qualifications,
       previousAudit: undefined,
       activePico: nextActivePico

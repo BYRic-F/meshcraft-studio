@@ -91,12 +91,12 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(clean).toBe('Adultes en surpoids ou avec obésité');
     });
 
-    it('doit préserver les parenthèses MeSH équilibrées et nettoyer les périphrases de prévention secondaire', () => {
+    it('doit préserver les parenthèses MeSH équilibrées et le contexte clinique de prévention secondaire', () => {
       const hybrid = 'Patients en prévention secondaire après un infarctus du myocarde (Myocardial Infarction) ou un syndrome coronarien aigu (Acute Coronary Syndrome)';
       const clean = sanitizePicoConcept(hybrid);
       expect(clean).toContain('(Myocardial Infarction)');
       expect(clean).toContain('(Acute Coronary Syndrome)');
-      expect(clean.toLowerCase()).not.toContain('prévention secondaire');
+      expect(clean.toLowerCase()).toContain('prévention secondaire');
     });
 
     it('doit autoriser les branches NLM biologiques/cellulaires (A15, A11) sur les axes I et C sans ouvrir aux branches hors-sujet', () => {
@@ -371,7 +371,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const extracted = await parseClinicalAbstractNLP(sleepApneaQuestion);
         expect(extracted.approach).toBe('pico');
         expect(extracted.source).toBe('openai');
-        expect(extracted.modelUsed).toBe('gpt-5-mini');
+        expect(extracted.modelUsed).toBe('gpt-5.4');
         expect(extracted.p.toLowerCase()).toContain('apnée obstructive du sommeil');
         expect(extracted.i.toLowerCase()).toContain('orthèses');
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
@@ -415,7 +415,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-valid-key-1234567890',
-        fastModel: 'gpt-5-nano'
+        reasoningModel: 'gpt-5-nano'
       });
 
       let capturedBody = '';
@@ -947,7 +947,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(pubmedQuery).toContain('NOT ("Animals"[Mesh] NOT "Humans"[Mesh])');
 
       // 3. Embase.com : syntaxe :ti,ab,kw et bornes [DD-MM-YYYY to DD-MM-YYYY]/pd
-      expect(embaseQuery).toContain("'parkinson disease, secondary'/exp");
+      expect(embaseQuery).toContain("'secondary parkinson disease'/exp");
       expect(embaseQuery).toContain(':ti,ab,kw');
       expect(embaseQuery).not.toContain(':ti,ab,kw,de');
       expect(embaseQuery).toContain('[29-10-2006 to 28-10-2026]/pd');
@@ -2317,7 +2317,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         customTruncations: []
       });
 
-      const matches = compiled.embaseClause.match(/'parkinson disease, secondary'\/exp/g) || [];
+      const matches = compiled.embaseClause.match(/'secondary parkinson disease'\/exp/g) || [];
       expect(matches).toHaveLength(1);
     });
 

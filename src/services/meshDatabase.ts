@@ -5,7 +5,13 @@ import {
   normalizeNlmEntryForTiabRust
 } from './rustEngineService';
 import { isHetopConfigured, searchHetopMesh } from './hetopService';
-import { buildNcbiPostBody, getNcbiApiKey } from './pubmedApi';
+import {
+  abortableDelay,
+  buildNcbiPostBody,
+  enqueueNcbiSlot,
+  getNcbiApiKey,
+  registerHetopCacheInvalidator
+} from './pubmedApi';
 import {
   computeBackoffDelayMs,
   isPassiveComparatorConcept,
@@ -74,12 +80,8 @@ function isExclusivelyBranchM(descriptorItems: readonly MeshDescriptorItem[]): b
   });
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-let lastMeshNcbiCallTimestamp = 0;
-
 /**
- * Appel HTTP résilient vers NCBI Entrez E-Utilities (`db=mesh`) avec cadencement NLM
+ * Appel HTTP résilient vers NCBI Entrez E-Utilities (`db=mesh`) avec cadencement NLM partagé (`enqueueNcbiSlot`)
  * et Exponential Backoff + Full Jitter sur HTTP 429, 500, 502, 503, 504 et TimeoutError.
  */
 export async function fetchNcbiMeshWithBackoff(
@@ -88,11 +90,12 @@ export async function fetchNcbiMeshWithBackoff(
   maxRetries = 3,
   postParams?: Record<string, string>
 ): Promise<Response> {
-  const minIntervalMs = getNcbiApiKey() ? 110 : 340;
+  const apiKey = getNcbiApiKey();
+  const minIntervalMs = apiKey ? 110 : 340;
   const encodedBody = postParams ? buildNcbiPostBody(postParams) : undefined;
   const sep = url.includes('?') ? '&' : '?';
   const candidateGetUrl = encodedBody !== undefined ? `${url}${sep}${encodedBody}` : url;
-  const usePost = encodedBody !== undefined && candidateGetUrl.length >= 1800;
+  const usePost = encodedBody !== undefined && (Boolean(apiKey) || candidateGetUrl.length >= 1800);
   const targetUrl = usePost ? url : candidateGetUrl;
   const buildInit = (): RequestInit =>
     usePost
@@ -105,12 +108,7 @@ export async function fetchNcbiMeshWithBackoff(
       : { signal: AbortSignal.timeout(timeoutMs) };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const now = Date.now();
-    const elapsed = now - lastMeshNcbiCallTimestamp;
-    if (elapsed < minIntervalMs) {
-      await sleep(minIntervalMs - elapsed);
-    }
-    lastMeshNcbiCallTimestamp = Date.now();
+    await enqueueNcbiSlot(minIntervalMs);
 
     try {
       const response = await fetch(targetUrl, buildInit());
@@ -127,21 +125,21 @@ export async function fetchNcbiMeshWithBackoff(
           const waitMs = !Number.isNaN(retryAfterSec) && retryAfterSec > 0
             ? Math.min(30_000, retryAfterSec * 1000)
             : computeBackoffDelayMs(attempt, 1200, 15000);
-          await sleep(waitMs);
+          await abortableDelay(waitMs);
           continue;
         }
       }
       return response;
     } catch (error) {
       if (attempt < maxRetries) {
-        await sleep(computeBackoffDelayMs(attempt, 1000, 10000));
+        await abortableDelay(computeBackoffDelayMs(attempt, 1000, 10000));
         continue;
       }
       throw error;
     }
   }
 
-  return fetch(url, buildInit());
+  return fetch(targetUrl, buildInit());
 }
 
 interface RawEntrezIdxLink {
@@ -194,11 +192,18 @@ export function extractTreeNumbersFromEntrezItem(item: RawEntrezSummaryItem): st
 
 const OUTCOME_ALLOWED_TREE_BRANCHES: readonly string[] = [
   'C',
+  'D23.101',
+  'E01.370.225',
+  'E01.370.600',
+  'E01.789',
+  'E02.760.169',
+  'F01',
+  'F02',
   'F03',
   'G07.700',
-  'E01.370.600',
-  'N06.850.505.400',
-  'I01.800'
+  'I01.800',
+  'N02.421.585',
+  'N06.850.505.400'
 ];
 
 function matchesTreeBranch(treeNumber: string, branch: string): boolean {
@@ -210,13 +215,15 @@ function matchesTreeBranch(treeNumber: string, branch: string): boolean {
 
 /**
  * FILTRAGE ONTOLOGIQUE PAR TREE NUMBER (CATÉGORIE MeSH NLM) :
- * - Axe O (`PathologyOutcome`) : maladies (`C`), troubles mentaux (`F03`), mesures anthropométriques (`G07.700`),
- *   examen clinique/signes vitaux (`E01.370.600`), mortalité/morbidité (`N06.850.505.400`), qualité de vie (`I01.800`).
+ * - Axe O (`PathologyOutcome`) : maladies (`C`), biomarqueurs (`D23.101`), biologie/tests diagnostiques
+ *   cliniques (`E01.370.225`, `E01.789`), examen clinique (`E01.370.600`), hospitalisation / durée de séjour
+ *   (`E02.760.169`, `N02.421.585`), comportement/cognition/troubles mentaux (`F01`, `F02`, `F03`),
+ *   mesures anthropométriques (`G07.700`), mortalité/morbidité (`N06.850.505.400`), qualité de vie (`I01.800`).
  * - Axes I & C (Intervention / Comparateur) : produits chimiques/médicaments (`D`), techniques/procédures (`E`),
- *   soins de santé (`N`), enseignement (`I02`), phénomènes physiologiques/nutritionnels (`G07`),
- *   ainsi que les produits biologiques/sanguins et cellulaires (`A15`, `A11`).
- * - Axe P (Population) : maladies (`C`), troubles mentaux (`F03`), groupes nommés (`M`), établissements (`N02`),
- *   disciplines (`H01`), phénomènes physiologiques (`G07`).
+ *   psychothérapie / thérapies comportementales (`F04`), soins de santé (`N`), enseignement (`I02`),
+ *   phénomènes physiologiques/nutritionnels (`G07`), produits biologiques/sanguins et cellulaires (`A15`, `A11`).
+ * - Axe P (Population) : maladies (`C`), troubles mentaux (`F03`), grossesse / reproduction (`G08`),
+ *   groupes nommés (`M`), établissements (`N02`), disciplines (`H01`), phénomènes physiologiques (`G07`).
  */
 export function isValidTreeNumberForAxis(
   treeNumbers: readonly string[],
@@ -241,6 +248,7 @@ export function isValidTreeNumberForAxis(
         t.startsWith('N') ||
         t.startsWith('I02') ||
         t.startsWith('G07') ||
+        matchesTreeBranch(t, 'F04') ||
         matchesTreeBranch(t, 'A15') ||
         matchesTreeBranch(t, 'A11')
     );
@@ -254,7 +262,8 @@ export function isValidTreeNumberForAxis(
         t.startsWith('M') ||
         t.startsWith('N02') ||
         t.startsWith('H01') ||
-        t.startsWith('G07')
+        t.startsWith('G07') ||
+        matchesTreeBranch(t, 'G08')
     );
   }
 
@@ -413,18 +422,80 @@ export function deriveTruncationTerms(terms: string[]): string[] {
   return Array.from(result);
 }
 
+const MAX_MESH_CACHE_ENTRIES = 5000;
 const nlmLookupCache = new Map<string, OfficialMeshDetails | null>();
-const meshResolutionCache = new Map<string, OfficialMeshDetails | null>();
 const structuredAxisCache = new Map<string, StructuredAxisResolutionResult>();
 
+function setBoundedMeshCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (!cache.has(key) && cache.size >= MAX_MESH_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
+function cloneStructuredAxisResult(res: StructuredAxisResolutionResult): StructuredAxisResolutionResult {
+  const clonedMeta = new Map<string, MeshDescriptorItem>();
+  for (const [k, item] of res.descriptorMetadata.entries()) {
+    clonedMeta.set(k, {
+      ...item,
+      ...(item.qualifiers ? { qualifiers: [...item.qualifiers] } : {}),
+      ...(item.allowedSubheadings ? { allowedSubheadings: [...item.allowedSubheadings] } : {}),
+      ...(item.treeNumbers ? { treeNumbers: [...item.treeNumbers] } : {})
+    });
+  }
+  const clonedDetails: OfficialMeshDetails | null = res.meshDetails
+    ? {
+        ...res.meshDetails,
+        entryTerms: [...res.meshDetails.entryTerms],
+        ...(res.meshDetails.descriptors
+          ? {
+              descriptors: res.meshDetails.descriptors.map((d) => ({
+                ...d,
+                ...(d.qualifiers ? { qualifiers: [...d.qualifiers] } : {}),
+                ...(d.allowedSubheadings ? { allowedSubheadings: [...d.allowedSubheadings] } : {}),
+                ...(d.treeNumbers ? { treeNumbers: [...d.treeNumbers] } : {})
+              }))
+            }
+          : {}),
+        ...(res.meshDetails.truncationTerms ? { truncationTerms: [...res.meshDetails.truncationTerms] } : {}),
+        ...(res.meshDetails.allowedSubheadings
+          ? { allowedSubheadings: [...res.meshDetails.allowedSubheadings] }
+          : {}),
+        ...(res.meshDetails.treeNumbers ? { treeNumbers: [...res.meshDetails.treeNumbers] } : {}),
+        ...(res.meshDetails.scrTerms ? { scrTerms: [...res.meshDetails.scrTerms] } : {}),
+        ...(res.meshDetails.unresolvedMeshTerms
+          ? { unresolvedMeshTerms: [...res.meshDetails.unresolvedMeshTerms] }
+          : {})
+      }
+    : null;
+
+  return {
+    structuredAxis: {
+      ...res.structuredAxis,
+      groups: res.structuredAxis.groups.map((g) => ({
+        ...g,
+        meshDescriptors: [...g.meshDescriptors],
+        scrTerms: [...g.scrTerms],
+        freeTermsEn: [...g.freeTermsEn]
+      }))
+    },
+    meshDetails: clonedDetails,
+    descriptorMetadata: clonedMeta
+  };
+}
+
 /**
- * Réinitialise les caches locaux de résolution MeSH (utile pour les tests unitaires).
+ * Réinitialise les caches locaux de résolution MeSH (utile pour les tests unitaires et changements d'identifiants HeTOP).
  */
 export function clearMeshResolutionCaches(): void {
   nlmLookupCache.clear();
-  meshResolutionCache.clear();
   structuredAxisCache.clear();
 }
+
+registerHetopCacheInvalidator(clearMeshResolutionCaches);
 
 /**
  * Interroge en direct l'API officielle NCBI Entrez E-Utilities (`db=mesh`) avec Exponential Backoff.
@@ -456,10 +527,12 @@ export async function fetchEntrezMeshDescriptor(
     const esearchBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
     const esummaryBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi';
 
+    let hadHttpFailure = false;
     let res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {
       db: 'mesh',
       term: firstQueryTerm
     });
+    if (!res.ok) hadHttpFailure = true;
     let data = res.ok ? await res.json() : null;
     idlist = data?.esearchresult?.idlist || [];
 
@@ -469,6 +542,7 @@ export async function fetchEntrezMeshDescriptor(
         db: 'mesh',
         term: `"${clean}"[All Fields]`
       });
+      if (!res.ok) hadHttpFailure = true;
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
@@ -479,12 +553,16 @@ export async function fetchEntrezMeshDescriptor(
         db: 'mesh',
         term: clean
       });
+      if (!res.ok) hadHttpFailure = true;
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
 
     if (idlist.length === 0) {
-      nlmLookupCache.set(cacheKey, null);
+      // Ne jamais mémoriser null après un échec HTTP/réseau transitoire (429/503)
+      if (!hadHttpFailure) {
+        setBoundedMeshCache(nlmLookupCache, cacheKey, null);
+      }
       return null;
     }
 
@@ -621,13 +699,13 @@ export async function fetchEntrezMeshDescriptor(
           resolutionState: 'supplementary_concept',
           scrTerms
         };
-        nlmLookupCache.set(cacheKey, scrResult);
+        setBoundedMeshCache(nlmLookupCache, cacheKey, scrResult);
         return scrResult;
       }
     }
 
     if (!bestItem) {
-      nlmLookupCache.set(cacheKey, null);
+      setBoundedMeshCache(nlmLookupCache, cacheKey, null);
       return null;
     }
 
@@ -1071,6 +1149,92 @@ async function resolveConceptGroupInternal(
   };
 }
 
+function mergeUniqueTermsCaseInsensitive(
+  base: readonly string[],
+  extra: readonly string[]
+): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const term of [...base, ...extra]) {
+    const trimmed = term.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
+function buildIntraAxisDedupKey(group: ConceptGroup): string | null {
+  const normalizeList = (items: readonly string[]): string[] =>
+    Array.from(
+      new Set(
+        items
+          .map((item) => item.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      )
+    ).sort();
+
+  const meshKey = normalizeList(group.meshDescriptors);
+  if (meshKey.length > 0) {
+    return `mesh:${meshKey.join('|')}`;
+  }
+
+  const scrKey = normalizeList(group.scrTerms);
+  if (scrKey.length > 0) {
+    return `scr:${scrKey.join('|')}`;
+  }
+
+  const freeKey = normalizeList(group.freeTermsEn);
+  if (freeKey.length > 0) {
+    return `free:${freeKey.join('|')}`;
+  }
+
+  return null;
+}
+
+/**
+ * Fusionne les groupes non exclus d'un même axe qui partagent exactement la même
+ * clé canonique (liste triée normalisée de descripteurs MeSH avec qualificatifs éventuels,
+ * sinon termes SCR / texte libre [tiab]), en conservant le premier groupe et en faisant
+ * l'union dédoublonnée (insensible à la casse) des termes [tiab] / synonymes.
+ */
+export function deduplicateIntraAxisGroups(groups: ConceptGroup[]): ConceptGroup[] {
+  const result: ConceptGroup[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const group of groups) {
+    if (group.excludedByCochraneDefault) {
+      result.push(group);
+      continue;
+    }
+
+    const key = buildIntraAxisDedupKey(group);
+    if (!key) {
+      result.push(group);
+      continue;
+    }
+
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, result.length);
+      result.push(group);
+    } else {
+      const existing = result[existingIdx];
+      result[existingIdx] = {
+        ...existing,
+        scrTerms: mergeUniqueTermsCaseInsensitive(existing.scrTerms, group.scrTerms),
+        freeTermsEn: mergeUniqueTermsCaseInsensitive(existing.freeTermsEn, group.freeTermsEn),
+        ...(existing.lockedByUser || group.lockedByUser ? { lockedByUser: true } : {})
+      };
+    }
+  }
+
+  return result;
+}
+
 /**
  * Résout un axe PICO/PECO complet en `StructuredAxis` (groupes atomiques isolés,
  * logique `AND`/`OR` inter-groupes, report démographique Cochrane sur P, SCR NLM)
@@ -1152,15 +1316,21 @@ async function resolveStructuredAxisMeshInternal(
   }
 
   const cacheSignature = conceptsToResolve
-    .map(
-      (c) =>
-        `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}:${c.kind || ''}`
-    )
+    .map((c) => {
+      const synSig = [...(c.synonymsTiab ?? [])]
+        .map((s) => normalizeText(s))
+        .filter(Boolean)
+        .sort()
+        .join(',');
+      return `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}:${c.kind || ''}:${synSig}`;
+    })
     .join('|');
-  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${cacheSignature}`;
+  const hetopFlag = isHetopConfigured() ? 'hetop1' : 'hetop0';
+  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${hetopFlag}__${cacheSignature}`;
 
-  if (structuredAxisCache.has(cacheKey)) {
-    return structuredAxisCache.get(cacheKey)!;
+  const cachedAxisResult = structuredAxisCache.get(cacheKey);
+  if (cachedAxisResult) {
+    return cloneStructuredAxisResult(cachedAxisResult);
   }
 
   const groupResults: ResolvedConceptGroupResult[] = [];
@@ -1184,7 +1354,7 @@ async function resolveStructuredAxisMeshInternal(
   }
 
   let interGroupOperator: 'AND' | 'OR' = 'OR';
-  let finalGroups: ConceptGroup[] = groupResults.map((r) => r.group);
+  let finalGroups: ConceptGroup[] = deduplicateIntraAxisGroups(groupResults.map((r) => r.group));
 
   if (effectiveAxis === 'P') {
     const isEmittableGroup = (g: ConceptGroup): boolean =>
@@ -1197,13 +1367,29 @@ async function resolveStructuredAxisMeshInternal(
       return /\b(?:ou|or)\b/i.test(stripped) && !/\b(?:et|and)\b/i.test(stripped);
     };
 
+    const hasClinicalPhysiologicalTree = (metas: readonly MeshDescriptorItem[]): boolean =>
+      metas.some((item) =>
+        (item.treeNumbers ?? []).some((tn) => {
+          const upper = tn.trim().toUpperCase();
+          return (
+            upper.startsWith('C') ||
+            upper.startsWith('F') ||
+            upper.startsWith('E') ||
+            matchesTreeBranch(upper, 'G08')
+          );
+        })
+      );
+
     const hasConditionGroup = finalGroups.some((g) => {
       if (!isEmittableGroup(g)) return false;
       const metas = g.meshDescriptors
         .map((d) => mergedDescriptorMetadata.get(d))
         .filter((m): m is MeshDescriptorItem => Boolean(m));
       if (metas.length > 0) {
-        return g.kind === 'condition' && !isExclusivelyBranchM(metas);
+        return (
+          (g.kind === 'condition' || hasClinicalPhysiologicalTree(metas)) &&
+          !isExclusivelyBranchM(metas)
+        );
       }
       return g.kind === 'condition' && g.freeTermsEn.length > 0;
     });
@@ -1213,7 +1399,19 @@ async function resolveStructuredAxisMeshInternal(
         const metas = g.meshDescriptors
           .map((d) => mergedDescriptorMetadata.get(d))
           .filter((m): m is MeshDescriptorItem => Boolean(m));
-        if (g.kind === 'demographic' || isExclusivelyBranchM(metas)) {
+        if (hasClinicalPhysiologicalTree(metas) && !isExclusivelyBranchM(metas)) {
+          return g.kind === 'demographic'
+            ? {
+                ...g,
+                kind: 'condition',
+                excludedByCochraneDefault: false
+              }
+            : g;
+        }
+        const shouldExcludeAsDemographic =
+          isExclusivelyBranchM(metas) ||
+          (g.kind === 'demographic' && (metas.length === 0 || isExclusivelyBranchM(metas)));
+        if (shouldExcludeAsDemographic) {
           return {
             ...g,
             kind: 'demographic',
@@ -1249,13 +1447,11 @@ async function resolveStructuredAxisMeshInternal(
   };
 
   // Construction du `MeshDetails` rétrocompatible à partir des groupes actifs (non exclus par Cochrane)
-  const activeIndices = finalGroups
-    .map((g, idx) => (!g.excludedByCochraneDefault ? idx : -1))
-    .filter((idx) => idx >= 0);
-  const retainedResults =
-    activeIndices.length > 0
-      ? activeIndices.map((idx) => groupResults[idx])
-      : groupResults;
+  const groupResultById = new Map<string, ResolvedConceptGroupResult>(
+    groupResults.map((r) => [r.group.id, r])
+  );
+  const activeGroups = finalGroups.filter((g) => !g.excludedByCochraneDefault);
+  const retainedGroups = activeGroups.length > 0 ? activeGroups : finalGroups;
 
   const foundDescriptors: MeshDescriptorItem[] = [];
   const seenDescriptorIds = new Set<string>();
@@ -1267,10 +1463,9 @@ async function resolveStructuredAxisMeshInternal(
   const unresolvedMeshTermsSet = new Set<string>();
   let firstScopeNote: string | undefined;
 
-  for (let i = 0; i < retainedResults.length; i++) {
-    const res = retainedResults[i];
-    const g = finalGroups[activeIndices.length > 0 ? activeIndices[i] : i];
-    if (!firstScopeNote && res.scopeNote) {
+  for (const g of retainedGroups) {
+    const res = groupResultById.get(g.id);
+    if (!firstScopeNote && res?.scopeNote) {
       firstScopeNote = res.scopeNote;
     }
 
@@ -1297,14 +1492,16 @@ async function resolveStructuredAxisMeshInternal(
     for (const free of g.freeTermsEn) {
       mergedEntryTerms.add(free);
     }
-    for (const t of res.nlmEntryTerms) {
-      mergedEntryTerms.add(t);
-    }
-    for (const t of res.truncationTerms) {
-      mergedTruncations.add(t);
-    }
-    for (const u of res.unresolvedMeshTerms) {
-      unresolvedMeshTermsSet.add(u);
+    if (res) {
+      for (const t of res.nlmEntryTerms) {
+        mergedEntryTerms.add(t);
+      }
+      for (const t of res.truncationTerms) {
+        mergedTruncations.add(t);
+      }
+      for (const u of res.unresolvedMeshTerms) {
+        unresolvedMeshTermsSet.add(u);
+      }
     }
   }
 
@@ -1331,11 +1528,8 @@ async function resolveStructuredAxisMeshInternal(
     };
   } else if (mergedScrTerms.size > 0) {
     const scrList = Array.from(mergedScrTerms);
-    const firstScrGroup = retainedResults.find((_, idx) => {
-      const g = finalGroups[activeIndices.length > 0 ? activeIndices[idx] : idx];
-      return g.resolutionState === 'supplementary_concept';
-    });
-    const label = firstScrGroup?.group.conceptEn || scrList[0];
+    const firstScrGroup = retainedGroups.find((g) => g.resolutionState === 'supplementary_concept');
+    const label = firstScrGroup?.conceptEn || scrList[0];
     const titleCase = formatTitleCase(label);
     meshDetails = {
       descriptor: titleCase,
@@ -1349,7 +1543,7 @@ async function resolveStructuredAxisMeshInternal(
       ...(firstScopeNote ? { scopeNote: firstScopeNote } : {})
     };
   } else if (mergedEntryTerms.size > 0) {
-    const firstValidGroup = retainedResults[0]?.group;
+    const firstValidGroup = retainedGroups[0];
     const primaryLabel = firstValidGroup?.conceptEn || Array.from(mergedEntryTerms)[0];
     const titleCase = formatTitleCase(primaryLabel);
     const freeEntryTerms = Array.from(mergedEntryTerms).filter(
@@ -1381,10 +1575,7 @@ async function resolveStructuredAxisMeshInternal(
     descriptorMetadata: mergedDescriptorMetadata
   };
 
-  structuredAxisCache.set(cacheKey, output);
-  if (meshDetails) {
-    meshResolutionCache.set(cacheKey, meshDetails);
-  }
+  setBoundedMeshCache(structuredAxisCache, cacheKey, cloneStructuredAxisResult(output));
   return output;
 }
 
