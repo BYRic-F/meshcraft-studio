@@ -152,13 +152,14 @@ export function initializeUnscreenedArticles(articles: readonly RawPubMedArticle
 
 /**
  * Dépouillement clinique intégral par lots avec respect du principe de précaution Cochrane.
+ * Émet les résultats par lots (`onArticlesScreenedBatch`) pour une fusion O(N) sans re-rendus unitaires.
  * Propage toute erreur d'authentification, de quota ou de réponse invalide vers l'interface appelante.
  */
 export async function runAgentScreeningDeep(
   articles: readonly RawPubMedArticleInput[],
   pico: { p: string; i: string; c: string; o: string; not?: string },
   onProgress?: (current: number, total: number, articleTitle: string) => void,
-  onArticleScreened?: (article: ScreenedArticle, index: number, total: number) => void,
+  onArticlesScreenedBatch?: (batch: readonly ScreenedArticle[], completedCount: number, total: number) => void,
   shouldCancel?: () => boolean,
   abortSignal?: AbortSignal
 ): Promise<ScreeningReport> {
@@ -256,17 +257,16 @@ export async function runAgentScreeningDeep(
     }
   };
 
-  const commitScreenedArticle = (slotIndex: number, screened: ScreenedArticle) => {
+  const recordScreenedSlot = (slotIndex: number, screened: ScreenedArticle) => {
     screenedSlots[slotIndex] = screened;
     completedCount++;
-    onArticleScreened?.(screened, completedCount, total);
   };
 
   /**
    * Traite un sous-lot d'articles ayant un résumé avec :
    * 1. 1 tentative automatique supplémentaire en cas d'échec de parsing JSON ;
    * 2. Bisection en 2 moitiés si l'échec persiste et que le sous-lot compte > 2 notices ;
-   * 3. Sauvegarde immédiate au fil de l'eau de chaque notice valide via `onArticleScreened`.
+   * 3. Émission groupée par lot via `onArticlesScreenedBatch`.
    */
   const screenAbstractSubBatch = async (
     itemsWithAbstract: readonly IndexedArticle[],
@@ -350,6 +350,7 @@ export async function runAgentScreeningDeep(
     }
 
     const missingEntries: IndexedArticle[] = [];
+    const batchScreened: ScreenedArticle[] = [];
     for (const entry of itemsWithAbstract) {
       const { slotIndex, article } = entry;
       const base = buildCanonicalBase(article);
@@ -377,7 +378,12 @@ export async function runAgentScreeningDeep(
               : PRISMA_EXCLUSION_LABELS_FR.other),
         evaluatedBy
       };
-      commitScreenedArticle(slotIndex, screened);
+      recordScreenedSlot(slotIndex, screened);
+      batchScreened.push(screened);
+    }
+
+    if (batchScreened.length > 0 && !isCancelled()) {
+      onArticlesScreenedBatch?.(batchScreened, completedCount, total);
     }
 
     // Si le modèle a omis quelques PMIDs dans un lot par ailleurs valide, tenter une passe réduite sur les manquants
@@ -395,22 +401,32 @@ export async function runAgentScreeningDeep(
     }
   };
 
-  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' sans appel LLM
+  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' par paquets de 25 sans appel LLM
   const articlesWithAbstract: IndexedArticle[] = [];
+  let noAbstractBatch: ScreenedArticle[] = [];
   for (let i = 0; i < total; i++) {
     const article = articles[i];
     if (hasMissingOrEmptyAbstract(article.abstract)) {
       const base = buildCanonicalBase(article);
-      commitScreenedArticle(i, {
+      const screened: ScreenedArticle = {
         ...base,
         status: 'maybe',
         evidenceSnippet:
           "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
         evaluatedBy
-      });
+      };
+      recordScreenedSlot(i, screened);
+      noAbstractBatch.push(screened);
+      if (noAbstractBatch.length >= BATCH_SIZE) {
+        onArticlesScreenedBatch?.(noAbstractBatch, completedCount, total);
+        noAbstractBatch = [];
+      }
     } else {
       articlesWithAbstract.push({ slotIndex: i, article });
     }
+  }
+  if (noAbstractBatch.length > 0) {
+    onArticlesScreenedBatch?.(noAbstractBatch, completedCount, total);
   }
 
   const totalWithAbstract = articlesWithAbstract.length;
@@ -530,6 +546,43 @@ export function selectPendingArticlesBatch(
 }
 
 /**
+ * Fusionne en une seule passe O(N) un lot complet d'articles dépouillés par clé canonique (`id` ou `pmid`)
+ * en préservant strictement les décisions humaines (`manual`) ou importées (`rayyan`).
+ */
+export function mergeScreenedArticlesBatch(
+  articles: readonly ScreenedArticle[],
+  updates: readonly ScreenedArticle[]
+): ScreenedArticle[] {
+  if (!updates || updates.length === 0) {
+    return [...articles];
+  }
+
+  const byKey = new Map<string, ScreenedArticle>();
+  const byPmid = new Map<string, ScreenedArticle>();
+  for (const upd of updates) {
+    const key = getArticleKey(upd);
+    if (key) {
+      byKey.set(key, upd);
+    }
+    const pmid = upd.pmid?.trim();
+    if (pmid) {
+      byPmid.set(pmid, upd);
+    }
+  }
+
+  return articles.map(art => {
+    const artKey = getArticleKey(art);
+    const pmid = art.pmid?.trim();
+    const match = (artKey ? byKey.get(artKey) : undefined) ?? (pmid ? byPmid.get(pmid) : undefined);
+    if (!match) return art;
+    if (art.status !== 'pending' && (art.evaluatedBy === 'manual' || art.evaluatedBy === 'rayyan')) {
+      return art;
+    }
+    return match;
+  });
+}
+
+/**
  * Fusionne de façon immuable le résultat d'un article dépouillé par clé canonique (`id` ou `pmid`)
  * en préservant toutes les autres décisions existantes (manuelles, Rayyan ou IA précédente).
  */
@@ -537,16 +590,5 @@ export function mergeScreenedArticleUpdate(
   articles: readonly ScreenedArticle[],
   updated: ScreenedArticle
 ): ScreenedArticle[] {
-  const updatedKey = getArticleKey(updated);
-  return articles.map(art => {
-    const artKey = getArticleKey(art);
-    const sameRecord =
-      (Boolean(artKey) && artKey === updatedKey) ||
-      (Boolean(art.pmid) && Boolean(updated.pmid) && art.pmid === updated.pmid);
-    if (!sameRecord) return art;
-    if (art.status !== 'pending' && (art.evaluatedBy === 'manual' || art.evaluatedBy === 'rayyan')) {
-      return art;
-    }
-    return updated;
-  });
+  return mergeScreenedArticlesBatch(articles, [updated]);
 }

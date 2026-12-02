@@ -6,6 +6,8 @@
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
 import type { StudyDesignType } from './localAiService';
+import type { PipelineSettings } from './multiAgentWorkflow';
+import { isPecoExposureReview } from './prosperoService';
 
 export interface PrismaFlowData {
   identification: {
@@ -229,7 +231,8 @@ export function generateThesisMethodologyText(
   cochraneQuery?: string,
   locale: PrismaReportLocale = 'fr',
   includedDesignCounts?: Partial<Record<StudyDesignType, number>>,
-  prosperoId?: string
+  prosperoId?: string,
+  settings?: PipelineSettings
 ): string {
   const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
@@ -391,6 +394,55 @@ export function generateThesisMethodologyText(
     ? `\n• Enregistrement du protocole (PRISMA 2020, item 24) : PROSPERO [${cleanProsperoId}]`
     : '';
 
+  const isPeco = isPecoExposureReview(settings);
+  const activeFilters = settings?.filters ?? [];
+  const hasComparator = (pico.c || '').trim().length > 0;
+  const hasLanguageRestriction = /\[(?:la|lang|language)\]/i.test(pubmedQuery || '');
+  const isRctOnly = activeFilters.includes('rct');
+  const includeSystematic =
+    activeFilters.includes('systematic') || (includedDesignCounts?.review ?? 0) > 0;
+
+  const comparatorDisplay = hasComparator
+    ? pico.c.trim()
+    : 'Aucun comparateur spécifié (revue sans groupe contrôle)';
+  const researchQuestionText = hasComparator
+    ? `Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] comparé à [${pico.c.trim()}] sur [${pico.o || 'les critères de jugement'}] ?`
+    : `Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] sur [${pico.o || 'les critères de jugement'}] ?`;
+
+  const studyDesignInclusionLine = isRctOnly
+    ? 'Études cliniques contrôlées randomisées (ECR) répondant au cadrage PICO/PECO défini ci-dessus'
+    : isPeco
+      ? 'Études observationnelles / étiologiques non randomisées répondant au cadrage PECO défini ci-dessus'
+      : 'Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)';
+
+  const languageEligibilityLine = hasLanguageRestriction
+    ? 'Restrictions linguistiques appliquées dans la stratégie de recherche ([la]/[lang])'
+    : 'Aucune restriction linguistique appliquée à la stratégie de recherche documentaire';
+
+  const robSectionLines: string[] = [];
+  if (isPeco) {
+    if (isRctOnly) {
+      robSectionLines.push(
+        '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).'
+      );
+    }
+    robSectionLines.push(
+      '• Pour les études observationnelles / d\'exposition : Outil ROBINS-E / ROBINS-I (Risk Of Bias In Non-randomized Studies of Exposures / Interventions).'
+    );
+  } else if (isRctOnly) {
+    robSectionLines.push(
+      '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).'
+    );
+  } else {
+    robSectionLines.push(
+      '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).',
+      '• Pour les études non randomisées : Outil ROBINS-I (Risk Of Bias In Non-randomized Studies of Interventions).'
+    );
+  }
+  if (includeSystematic) {
+    robSectionLines.push('• Pour les revues systématiques : Grille AMSTAR 2.');
+  }
+
   return `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
 Protocole méthodologique : Standards PRISMA 2020 & Guide Cochrane
@@ -401,12 +453,12 @@ A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
 ------------------------------------------------------------------------
 • Population (P)                  : ${pico.p || 'Non spécifiée'}
 • Intervention / Exposition (I/E) : ${pico.i || 'Non spécifiée'}
-• Comparateur (C)                 : ${pico.c || 'Sans restriction / Soins habituels / Placebo'}
+• Comparateur (C)                 : ${comparatorDisplay}
 • Outcome (O)                     : ${pico.o || 'Critère de jugement principal et secondaire'}
 • Exclusion (NOT)                 : ${pico.not || 'Aucun critère clinique spécifique'}${prosperoSectionALine}
 
 Question de recherche formulée :
-"Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] comparé à [${pico.c || 'la prise en charge standard ou absence d\'exposition'}] sur [${pico.o || 'les critères de jugement'}] ?"
+"${researchQuestionText}"
 ${pico.not ? `Critères formels d'exclusion clinique : [${pico.not}]\n` : ''}
 
 B. CRITÈRES D'ÉLIGIBILITÉ
@@ -414,12 +466,11 @@ B. CRITÈRES D'ÉLIGIBILITÉ
 1. Critères d'inclusion :
 ${(inclusionCriteria && inclusionCriteria.length > 0) 
   ? inclusionCriteria.map(c => `   - ${c}`).join('\n') 
-  : `   - Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)
+  : `   - ${studyDesignInclusionLine}
    - Population cible (P) : ${pico.p || 'Selon définition clinique du protocole'}
    - Intervention / Exposition ciblée (I/E) : ${pico.i || 'Selon définition clinique du protocole'}
-   - Comparateur (C) : ${pico.c || 'Sans restriction / Soins habituels / Placebo'}
-   - Critère de jugement (O) : ${pico.o || 'Outcomes principaux d\'efficacité ou de sécurité'}
-   - Texte intégral accessible en langue française ou anglaise`}
+${hasComparator ? `   - Comparateur (C) : ${pico.c.trim()}\n` : ''}   - Critère de jugement (O) : ${pico.o || "Outcomes principaux d'efficacité ou de sécurité"}
+   - ${languageEligibilityLine}`}
 
 2. Critères d'exclusion :
 ${(exclusionCriteria && exclusionCriteria.length > 0) 
@@ -459,9 +510,7 @@ ${screenedLine}
 E. ÉVALUATION DU RISQUE DE BIAIS
 ------------------------------------------------------------------------
 La qualité méthodologique des études incluses est évaluée selon les grilles de référence internationales :
-• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).
-• Pour les études non randomisées : Outil ROBINS-I (Risk Of Bias In Non-randomized Studies of Interventions).
-• Pour les revues systématiques : Grille AMSTAR 2.
+${robSectionLines.join('\n')}
 ========================================================================`;
 }
 
@@ -501,6 +550,7 @@ export interface PrismaReportContextInput {
   readonly locale?: PrismaReportLocale;
   readonly includedDesignCounts?: Partial<Record<StudyDesignType, number>>;
   readonly prosperoId?: string;
+  readonly settings?: PipelineSettings;
 }
 
 export function generatePrismaReportText(
@@ -640,6 +690,7 @@ ${generateThesisMethodologyText(
     context?.cochraneQuery,
     locale,
     context?.includedDesignCounts,
-    cleanProsperoId || undefined
+    cleanProsperoId || undefined,
+    context?.settings
   )}`;
 }

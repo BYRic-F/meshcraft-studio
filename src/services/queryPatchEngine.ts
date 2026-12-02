@@ -419,22 +419,23 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       }
 
       const v1Group = v1GroupsById.get(group.id);
-      const v1HadOfficialMesh = Boolean(
-        v1Group &&
-          (v1Group.meshDescriptors.some((d) => /^D\d+$/i.test(d.meshId)) ||
-            (v1Group.resolutionState === 'mesh' && v1Group.meshDescriptors.length > 0))
-      );
+      const hasOfficialMeshMeta = (g: ConceptGroup): boolean =>
+        g.resolutionState === 'mesh' &&
+        g.meshDescriptors.length > 0 &&
+        g.meshDescriptors.some((descName) => {
+          const meta = axisMetaMap.get(descName);
+          return meta ? /^D\d+$/i.test(meta.meshId.trim()) : true;
+        });
+      const v1HadOfficialMesh = Boolean(v1Group && hasOfficialMeshMeta(v1Group));
       const v1HadOfficialScr = Boolean(
         v1Group &&
           v1Group.resolutionState === 'supplementary_concept' &&
-          v1Group.scrTerms.some((s) => /^C\d+$/i.test(s.scrId))
+          v1Group.scrTerms.length > 0
       );
-      const resolvedHasOfficialMesh =
-        candidateGroup.meshDescriptors.some((d) => /^D\d+$/i.test(d.meshId)) ||
-        (candidateGroup.resolutionState === 'mesh' && candidateGroup.meshDescriptors.length > 0);
+      const resolvedHasOfficialMesh = hasOfficialMeshMeta(candidateGroup);
       const resolvedHasOfficialScr =
         candidateGroup.resolutionState === 'supplementary_concept' &&
-        candidateGroup.scrTerms.some((s) => /^C\d+$/i.test(s.scrId));
+        candidateGroup.scrTerms.length > 0;
 
       const shouldRollbackOfficial =
         (v1HadOfficialMesh && !resolvedHasOfficialMesh) ||

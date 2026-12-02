@@ -222,11 +222,17 @@ export async function downloadProsperoSearchStrategyPdf(
   if (activeFilters.includes('humans_cochrane')) {
     filterLabels.push('Human studies (Cochrane non-destructive animal exclusion)');
   }
+  if (activeFilters.includes('humans')) {
+    filterLabels.push('Human studies strict filter ("Humans"[mh])');
+  }
   if (activeFilters.includes('rct')) {
     filterLabels.push('Randomised Controlled Trials (RCT) filter');
   }
   if (activeFilters.includes('systematic')) {
     filterLabels.push('Systematic Reviews / Meta-analyses filter');
+  }
+  if (activeFilters.includes('last5')) {
+    filterLabels.push('Publication date filter (last 5 years)');
   }
 
   writeWrappedText(

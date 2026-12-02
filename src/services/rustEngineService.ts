@@ -164,7 +164,7 @@ function normalizeMonolexicalBaseStem(word: string): string {
 }
 
 /**
- * 1. Filtre d'Arité Lexicale (`[tw]`) — Miroir exact de `filter_inn_arity_tw` (Rust/WASM)
+ * 1. Filtre d'Arité Lexicale (`[tw]`) — Moteur algébrique déterministe
  */
 export function filterInnArityTwRust(candidates: readonly string[]): ArityFilterResultRust {
   const seen = new Set<string>();
@@ -208,7 +208,7 @@ export function filterInnArityTwRust(candidates: readonly string[]): ArityFilter
 }
 
 /**
- * 2. Dominance Dérivationnelle des Troncatures — Miroir exact de `compute_derivational_stems` (Rust/WASM)
+ * 2. Dominance Dérivationnelle des Troncatures — Moteur algébrique déterministe
  */
 export function computeDerivationalStemsRust(
   descriptors: readonly MeshDescriptorNodeRust[],
@@ -388,7 +388,33 @@ export function sanitizeEmbaseLiteralRust(raw: string): string {
     .trim();
 }
 
-const RE_IUPAC_LOCANT = /\d+[a-z]?-[a-z]|[a-z]-\d+-|\(\d+[a-z]?\)|-\(\(/i;
+/**
+ * Formate un descripteur MeSH NLM pour Embase.com :
+ * désinverse les formes NLM à virgule ("Diabetes Mellitus, Type 2" -> "type 2 diabetes mellitus"),
+ * propage `/mj` lorsque `isMajor` est actif, et bascule en `:ti,ab,kw` si multi-virgules résiduel.
+ */
+export function formatEmbaseDescriptorTermRust(
+  descClean: string,
+  noExp: boolean,
+  isMajor: boolean
+): string {
+  const uninverted = normalizeNlmEntryForTiabRust(descClean);
+  const embaseDesc = sanitizeEmbaseLiteralRust(uninverted);
+  if (!embaseDesc) return '';
+
+  if (embaseDesc.includes(',')) {
+    const cleanFree = embaseDesc.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    return cleanFree ? `'${cleanFree}':ti,ab,kw` : '';
+  }
+
+  const suffix = isMajor ? (noExp ? '/mj' : '/exp/mj') : noExp ? '/de' : '/exp';
+  return `'${embaseDesc}'${suffix}`;
+}
+
+const RE_IUPAC_CHEMICAL_RADICAL =
+  /(?:chloro|fluoro|bromo|iodo|methyl|ethyl|propyl|butyl|phenyl|benzyl|amino|hydroxy|methoxy|ethoxy|carbox|sulfonyl|phospho|nitro|cyano|oxo|aza|oxa|thia|cyclo|dihydro|tetrahydro|pyran|furan|thiaz|piperid|morpholin|oxazolidin|imidaz|pyrimid|pyridin|quinolin|indol|benzimidazol|yl\b)/i;
+const RE_IUPAC_LOCANT_PAIR = /(?:\b\d+[a-z]?-[a-z]|[a-z]-\d+-)/i;
+const RE_IUPAC_MULTI_LOCANT = /\b\d+[a-z]?,\d+[a-z]?-/i;
 const RE_LAB_CODE_SHORT = /^[a-z]{2,5}[-\s]?(?:\d{3,}|\d{2,}[-\s]\d{2,})[a-z0-9-\s]*$/i;
 const RE_LAB_CODE_DECIMAL = /^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$/i;
 
@@ -398,18 +424,28 @@ export function isIupacOrLabCodeTerm(phrase: string): boolean {
   if (trimmed.includes('(') || trimmed.includes(')') || trimmed.includes('[') || trimmed.includes(']')) {
     return true;
   }
-  if (RE_IUPAC_LOCANT.test(trimmed)) return true;
   if (RE_LAB_CODE_SHORT.test(trimmed)) return true;
   if (RE_LAB_CODE_DECIMAL.test(trimmed)) return true;
+  if (RE_IUPAC_MULTI_LOCANT.test(trimmed)) return true;
+
+  const hasChemicalRadical = RE_IUPAC_CHEMICAL_RADICAL.test(trimmed);
+  if (hasChemicalRadical && RE_IUPAC_LOCANT_PAIR.test(trimmed)) return true;
+
   const digitCount = (trimmed.match(/\d/g) || []).length;
   const hyphenCount = (trimmed.match(/-/g) || []).length;
-  if (digitCount >= 2 && hyphenCount >= 2) {
+  if (hasChemicalRadical && digitCount >= 2 && hyphenCount >= 2) {
     return true;
   }
-  if (trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
+  if (hasChemicalRadical && trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
     return true;
   }
   return false;
+}
+
+function isValidEnglishCandidate(rawTerm: string, normalizedTerm: string): boolean {
+  if (isValidEnglishSearchTerm(normalizedTerm)) return true;
+  const rawClean = rawTerm.trim().replace(/\s+/g, ' ');
+  return /[A-Z]/.test(rawClean) && isValidEnglishSearchTerm(rawClean);
 }
 
 /**
@@ -479,12 +515,17 @@ function resolveActiveSubheadingsRust(
   return combined.filter((sh) => allowedSet.has(sh));
 }
 
-function subheadingToCentralCodeRust(subheading: string): string {
+export function subheadingToCentralCodeRust(subheading: string): string | null {
   switch (normalizeSubheadingComparisonKey(subheading)) {
     case 'chemically induced': return 'CI';
     case 'adverse effects': return 'AE';
     case 'drug therapy': return 'DT';
     case 'therapy': return 'TH';
+    case 'diet therapy': return 'DH';
+    case 'diagnostic imaging': return 'DG';
+    case 'surgery': return 'SU';
+    case 'therapeutic use': return 'TU';
+    case 'administration and dosage': return 'AD';
     case 'toxicity': return 'TO';
     case 'poisoning': return 'PO';
     case 'pharmacology': return 'PD';
@@ -495,7 +536,27 @@ function subheadingToCentralCodeRust(subheading: string): string {
     case 'epidemiology': return 'EP';
     case 'mortality': return 'MO';
     case 'complications': return 'CO';
-    default: return 'CI';
+    case 'rehabilitation': return 'RH';
+    case 'radiotherapy': return 'RT';
+    case 'physiopathology': return 'PP';
+    case 'metabolism': return 'ME';
+    case 'genetics': return 'GE';
+    case 'immunology': return 'IM';
+    case 'pathology': return 'PA';
+    case 'psychology': return 'PX';
+    case 'classification': return 'CL';
+    case 'economics': return 'EC';
+    case 'nursing': return 'NU';
+    case 'secondary': return 'SC';
+    case 'transmission': return 'TM';
+    case 'blood': return 'BL';
+    case 'urine': return 'UR';
+    case 'analysis': return 'AN';
+    case 'methods': return 'MT';
+    case 'standards': return 'ST';
+    case 'trends': return 'TD';
+    case 'utilization': return 'UT';
+    default: return null;
   }
 }
 
@@ -568,9 +629,8 @@ function compileStructuredGroupRust(
       if (!seenMesh.has(formatted)) {
         seenMesh.add(formatted);
         meshTermsEmitted.push(formatted);
-        const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
-        const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
-        if (embaseDesc && !seenEmbase.has(embaseTerm)) {
+        const embaseTerm = formatEmbaseDescriptorTermRust(descClean, Boolean(node.noExp), Boolean(node.isMajor));
+        if (embaseTerm && !seenEmbase.has(embaseTerm)) {
           seenEmbase.add(embaseTerm);
           embaseParts.push(embaseTerm);
         }
@@ -586,13 +646,15 @@ function compileStructuredGroupRust(
         if (!seenMesh.has(formatted)) {
           seenMesh.add(formatted);
           meshTermsEmitted.push(formatted);
-          const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
-          const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
-          if (embaseDesc && !seenEmbase.has(embaseTerm)) {
+          const embaseTerm = formatEmbaseDescriptorTermRust(descClean, Boolean(node.noExp), Boolean(node.isMajor));
+          if (embaseTerm && !seenEmbase.has(embaseTerm)) {
             seenEmbase.add(embaseTerm);
             embaseParts.push(embaseTerm);
           }
-          const centralTerm = `[mh ${node.noExp ? '^' : ''}"${descClean}"/${subheadingToCentralCodeRust(sh)}]`;
+          const centralCode = subheadingToCentralCodeRust(sh);
+          const centralTerm = centralCode
+            ? `[mh ${node.noExp ? '^' : ''}"${descClean}"/${centralCode}]`
+            : `[mh ${node.noExp ? '^' : ''}"${descClean}"]`;
           if (!seenCentral.has(centralTerm)) {
             seenCentral.add(centralTerm);
             centralParts.push(centralTerm);
@@ -608,7 +670,7 @@ function compileStructuredGroupRust(
       !clean ||
       clean.includes(',') ||
       isIupacOrLabCodeTerm(clean) ||
-      !isValidEnglishSearchTerm(clean)
+      !isValidEnglishCandidate(rawScr, clean)
     ) {
       continue;
     }
@@ -642,7 +704,7 @@ function compileStructuredGroupRust(
       !norm ||
       norm.includes(',') ||
       isIupacOrLabCodeTerm(norm) ||
-      !isValidEnglishSearchTerm(norm)
+      !isValidEnglishCandidate(rawFree, norm)
     ) {
       continue;
     }
@@ -658,7 +720,7 @@ function compileStructuredGroupRust(
         norm &&
         !norm.includes(',') &&
         !isIupacOrLabCodeTerm(norm) &&
-        isValidEnglishSearchTerm(norm) &&
+        isValidEnglishCandidate(node.descriptor, norm) &&
         !seenScrClean.has(norm) &&
         !seenCandidate.has(norm)
       ) {
@@ -880,12 +942,14 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
   const centralParts: string[] = [];
   const seenMesh = new Set<string>();
   const seenEmbase = new Set<string>();
+  const seenCentral = new Set<string>();
   const seenScrClean = new Set<string>();
   const seenTiab = new Set<string>();
 
   for (const node of input.descriptors) {
     const descClean = node.descriptor.trim();
-    if (!descClean || !node.meshId.trim()) continue;
+    const meshIdClean = node.meshId.trim();
+    if (!descClean || !meshIdClean || meshIdClean.toUpperCase().startsWith('C')) continue;
     const tag = node.isMajor
       ? node.noExp
         ? '[Majr:NoExp]'
@@ -900,13 +964,16 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       if (!seenMesh.has(formatted)) {
         seenMesh.add(formatted);
         meshTermsEmitted.push(formatted);
-        const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
-        const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
-        if (embaseDesc && !seenEmbase.has(embaseTerm)) {
+        const embaseTerm = formatEmbaseDescriptorTermRust(descClean, Boolean(node.noExp), Boolean(node.isMajor));
+        if (embaseTerm && !seenEmbase.has(embaseTerm)) {
           seenEmbase.add(embaseTerm);
           embaseParts.push(embaseTerm);
         }
-        centralParts.push(`[mh ${node.noExp ? '^' : ''}"${descClean}"]`);
+        const centralTerm = `[mh ${node.noExp ? '^' : ''}"${descClean}"]`;
+        if (!seenCentral.has(centralTerm)) {
+          seenCentral.add(centralTerm);
+          centralParts.push(centralTerm);
+        }
       }
     } else {
       for (const sh of activeSh) {
@@ -914,15 +981,19 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
         if (!seenMesh.has(formatted)) {
           seenMesh.add(formatted);
           meshTermsEmitted.push(formatted);
-          const embaseDesc = sanitizeEmbaseLiteralRust(descClean);
-          const embaseTerm = `'${embaseDesc}'/${node.noExp ? 'de' : 'exp'}`;
-          if (embaseDesc && !seenEmbase.has(embaseTerm)) {
+          const embaseTerm = formatEmbaseDescriptorTermRust(descClean, Boolean(node.noExp), Boolean(node.isMajor));
+          if (embaseTerm && !seenEmbase.has(embaseTerm)) {
             seenEmbase.add(embaseTerm);
             embaseParts.push(embaseTerm);
           }
-          centralParts.push(
-            `[mh ${node.noExp ? '^' : ''}"${descClean}"/${subheadingToCentralCodeRust(sh)}]`
-          );
+          const centralCode = subheadingToCentralCodeRust(sh);
+          const centralTerm = centralCode
+            ? `[mh ${node.noExp ? '^' : ''}"${descClean}"/${centralCode}]`
+            : `[mh ${node.noExp ? '^' : ''}"${descClean}"]`;
+          if (!seenCentral.has(centralTerm)) {
+            seenCentral.add(centralTerm);
+            centralParts.push(centralTerm);
+          }
         }
       }
     }
@@ -934,7 +1005,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       !clean ||
       clean.includes(',') ||
       isIupacOrLabCodeTerm(clean) ||
-      !isValidEnglishSearchTerm(clean)
+      !isValidEnglishCandidate(rawScr, clean)
     ) {
       continue;
     }

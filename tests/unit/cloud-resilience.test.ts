@@ -1090,8 +1090,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         articles,
         { p: 'Adultes', i: 'PRP', c: '', o: 'Douleur' },
         undefined,
-        art => {
-          streamedPmids.push(art.pmid);
+        batch => {
+          streamedPmids.push(...batch.map(art => art.pmid));
         }
       );
 
@@ -1138,8 +1138,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         articles,
         { p: 'Adultes', i: 'PRP', c: '', o: 'Douleur' },
         undefined,
-        art => {
-          streamedPmids.push(art.pmid);
+        batch => {
+          streamedPmids.push(...batch.map(art => art.pmid));
         }
       );
 

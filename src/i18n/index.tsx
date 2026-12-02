@@ -136,6 +136,10 @@ export interface TranslationDictionary {
     readonly saveBtn: string;
     readonly savedBtn: string;
     readonly applyEditedQueryBtn: string;
+    readonly rerunAiAuditBtn: string;
+    readonly rerunningAiAuditBtn: string;
+    readonly aiAuditStaleHint: string;
+    readonly deterministicPressOnlyModel: string;
     readonly benchmarkTitle: string;
     readonly benchmarkHelper: string;
     readonly benchmarkPlaceholder: string;
@@ -282,6 +286,8 @@ export interface TranslationDictionary {
     readonly robConfirmCancelBtn: string;
     readonly robProgressLabel: string;
     readonly robDoneFeedback: string;
+    readonly robPartialFeedback: string;
+    readonly robFailedFeedback: string;
     readonly robStoppedFeedback: string;
     readonly robAssessedProgress: string;
     readonly robAllAssessedBadge: string;
@@ -384,6 +390,11 @@ export interface TranslationDictionary {
     readonly deleteBtn: string;
     readonly confirmDeleteBtn: string;
     readonly cancelDeleteBtn: string;
+    readonly quotaExceededError: string;
+    readonly saveErrorFeedback: string;
+    readonly deleteErrorFeedback: string;
+    readonly newReviewErrorFeedback: string;
+    readonly exportCurrentJsonBtn: string;
   };
   readonly prerequisitesModal: {
     readonly title: string;
@@ -622,6 +633,10 @@ export const frDictionary: TranslationDictionary = {
     saveBtn: 'Sauvegarder',
     savedBtn: 'Sauvegardé',
     applyEditedQueryBtn: 'Recalculer le volume PubMed',
+    rerunAiAuditBtn: 'Relancer l\'audit IA',
+    rerunningAiAuditBtn: 'Audit IA en cours...',
+    aiAuditStaleHint: 'Équation modifiée depuis le dernier audit qualitatif IA.',
+    deterministicPressOnlyModel: 'Contrôles PRESS déterministes (Audit IA manuel)',
     benchmarkTitle: 'Vérifier la présence d\'articles connus (PMID repères)',
     benchmarkHelper: 'Optionnel : saisissez les PMID de 2 ou 3 articles clés que vous connaissez déjà pour vérifier que votre équation les retrouve bien.',
     benchmarkPlaceholder: 'Collez vos PMID de référence séparés par des virgules ou espaces (ex: 26474316, 39359014)...',
@@ -776,6 +791,8 @@ export const frDictionary: TranslationDictionary = {
     robConfirmCancelBtn: 'Annuler',
     robProgressLabel: 'Pré-repérage méthodologique des biais ({current} / {total})…',
     robDoneFeedback: 'Pré-repérage des biais terminé pour {n} étude(s) (évaluations existantes préservées).',
+    robPartialFeedback: 'Pré-repérage des biais terminé pour {n} étude(s) ({failed} lot(s) isolé(s) non évalué(s) — relancez pour compléter).',
+    robFailedFeedback: 'Impossible de pré-évaluer le risque de biais pour ce lot. Vérifiez votre connexion ou réessayez.',
     robStoppedFeedback: 'Pré-repérage des biais interrompu ({n} étude(s) enregistrée(s)).',
     robAssessedProgress: '{assessed} / {eligible} évaluées',
     robAllAssessedBadge: 'Toutes les études éligibles ont été pré-évaluées',
@@ -877,7 +894,12 @@ export const frDictionary: TranslationDictionary = {
     exportJsonBtn: 'Exporter (.json)',
     deleteBtn: 'Supprimer',
     confirmDeleteBtn: 'Confirmer',
-    cancelDeleteBtn: 'Annuler'
+    cancelDeleteBtn: 'Annuler',
+    quotaExceededError: 'Stockage local saturé (quota navigateur atteint). Exportez cette revue en .json ou supprimez une ancienne revue.',
+    saveErrorFeedback: 'Impossible de sauvegarder la revue localement. Exportez-la en .json par sécurité.',
+    deleteErrorFeedback: 'Impossible de supprimer cette revue pour le moment.',
+    newReviewErrorFeedback: 'Impossible de réinitialiser le brouillon local.',
+    exportCurrentJsonBtn: 'Exporter la revue en cours (.json)'
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
@@ -1116,6 +1138,10 @@ export const enDictionary: TranslationDictionary = {
     saveBtn: 'Save',
     savedBtn: 'Saved',
     applyEditedQueryBtn: 'Recalculate PubMed volume',
+    rerunAiAuditBtn: 'Re-run AI audit',
+    rerunningAiAuditBtn: 'Running AI audit...',
+    aiAuditStaleHint: 'Query modified since the last AI qualitative audit.',
+    deterministicPressOnlyModel: 'Deterministic PRESS checks (Manual AI audit)',
     benchmarkTitle: 'Check known articles presence (benchmark PMIDs)',
     benchmarkHelper: 'Optional: enter the PMIDs of 2 or 3 key articles you already know to verify that your equation retrieves them.',
     benchmarkPlaceholder: 'Paste reference PMIDs separated by commas or spaces...',
@@ -1270,6 +1296,8 @@ export const enDictionary: TranslationDictionary = {
     robConfirmCancelBtn: 'Cancel',
     robProgressLabel: 'Pre-assessing methodological bias ({current} / {total})…',
     robDoneFeedback: 'Bias pre-assessment completed for {n} study(ies) (existing appraisals preserved).',
+    robPartialFeedback: 'Bias pre-assessment completed for {n} study(ies) ({failed} isolated batch(es) skipped — re-run to complete).',
+    robFailedFeedback: 'Unable to pre-assess risk of bias for this batch. Check your connection or try again.',
     robStoppedFeedback: 'Bias pre-assessment stopped ({n} study(ies) saved).',
     robAssessedProgress: '{assessed} / {eligible} assessed',
     robAllAssessedBadge: 'All eligible studies have been pre-assessed',
@@ -1371,7 +1399,12 @@ export const enDictionary: TranslationDictionary = {
     exportJsonBtn: 'Export (.json)',
     deleteBtn: 'Delete',
     confirmDeleteBtn: 'Confirm',
-    cancelDeleteBtn: 'Cancel'
+    cancelDeleteBtn: 'Cancel',
+    quotaExceededError: 'Local browser storage quota exceeded. Export this review as .json or delete an older saved review.',
+    saveErrorFeedback: 'Unable to save this review locally. Please export it as .json as a backup.',
+    deleteErrorFeedback: 'Unable to delete this review right now.',
+    newReviewErrorFeedback: 'Unable to reset the local active draft.',
+    exportCurrentJsonBtn: 'Export current review (.json)'
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',

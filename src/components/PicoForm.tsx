@@ -26,6 +26,8 @@ import { useTranslation } from '../i18n';
 export interface PicoFormProps {
   readonly picoInputs: PicoInputs;
   readonly setPicoInputs: React.Dispatch<React.SetStateAction<PicoInputs>>;
+  readonly rawClinicalQuestion?: string;
+  readonly onRawClinicalQuestionChange?: (value: string) => void;
   readonly settings: PipelineSettings;
   readonly setSettings: React.Dispatch<React.SetStateAction<PipelineSettings>>;
   readonly onGenerate: () => void;
@@ -51,6 +53,8 @@ const AVAILABLE_QUALIFIERS: ReadonlyArray<{ readonly value: string; readonly lab
 export default function PicoForm({
   picoInputs,
   setPicoInputs,
+  rawClinicalQuestion = '',
+  onRawClinicalQuestionChange,
   settings,
   setSettings,
   onGenerate,
@@ -68,7 +72,7 @@ export default function PicoForm({
   };
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
-  const [rawNlpText, setRawNlpText] = useState<string>('');
+  const [rawNlpText, setRawNlpText] = useState<string>(() => rawClinicalQuestion);
   const [isParsingNlp, setIsParsingNlp] = useState<boolean>(false);
   const [nlpResult, setNlpResult] = useState<ClinicalPicoExtractionResult | null>(null);
   const [nlpError, setNlpError] = useState<string | null>(null);
@@ -139,6 +143,7 @@ export default function PicoForm({
 
   const handleApplyExtracted = () => {
     if (!nlpResult) return;
+    onRawClinicalQuestionChange?.(rawNlpText.trim());
     setPicoInputs({
       p: nlpResult.p || '',
       i: nlpResult.i || '',

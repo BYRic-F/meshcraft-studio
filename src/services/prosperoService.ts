@@ -13,10 +13,13 @@
  * `secret`, `password` ou `credentials` dans son nom (utilisation de `topicTags`, jamais `keywords`).
  */
 
-import type { MappedBlock, PicoInputs, PipelineSettings } from './multiAgentWorkflow';
 import {
-  DEFAULT_FAST_MODEL,
-  DEFAULT_REASONING_MODEL,
+  resolveEffectiveDateBounds,
+  type MappedBlock,
+  type PicoInputs,
+  type PipelineSettings
+} from './multiAgentWorkflow';
+import {
   OpenAiAuthError,
   OpenAiJsonSchemaSpec,
   OpenAiParseError,
@@ -26,7 +29,9 @@ import {
 import {
   extractJsonFromLlmResponse,
   getAiConfig,
-  mapErrorToUserMessage
+  getFallbackModelsForTier,
+  mapErrorToUserMessage,
+  resolveActiveModelForTask
 } from './localAiService';
 
 export interface ProsperoReviewProgress {
@@ -166,6 +171,7 @@ export interface DeterministicProsperoData {
 
 export interface BuildProsperoDataParams {
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks: readonly MappedBlock[];
   readonly pubmedQuery: string;
@@ -202,6 +208,7 @@ function hashFnv1a64Hex(input: string): string {
 
 export function computeProsperoSourceFingerprint(params: {
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly settings?: PipelineSettings;
   readonly pubmedQuery: string;
   readonly embaseQuery?: string;
@@ -213,6 +220,9 @@ export function computeProsperoSourceFingerprint(params: {
     c: (params.picoInputs.c || '').trim(),
     o: (params.picoInputs.o || '').trim(),
     not: (params.picoInputs.not || '').trim(),
+    rawClinicalQuestion: (params.rawClinicalQuestion || '').trim(),
+    approach: params.settings?.approach ?? 'pico',
+    activePico: params.settings?.activePico ?? null,
     pubmedQuery: (params.pubmedQuery || '').trim(),
     embaseQuery: (params.embaseQuery || '').trim(),
     cochraneQuery: (params.cochraneQuery || '').trim(),
@@ -229,7 +239,7 @@ export function computeProsperoSourceFingerprint(params: {
   return hashFnv1a64Hex(payload);
 }
 
-function isPecoExposureReview(settings?: PipelineSettings): boolean {
+export function isPecoExposureReview(settings?: PipelineSettings): boolean {
   if (settings?.approach === 'peco') return true;
   const quals = settings?.qualifications;
   if (!quals) return false;
@@ -267,6 +277,11 @@ function extractValidatedDescriptorsFromBlocks(
   blocks: readonly MappedBlock[],
   targetAxis?: 'P' | 'I' | 'C' | 'O'
 ): string[] {
+  const isOfficialMeshId = (id?: string): boolean =>
+    Boolean(id && /^D\d+$/i.test(id.trim()));
+  const isPlaceholderMeshId = (id?: string): boolean =>
+    !id || /^(?:concept-|custom$)/i.test(id.trim());
+
   const collected: string[] = [];
   for (const block of blocks) {
     const axisUpper = String(block.picoType || '').toUpperCase();
@@ -278,18 +293,20 @@ function extractValidatedDescriptorsFromBlocks(
       for (const desc of block.descriptors) {
         const label = (desc?.descriptor || '').trim();
         if (!label || /^concept-libre$/i.test(label)) continue;
-        // Pour la liste MeSH finale (sans targetAxis), privilégier les descripteurs validés NLM
-        if (!targetAxis && desc.meshId && /^C\d+/i.test(desc.meshId.trim())) {
-          // SCR [nm] accepté uniquement en tags PICO, pas comme MeSH Heading Dxxxxxx
+        const meshId = (desc?.meshId || '').trim();
+        if (!targetAxis) {
+          // Section 12.3 & PDF : exiger strictement un descripteur officiel NLM Dxxxxxx
+          if (!isOfficialMeshId(meshId)) continue;
+        } else if (isPlaceholderMeshId(meshId)) {
           continue;
         }
         collected.push(label);
       }
     } else if (block.descriptor && !/^concept-libre$/i.test(block.descriptor.trim())) {
-      if (!targetAxis && block.meshId && /^C\d+/i.test(block.meshId.trim())) {
-        continue;
-      }
-      if (!targetAxis && !block.meshId) {
+      const blockMeshId = (block.meshId || '').trim();
+      if (!targetAxis) {
+        if (!isOfficialMeshId(blockMeshId)) continue;
+      } else if (isPlaceholderMeshId(blockMeshId)) {
         continue;
       }
       collected.push(block.descriptor.trim());
@@ -304,6 +321,8 @@ function buildOriginalLanguageNote(pico: PicoInputs): string {
   if ((pico.i || '').trim()) parts.push(`Intervention/Exposition : ${pico.i.trim()}`);
   if ((pico.c || '').trim()) parts.push(`Comparateur : ${pico.c.trim()}`);
   if ((pico.o || '').trim()) parts.push(`Critères de jugement : ${pico.o.trim()}`);
+  const cleanNot = (pico.not || '').trim();
+  if (cleanNot) parts.push(`Exclusions (NOT) : ${cleanNot}`);
   const summary = parts.length > 0 ? parts.join(' ; ') : 'Non renseigné';
   return `Original language review topic (French): ${summary}.`;
 }
@@ -324,6 +343,7 @@ export function buildDeterministicProsperoData(
 
   const sourceFingerprint = computeProsperoSourceFingerprint({
     picoInputs: pico,
+    rawClinicalQuestion: params.rawClinicalQuestion,
     settings,
     pubmedQuery,
     embaseQuery,
@@ -372,22 +392,11 @@ export function buildDeterministicProsperoData(
     ? 'Language restrictions detected in the PubMed query ([la]/[lang]) - specify exact eligible languages in PROSPERO'
     : 'No search language restrictions';
 
-  const dateRangeEnabled = Boolean(settings?.dateRange?.enabled);
-  const rawStart =
-    (settings?.dateRange?.startDate || '').trim() ||
-    (settings?.dateRange?.startYear !== undefined && String(settings.dateRange.startYear).trim()
-      ? String(settings.dateRange.startYear).trim()
-      : '');
-  const rawEnd =
-    (settings?.dateRange?.endDate || '').trim() ||
-    (settings?.dateRange?.endYear !== undefined && String(settings.dateRange.endYear).trim()
-      ? String(settings.dateRange.endYear).trim()
-      : '');
-  const dateStartBound = dateRangeEnabled ? rawStart || 'from inception' : null;
-  const dateEndBound = dateRangeEnabled ? rawEnd || 'up to date of searching' : null;
-  const dateRestrictions = dateRangeEnabled
-    ? `Date restrictions applied: start = ${dateStartBound}; end = ${dateEndBound}`
-    : 'There are no search date restrictions';
+  const dateBounds = resolveEffectiveDateBounds(settings?.dateRange, settings?.filters);
+  const dateRangeEnabled = dateBounds.enabled;
+  const dateStartBound = dateBounds.prosperoStartLabel;
+  const dateEndBound = dateBounds.prosperoEndLabel;
+  const dateRestrictions = dateBounds.prosperoSummary;
 
   const sourcesNarrative =
     mainSources.length > 0 ? mainSources.join(', ') : 'PubMed, Embase, and Cochrane CENTRAL';
@@ -605,7 +614,7 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - topicTags: at least 3 specific English indexing terms, NO acronyms, do NOT repeat the provided MeSH headings or PICO tags verbatim.
    - populationInclusion (5-180 words) and populationExclusion (0-180 words): MANDATORY PRIORITY RULE - faithfully translate P into populationInclusion, and ALWAYS extract, translate into English, and place in populationExclusion (or interventionExclusion if it excludes a therapy/exposure) EVERY explicit exclusion clause expressed in Population (P) via negation markers ("hors", "sauf", "excluant", "à l'exclusion de", "sans", "excluding", "except", "without", including parenthetical exclusions such as "(hors insuffisance rénale sévère)") OR present in Formal Exclusions (NOT). NEVER drop an exclusion from P or NOT, and NEVER invent extra exclusions absent from P or NOT.
    - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only; return "" if no specific exclusion or if no comparator is defined.
-   - studyDesignIncluded (0-220 words): strictly consistent with ${deterministic.section2.studyDesignCheckboxes.join(' + ')} without inventing crossover or period rules.
+   - studyDesignIncluded (0-220 words): strictly consistent with the provided "Study designs planned" field in the user input without inventing crossover or period rules.
    - studyDesignExcluded (<= 110 words; hard limit 0-150): aligned with PRISMA Section B (exclude preclinical animal/in vitro models, editorials, isolated conference abstracts without full report, protocols without results).
    - context (5-200 words; limit 5-250): return ONLY a single clean copyable English sentence (e.g., "Studies conducted in any country, healthcare setting, or care level will be eligible."), WITHOUT any "[Default: ...]" meta-prefix or bracketed instruction.
    - mainOutcomes (5-220 words; limit 5-250): translate EXCLUSIVELY the primary outcome entered in picoInputs.o (even if axis O was unchecked in the search equation) + neutral placeholders "[Measurement instrument(s): to be specified]", "[Time point(s): to be specified]", "[Effect measure: e.g., RR, OR, MD, SMD - to be confirmed]". STRICT PROHIBITION on adding any secondary outcomes (responder rate, adverse events, discontinuation, quality of life, etc.).
@@ -619,7 +628,7 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
 - Comparator (C): "${(picoInputs.c || '').trim() || 'None specified'}" (active in search query: ${Boolean(settings?.activePico?.c)})
 - Outcome (O): "${outcomeInputForPrompt}" (active in search query: ${Boolean(settings?.activePico?.o ?? true)})
 - Formal Exclusions (NOT): "${(picoInputs.not || '').trim() || 'None specified'}"
-- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
+${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (preserve every explicit population or clinical exclusion clause found here in populationExclusion / interventionExclusion): ${JSON.stringify(params.rawClinicalQuestion.trim())}\n` : ''}- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
 - Validated HeTOP/NCBI Intervention tags (I): ${JSON.stringify(deterministic.section2.defaultInterventionTags)}
 - Validated HeTOP/NCBI Comparator tags (C): ${JSON.stringify(deterministic.section2.defaultComparatorTags)}
 - Validated MeSH Headings (Section 12.3, do not repeat in topicTags): ${JSON.stringify(deterministic.section12.meshHeadings)}
@@ -628,19 +637,23 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
 
 Generate the complete English PROSPERO registration draft JSON.`;
 
+  const primaryFastModel = resolveActiveModelForTask(aiConfig, 'fast');
+  const fastFallbackModels = getFallbackModelsForTier('fast', primaryFastModel);
+
   let rawResult: Awaited<ReturnType<typeof callOpenAiStructured<ProsperoAiFields>>>;
   try {
     rawResult = await callOpenAiStructured<ProsperoAiFields>(
       {
         apiKey: cleanKey,
-        model: DEFAULT_FAST_MODEL,
-        fallbackModels: [DEFAULT_REASONING_MODEL],
+        model: primaryFastModel,
+        fallbackModels: fastFallbackModels,
         systemPrompt,
         prompt,
         jsonSchema: PROSPERO_AI_JSON_SCHEMA,
         reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 60000,
+        promptCacheKey: 'meshcraft:prospero:v1',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<ProsperoAiFields>(raw)

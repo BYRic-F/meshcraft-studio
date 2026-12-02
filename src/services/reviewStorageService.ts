@@ -6,6 +6,7 @@
  * aucune clé API ni identifiant sensible persisté ou exporté.
  */
 
+import type { StructuredAxis, CompiledAxisInventory } from '../types/structuredQuery';
 import type { PicoInputs, PipelineSettings, MappedBlock, CritiqueReport } from './multiAgentWorkflow';
 import type { PubMedResponse } from './rustEngineService';
 import type { ScreenedArticle } from './agentScreener';
@@ -48,12 +49,15 @@ export interface SavedReviewSummary {
 
 export interface SavedReviewResultData {
   readonly mappedBlocks: MappedBlock[];
+  readonly structuredAxes?: StructuredAxis[];
+  readonly compiledInventory?: CompiledAxisInventory[];
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
   readonly liveResult: PubMedResponse;
   readonly critiqueReport: CritiqueReport;
-  readonly droppedComparatorReason?: 'passive_comparator' | 'unrestricted_population';
+  readonly usedFallback?: boolean;
+  readonly droppedComparatorReason?: 'passive_comparator' | 'unresolved_mesh';
 }
 
 export interface SavedReviewSnapshot {
@@ -65,6 +69,7 @@ export interface SavedReviewSnapshot {
   readonly wizardStep: ReviewWizardStep;
   readonly summary: SavedReviewSummary;
   readonly picoInputs: PicoInputs;
+  readonly rawClinicalQuestion?: string;
   readonly searchSettings: PipelineSettings;
   readonly resultData: SavedReviewResultData | null;
   readonly refinementCount: number;
@@ -74,6 +79,31 @@ export interface SavedReviewSnapshot {
   readonly deduplicationStats?: CorpusDeduplicationStats;
   readonly prosperoId?: string;
   readonly prosperoDraft?: ProsperoDraftRecord;
+  readonly sourceReviewId?: string | null;
+}
+
+export class StorageQuotaExceededError extends Error {
+  readonly cause?: unknown;
+  constructor(
+    message = "Espace de stockage local saturé (quota IndexedDB dépassé). Exportez votre revue en .json ou supprimez d'anciennes sauvegardes.",
+    cause?: unknown
+  ) {
+    super(message);
+    this.name = 'StorageQuotaExceededError';
+    this.cause = cause;
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (err instanceof StorageQuotaExceededError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { readonly name?: unknown; readonly code?: unknown };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
 }
 
 const SENSITIVE_KEY_PATTERN = /(api[_-]?key|password|passwd|secret|token|authorization|hetop_?pass|hetop_?user|credentials)/i;
@@ -316,7 +346,10 @@ export function remapRobEvaluationsToCanonicalIds(
   return remapped;
 }
 
-function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReviewSnapshot {
+function normalizeSnapshotForStorage(
+  snapshot: SavedReviewSnapshot,
+  options?: { readonly preserveUpdatedAt?: boolean }
+): SavedReviewSnapshot {
   const cleanSettings = sanitizeSearchSettings(snapshot.searchSettings);
   const hydratedArticles = (snapshot.screenedArticles || []).map((art) =>
     hydrateLegacyScreenedArticle(art)
@@ -335,7 +368,10 @@ function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReview
     id: snapshot.id,
     title: (snapshot.title || '').trim() || buildDefaultReviewTitle(snapshot.picoInputs),
     createdAt: Number.isFinite(snapshot.createdAt) ? snapshot.createdAt : Date.now(),
-    updatedAt: Date.now(),
+    updatedAt:
+      options?.preserveUpdatedAt && Number.isFinite(snapshot.updatedAt)
+        ? snapshot.updatedAt
+        : Date.now(),
     wizardStep: snapshot.wizardStep,
     summary,
     picoInputs: {
@@ -345,6 +381,9 @@ function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReview
       o: snapshot.picoInputs.o || '',
       not: snapshot.picoInputs.not || ''
     },
+    ...(snapshot.rawClinicalQuestion && snapshot.rawClinicalQuestion.trim()
+      ? { rawClinicalQuestion: snapshot.rawClinicalQuestion.trim() }
+      : {}),
     searchSettings: cleanSettings,
     resultData: snapshot.resultData,
     refinementCount: Number.isFinite(snapshot.refinementCount) ? snapshot.refinementCount : 0,
@@ -357,7 +396,8 @@ function normalizeSnapshotForStorage(snapshot: SavedReviewSnapshot): SavedReview
     ...(snapshot.prosperoId && snapshot.prosperoId.trim()
       ? { prosperoId: snapshot.prosperoId.trim() }
       : {}),
-    ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {})
+    ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {}),
+    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {})
   };
 
   return stripSensitiveKeys(cleanSnapshot) as SavedReviewSnapshot;
@@ -371,43 +411,60 @@ async function putRecord(record: SavedReviewSnapshot): Promise<SavedReviewSnapsh
     return normalized;
   }
 
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openReviewsDb();
+    db = await openReviewsDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(normalized);
+      const tx = db!.transaction(STORE_NAME, 'readwrite');
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write error'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      tx.objectStore(STORE_NAME).put(normalized);
     });
-    db.close();
-  } catch {
+    return normalized;
+  } catch (err: unknown) {
+    if (isQuotaExceededError(err)) {
+      throw err instanceof StorageQuotaExceededError
+        ? err
+        : new StorageQuotaExceededError(undefined, err);
+    }
     memoryStore.set(normalized.id, normalized);
+    return normalized;
+  } finally {
+    db?.close();
   }
-  return normalized;
 }
 
 async function getRecord(id: string): Promise<SavedReviewSnapshot | null> {
   if (!hasIndexedDb()) {
     const rec = memoryStore.get(id) ?? null;
-    return rec && rec.schemaVersion === 1 ? normalizeSnapshotForStorage(rec) : rec;
+    return rec && rec.schemaVersion === 1
+      ? normalizeSnapshotForStorage(rec, { preserveUpdatedAt: true })
+      : rec;
   }
 
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openReviewsDb();
+    db = await openReviewsDb();
     const record = await new Promise<SavedReviewSnapshot | null>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
+      const tx = db!.transaction(STORE_NAME, 'readonly');
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB read error'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       const req = tx.objectStore(STORE_NAME).get(id);
       req.onsuccess = () => resolve((req.result as SavedReviewSnapshot | undefined) ?? null);
       req.onerror = () => reject(req.error ?? new Error('IndexedDB read error'));
     });
-    db.close();
     if (record && record.schemaVersion === 1) {
-      return normalizeSnapshotForStorage(record);
+      return normalizeSnapshotForStorage(record, { preserveUpdatedAt: true });
     }
     return record;
   } catch {
     const rec = memoryStore.get(id) ?? null;
-    return rec && rec.schemaVersion === 1 ? normalizeSnapshotForStorage(rec) : rec;
+    return rec && rec.schemaVersion === 1
+      ? normalizeSnapshotForStorage(rec, { preserveUpdatedAt: true })
+      : rec;
+  } finally {
+    db?.close();
   }
 }
 
@@ -417,17 +474,20 @@ async function deleteRecord(id: string): Promise<void> {
     return;
   }
 
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openReviewsDb();
+    db = await openReviewsDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
+      const tx = db!.transaction(STORE_NAME, 'readwrite');
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete error'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      tx.objectStore(STORE_NAME).delete(id);
     });
-    db.close();
   } catch {
     memoryStore.delete(id);
+  } finally {
+    db?.close();
   }
 }
 
@@ -437,23 +497,31 @@ export async function listReviews(): Promise<SavedReviewSnapshot[]> {
   if (!hasIndexedDb()) {
     allRecords = Array.from(memoryStore.values());
   } else {
+    let db: IDBDatabase | null = null;
     try {
-      const db = await openReviewsDb();
+      db = await openReviewsDb();
       allRecords = await new Promise<SavedReviewSnapshot[]>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
+        const tx = db!.transaction(STORE_NAME, 'readonly');
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB list error'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
         const req = tx.objectStore(STORE_NAME).getAll();
         req.onsuccess = () => resolve((req.result as SavedReviewSnapshot[]) || []);
         req.onerror = () => reject(req.error ?? new Error('IndexedDB list error'));
       });
-      db.close();
     } catch {
       allRecords = Array.from(memoryStore.values());
+    } finally {
+      db?.close();
     }
   }
 
   return allRecords
     .filter(item => item && item.id !== ACTIVE_DRAFT_ID)
-    .map(item => (item.schemaVersion === 1 ? normalizeSnapshotForStorage(item) : item))
+    .map(item =>
+      item.schemaVersion === 1
+        ? normalizeSnapshotForStorage(item, { preserveUpdatedAt: true })
+        : item
+    )
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
@@ -567,6 +635,23 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
     ) {
       return { ok: false, error: 'Champ resultData invalide dans le fichier de revue.' };
     }
+    if ('liveResult' in parsed.resultData && parsed.resultData.liveResult !== undefined && parsed.resultData.liveResult !== null) {
+      const rawLive = parsed.resultData.liveResult;
+      if (
+        !isPlainObject(rawLive) ||
+        typeof rawLive.count !== 'number' ||
+        !Number.isFinite(rawLive.count) ||
+        !Array.isArray(rawLive.articles) ||
+        rawLive.articles.some(
+          (art) => !isPlainObject(art) || typeof art.pmid !== 'string' || typeof art.title !== 'string'
+        )
+      ) {
+        return {
+          ok: false,
+          error: 'Champ resultData.liveResult.articles invalide ou corrompu dans le fichier de revue.'
+        };
+      }
+    }
     resultData = stripSensitiveKeys(parsed.resultData) as SavedReviewResultData;
   }
 
@@ -589,16 +674,70 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
   const importBatches = Array.isArray(parsed.importBatches)
     ? (stripSensitiveKeys(parsed.importBatches) as SourceImportBatch[])
     : undefined;
-  const deduplicationStats = isPlainObject(parsed.deduplicationStats)
-    ? (stripSensitiveKeys(parsed.deduplicationStats) as unknown as CorpusDeduplicationStats)
-    : undefined;
+
+  let deduplicationStats: CorpusDeduplicationStats | undefined;
+  if (parsed.deduplicationStats !== null && parsed.deduplicationStats !== undefined) {
+    const rawStats = parsed.deduplicationStats;
+    const rawBySource = isPlainObject(rawStats) ? rawStats.rawBySource : undefined;
+    const validRawBySource =
+      isPlainObject(rawBySource) &&
+      CANONICAL_SOURCE_ORDER.every(
+        (src) => typeof rawBySource[src] === 'number' && Number.isFinite(rawBySource[src]) && (rawBySource[src] as number) >= 0
+      );
+    if (
+      !isPlainObject(rawStats) ||
+      !validRawBySource ||
+      typeof rawStats.totalIdentified !== 'number' ||
+      !Number.isFinite(rawStats.totalIdentified) ||
+      typeof rawStats.duplicatesRemoved !== 'number' ||
+      !Number.isFinite(rawStats.duplicatesRemoved) ||
+      typeof rawStats.uniqueCorpusCount !== 'number' ||
+      !Number.isFinite(rawStats.uniqueCorpusCount)
+    ) {
+      return {
+        ok: false,
+        error: 'Champ deduplicationStats.rawBySource invalide ou corrompu dans le fichier de revue.'
+      };
+    }
+    deduplicationStats = stripSensitiveKeys(rawStats) as unknown as CorpusDeduplicationStats;
+  }
+
   const prosperoId =
     typeof parsed.prosperoId === 'string' && parsed.prosperoId.trim()
       ? parsed.prosperoId.trim()
       : undefined;
-  const prosperoDraft = isPlainObject(parsed.prosperoDraft)
-    ? (stripSensitiveKeys(parsed.prosperoDraft) as unknown as ProsperoDraftRecord)
-    : undefined;
+
+  let prosperoDraft: ProsperoDraftRecord | undefined;
+  if (parsed.prosperoDraft !== null && parsed.prosperoDraft !== undefined) {
+    const rawDraft = parsed.prosperoDraft;
+    const rawFields = isPlainObject(rawDraft) ? rawDraft.fields : undefined;
+    const validTagArray = (v: unknown): boolean =>
+      Array.isArray(v) && v.every((item) => typeof item === 'string');
+    if (
+      !isPlainObject(rawDraft) ||
+      typeof rawDraft.sourceFingerprint !== 'string' ||
+      !isPlainObject(rawFields) ||
+      typeof rawFields.reviewTitle !== 'string' ||
+      typeof rawFields.reviewObjectives !== 'string' ||
+      typeof rawFields.populationInclusion !== 'string' ||
+      typeof rawFields.mainOutcomes !== 'string' ||
+      !validTagArray(rawFields.conditionTags) ||
+      !validTagArray(rawFields.interventionTags) ||
+      !validTagArray(rawFields.comparatorTags) ||
+      !validTagArray(rawFields.topicTags)
+    ) {
+      return {
+        ok: false,
+        error: 'Champ prosperoDraft.fields invalide ou corrompu dans le fichier de revue.'
+      };
+    }
+    prosperoDraft = stripSensitiveKeys(rawDraft) as unknown as ProsperoDraftRecord;
+  }
+
+  const rawClinicalQuestion =
+    typeof parsed.rawClinicalQuestion === 'string' && parsed.rawClinicalQuestion.trim()
+      ? parsed.rawClinicalQuestion.trim()
+      : undefined;
   const now = Date.now();
 
   const rawId = typeof parsed.id === 'string' && parsed.id.trim() && parsed.id !== ACTIVE_DRAFT_ID
@@ -610,28 +749,35 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
       ? parsed.title.trim()
       : buildDefaultReviewTitle(picoInputs);
 
-  const snapshot = normalizeSnapshotForStorage({
-    schemaVersion: 2,
-    id: rawId,
-    title,
-    createdAt: typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt) ? parsed.createdAt : now,
-    updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : now,
-    wizardStep,
-    summary: computeReviewSummary(resultData, screenedArticles, robEvaluations),
-    picoInputs,
-    searchSettings: sanitizeSearchSettings(rawSettings),
-    resultData,
-    refinementCount:
-      typeof parsed.refinementCount === 'number' && Number.isFinite(parsed.refinementCount)
-        ? parsed.refinementCount
-        : 0,
-    screenedArticles,
-    robEvaluations,
-    ...(importBatches ? { importBatches } : {}),
-    ...(deduplicationStats ? { deduplicationStats } : {}),
-    ...(prosperoId ? { prosperoId } : {}),
-    ...(prosperoDraft ? { prosperoDraft } : {})
-  });
+  const hasExplicitUpdatedAt =
+    typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt);
+
+  const snapshot = normalizeSnapshotForStorage(
+    {
+      schemaVersion: 2,
+      id: rawId,
+      title,
+      createdAt: typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt) ? parsed.createdAt : now,
+      updatedAt: hasExplicitUpdatedAt ? (parsed.updatedAt as number) : now,
+      wizardStep,
+      summary: computeReviewSummary(resultData, screenedArticles, robEvaluations),
+      picoInputs,
+      ...(rawClinicalQuestion ? { rawClinicalQuestion } : {}),
+      searchSettings: sanitizeSearchSettings(rawSettings),
+      resultData,
+      refinementCount:
+        typeof parsed.refinementCount === 'number' && Number.isFinite(parsed.refinementCount)
+          ? parsed.refinementCount
+          : 0,
+      screenedArticles,
+      robEvaluations,
+      ...(importBatches ? { importBatches } : {}),
+      ...(deduplicationStats ? { deduplicationStats } : {}),
+      ...(prosperoId ? { prosperoId } : {}),
+      ...(prosperoDraft ? { prosperoDraft } : {})
+    },
+    { preserveUpdatedAt: hasExplicitUpdatedAt }
+  );
 
   return { ok: true, snapshot };
 }

@@ -1,4 +1,6 @@
-import { MeshDetails } from './rustEngineService';
+import type { MeshDetails } from './rustEngineService';
+import { notifyHetopCacheInvalidators } from './pubmedApi';
+import { redactSecretPatterns } from './openAiClient';
 
 /**
  * Service d'intégration officiel HeTOP (Health Terminology / Ontology Portal)
@@ -8,12 +10,24 @@ import { MeshDetails } from './rustEngineService';
  */
 
 const HETOP_STORAGE_KEY = 'meshcraft_hetop_creds';
+const MAX_HETOP_CACHE_ENTRIES = 5000;
 const hetopTermCache = new Map<string, MeshDetails | null>();
 let hetopCooldownUntil = 0;
+
+function setBoundedHetopCache(key: string, value: MeshDetails | null): void {
+  if (!hetopTermCache.has(key) && hetopTermCache.size >= MAX_HETOP_CACHE_ENTRIES) {
+    const oldestKey = hetopTermCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      hetopTermCache.delete(oldestKey);
+    }
+  }
+  hetopTermCache.set(key, value);
+}
 
 export function resetHetopCircuitBreaker(): void {
   hetopCooldownUntil = 0;
   hetopTermCache.clear();
+  notifyHetopCacheInvalidators();
 }
 
 interface HetopConceptRaw {
@@ -50,6 +64,7 @@ export function getHetopCredentials(): HetopCredentials | null {
 }
 
 export function setHetopCredentials(username: string, password: string): void {
+  resetHetopCircuitBreaker();
   try {
     sessionStorage.setItem(HETOP_STORAGE_KEY, JSON.stringify({ username, password }));
     // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
@@ -74,6 +89,19 @@ export function isHetopConfigured(): boolean {
 }
 
 /**
+ * Encode des identifiants Basic Auth en UTF-8 avant conversion Base64 (évite `InvalidCharacterError` sur `btoa`
+ * si l'identifiant ou le mot de passe contient des caractères accentués ou non Latin-1).
+ */
+export function encodeBasicAuthUtf8(username: string, password: string): string {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `Basic ${btoa(binary)}`;
+}
+
+/**
  * Teste la validité des identifiants HeTOP auprès du serveur CISMeF
  */
 export async function testHetopConnection(user?: string, pass?: string): Promise<{ success: boolean; message: string }> {
@@ -83,7 +111,7 @@ export async function testHetopConnection(user?: string, pass?: string): Promise
   }
 
   try {
-    const authHeader = 'Basic ' + btoa(`${creds.username}:${creds.password}`);
+    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
     // Recherche de test sur un concept fondamental (asthme)
     const url = `/api/hetop/searchConcepts/asthme/fr/*`;
     const res = await fetch(url, {
@@ -108,8 +136,12 @@ export async function testHetopConnection(user?: string, pass?: string): Promise
       message: `Connexion réussie au serveur CISMeF HeTOP (${data?.totalResults || 'Concepts'} indexés).` 
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Serveur injoignable';
-    return { success: false, message: `Erreur de connexion : ${message}` };
+    const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err)).toLowerCase();
+    const message =
+      raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')
+        ? 'Le serveur HeTOP a mis trop de temps à répondre (délai dépassé).'
+        : 'Impossible de joindre le serveur HeTOP. Vérifiez votre connexion ou vos identifiants.';
+    return { success: false, message };
   }
 }
 
@@ -140,7 +172,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
   }
 
   try {
-    const authHeader = 'Basic ' + btoa(`${creds.username}:${creds.password}`);
+    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
     const url = `/api/hetop/searchConcepts/${encodeURIComponent(cleanTerm)}/fr/*`;
 
     const res = await fetch(url, {
@@ -160,7 +192,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
     const data = (await res.json()) as HetopSearchResponse;
 
     if (!data || !data.concepts || !Array.isArray(data.concepts) || data.concepts.length === 0) {
-      hetopTermCache.set(cacheKey, null);
+      setBoundedHetopCache(cacheKey, null);
       return null;
     }
 
@@ -186,7 +218,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
         : [titleCased.toLowerCase()]
     };
 
-    hetopTermCache.set(cacheKey, details);
+    setBoundedHetopCache(cacheKey, details);
     return details;
 
   } catch {
