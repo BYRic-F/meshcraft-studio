@@ -185,73 +185,111 @@ export function exportToRayyanCsv(articles: readonly ScreenedArticle[], includeA
 
 /**
  * Analyse une chaîne de notes Rayyan (ex: `RAYYAN-INCLUSION: {"DrA"=>"Included", "DrB"=>"Included"} | RAYYAN-EXCLUSION-REASONS: Wrong population`)
- * et détermine le statut consensuel selon les règles de double lecture humaine.
+ * ou une colonne dédiée de décision Rayyan, sans jamais promouvoir `AI-PreScreen:` ni scanner du texte libre.
  */
-function parseRayyanNoteField(noteText: string): { status: 'included' | 'maybe' | 'excluded'; exclusionReason?: string } | null {
-  if (!noteText) return null;
-
-  const inclusionMatch = noteText.match(/RAYYAN-INCLUSION:\s*\{([^}]+)\}/i);
-  const reasonMatch = noteText.match(/RAYYAN-EXCLUSION-REASONS:\s*([^|;\r\n]+)/i);
+function parseRayyanNoteField(
+  noteText: string,
+  dedicatedStatusValue?: string
+): { status: 'included' | 'maybe' | 'excluded'; exclusionReason?: string } | null {
+  const cleanedNotes = (noteText || '').replace(/AI-PreScreen:[^|\r\n]*/gi, '').trim();
+  const reasonMatch = cleanedNotes.match(/RAYYAN-EXCLUSION-REASONS:\s*([^|;\r\n]+)/i);
   const extractedReason = reasonMatch ? reasonMatch[1].trim() : undefined;
 
-  if (inclusionMatch) {
-    const votesBlock = inclusionMatch[1];
-    const hasIncluded = /\bIncluded\b/i.test(votesBlock);
-    const hasExcluded = /\bExcluded\b/i.test(votesBlock);
-    const hasMaybe = /\bMaybe\b/i.test(votesBlock);
+  if (cleanedNotes) {
+    const inclusionMatch = cleanedNotes.match(/RAYYAN-INCLUSION:\s*\{([^}]+)\}/i);
+    if (inclusionMatch) {
+      const votesBlock = inclusionMatch[1];
+      const hasIncluded = /\bIncluded\b/i.test(votesBlock);
+      const hasExcluded = /\bExcluded\b/i.test(votesBlock);
+      const hasMaybe = /\bMaybe\b/i.test(votesBlock);
 
-    // En cas de désaccord entre les 2 lecteurs (Included + Excluded) ou de vote Maybe -> 'maybe' (À vérifier / Arbitrage)
-    if ((hasIncluded && hasExcluded) || hasMaybe) {
-      return { status: 'maybe', exclusionReason: extractedReason };
-    }
-    if (hasIncluded) {
-      return { status: 'included' };
-    }
-    if (hasExcluded) {
-      return {
-        status: 'excluded',
-        exclusionReason: extractedReason || 'Exclu lors de la double lecture sur Rayyan'
-      };
+      // En cas de désaccord entre les 2 lecteurs (Included + Excluded) ou de vote Maybe -> 'maybe' (À vérifier / Arbitrage)
+      if ((hasIncluded && hasExcluded) || hasMaybe) {
+        return { status: 'maybe', exclusionReason: extractedReason };
+      }
+      if (hasIncluded) {
+        return { status: 'included' };
+      }
+      if (hasExcluded) {
+        return {
+          status: 'excluded',
+          exclusionReason: extractedReason || 'Exclu lors de la double lecture sur Rayyan'
+        };
+      }
     }
   }
 
-  // Fallback si l'export contient un label direct
-  if (/\bIncluded\b/i.test(noteText) && !/\bExcluded\b/i.test(noteText)) {
+  const normalizedDedicated = (dedicatedStatusValue || '').trim().toLowerCase();
+  if (normalizedDedicated === 'included') {
     return { status: 'included' };
   }
-  if (/\bExcluded\b/i.test(noteText) && !/\bIncluded\b/i.test(noteText)) {
-    return { status: 'excluded', exclusionReason: extractedReason || 'Exclu sur Rayyan' };
+  if (normalizedDedicated === 'excluded') {
+    return {
+      status: 'excluded',
+      exclusionReason: extractedReason || 'Exclu lors de la double lecture sur Rayyan'
+    };
   }
-  if (/\bMaybe\b/i.test(noteText)) {
-    return { status: 'maybe' };
+  if (normalizedDedicated === 'maybe') {
+    return { status: 'maybe', exclusionReason: extractedReason };
   }
 
   return null;
 }
 
-function parseCsvLine(line: string): string[] {
-  const cells: string[] = [];
+/**
+ * Parseur CSV conforme RFC 4180 gérant correctement les champs multi-lignes entre guillemets
+ * (résumés contenant des retours à la ligne) et les guillemets doublés (`""`).
+ */
+export function parseCsvRecords(rawCsv: string): string[][] {
+  const input = rawCsv.replace(/^\uFEFF/, '');
+  const records: string[][] = [];
+  let row: string[] = [];
   let current = '';
   let inQuotes = false;
 
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i += 1;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+
+    if (inQuotes) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
       } else {
-        inQuotes = !inQuotes;
+        current += ch;
       }
-    } else if (ch === ',' && !inQuotes) {
-      cells.push(current.trim());
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(current.trim());
+      current = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && input[i + 1] === '\n') {
+        i += 1;
+      }
+      row.push(current.trim());
+      if (row.some((cell) => cell.length > 0)) {
+        records.push(row);
+      }
+      row = [];
       current = '';
     } else {
       current += ch;
     }
   }
-  cells.push(current.trim());
-  return cells;
+
+  row.push(current.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    records.push(row);
+  }
+
+  return records;
 }
 
 function registerRayyanDecisionAliases(
@@ -285,7 +323,7 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
   if (/^TY\s+-/m.test(trimmed)) {
     const blocks = trimmed.split(/\bER\s+-[^\r\n]*/);
     for (const block of blocks) {
-      const n1Matches = Array.from(block.matchAll(/^N1\s+-\s*(.+)$/gm)).map(m => m[1]).join(' | ');
+      const n1Matches = Array.from(block.matchAll(/^(?:N1|N2|RN)\s+-\s*(.+)$/gm)).map(m => m[1]).join(' | ');
       if (!n1Matches) continue;
       const parsed = parseRayyanNoteField(n1Matches);
       if (!parsed) continue;
@@ -318,29 +356,38 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
     return decisions;
   }
 
-  // Cas 2 : Format CSV Rayyan (avec en-tête ou repli regex PMID)
-  const lines = trimmed.split(/\r?\n/).filter(l => l.trim().length > 0);
-  if (lines.length < 2) return decisions;
+  // Cas 2 : Format CSV Rayyan conforme RFC 4180 (champs multi-lignes entre guillemets)
+  const records = parseCsvRecords(trimmed);
+  if (records.length < 2) return decisions;
 
-  const headerCells = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const headerCells = records[0].map((h) => h.trim().toLowerCase());
   const keyCol = headerCells.indexOf('key');
   const titleCol = headerCells.indexOf('title');
   const pmidCol = headerCells.indexOf('pmid');
   const doiCol = headerCells.indexOf('doi');
+  const urlCol = headerCells.indexOf('url');
   const notesCol = headerCells.indexOf('notes');
+  const statusCol = headerCells.findIndex((h) =>
+    ['rayyan-inclusion', 'rayyan_inclusion', 'inclusion', 'decision'].includes(h)
+  );
 
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    const cells = parseCsvLine(line);
-    const noteText = notesCol >= 0 && cells[notesCol] ? cells[notesCol] : line;
-    const parsed = parseRayyanNoteField(noteText);
+  if (notesCol < 0 && statusCol < 0) {
+    return decisions;
+  }
+
+  for (let i = 1; i < records.length; i++) {
+    const cells = records[i];
+    const noteText = notesCol >= 0 ? (cells[notesCol] ?? '') : '';
+    const dedicatedStatus = statusCol >= 0 ? (cells[statusCol] ?? '') : undefined;
+    const parsed = parseRayyanNoteField(noteText, dedicatedStatus);
     if (!parsed) continue;
 
     const aliases: string[] = [];
     if (keyCol >= 0 && cells[keyCol]) aliases.push(cells[keyCol]);
+    const urlPmid = urlCol >= 0 ? cells[urlCol]?.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/i)?.[1] : undefined;
     const pmidVal =
       (pmidCol >= 0 ? normalizePmid(cells[pmidCol]) : undefined) ??
-      normalizePmid(line.match(/\b(\d{7,9})\b/)?.[1]);
+      normalizePmid(urlPmid);
     if (pmidVal) {
       aliases.push(pmidVal);
       aliases.push(`pmid:${pmidVal}`);

@@ -195,15 +195,15 @@ describe('StructuredAxis, Garde-Fou Anglais, SCR NLM & Démographie Cochrane', (
   });
 
   describe('1. Garde-fou linguistique isValidEnglishSearchTerm', () => {
-    it('bloque strictement les termes français accentués, mots-outils et morphologie française', () => {
+    it('bloque strictement les termes français accentués, mots-outils et morphologie française sans dictionnaire de DCI en dur', () => {
       expect(isValidEnglishSearchTerm('inhibiteurs sglt2')).toBe(false);
       expect(isValidEnglishSearchTerm('fibrillation auriculaire')).toBe(false);
       expect(isValidEnglishSearchTerm('stroke ischemique')).toBe(false);
       expect(isValidEnglishSearchTerm('diabète de type 2')).toBe(false);
       expect(isValidEnglishSearchTerm('insuffisance rénale chronique')).toBe(false);
-      expect(isValidEnglishSearchTerm('empagliflozine')).toBe(false);
-      expect(isValidEnglishSearchTerm('dapagliflozine')).toBe(false);
-      expect(isValidEnglishSearchTerm('warfarine')).toBe(false);
+      expect(isValidEnglishSearchTerm('patients avec diabete')).toBe(false);
+      expect(isValidEnglishSearchTerm('traitement par le soleil')).toBe(false);
+      expect(isValidEnglishSearchTerm('cancer de la prostate')).toBe(false);
       expect(isValidEnglishSearchTerm('hémorragie majeure')).toBe(false);
       expect(isValidEnglishSearchTerm('"atrial fibrillation"[tiab]')).toBe(false);
       expect(isValidEnglishSearchTerm('Diabetes, Type 2')).toBe(false);

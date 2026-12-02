@@ -835,47 +835,63 @@ export const QUERY_PATCH_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   }
 };
 
+const IATROGENIC_OUTCOME_CLAUSE_RE =
+  /^(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)s?|effets?\s+ind[ée]sirables?(?:\s+m[ée]dicamenteux)?|drug[\s-]+related\s+side\s+effects?(?:\s+and\s+adverse\s+reactions?)?|adverse\s+drug\s+reactions?|side\s+effects?)$/i;
+
 /**
- * Purge stricte de tout terme d'iatrogénie / pharmacovigilance égaré dans l'Axe O (Outcome).
- * L'Axe O ne doit contenir QUE le phénotype ou la maladie clinique cible.
+ * Purge les termes génériques d'iatrogénie / pharmacovigilance égarés dans l'Axe O (Outcome)
+ * uniquement lorsqu'au moins un phénotype ou critère clinique cible coexiste dans O.
+ * Préserve intégralement O lorsqu'il s'agit uniquement d'un critère de tolérance.
  */
 export function stripIatrogenicTermsFromOutcome(rawOutcome: string): string {
   if (!rawOutcome) return '';
   const clauses = rawOutcome
     .split(/[,;]/)
     .map((c) => c.trim())
-    .filter(
-      (c) =>
-        c.length > 0 &&
-        !/^(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)s?|effets?\s+ind[ée]sirables?(?:\s+m[ée]dicamenteux)?|drug[\s-]+related\s+side\s+effects?(?:\s+and\s+adverse\s+reactions?)?|adverse\s+drug\s+reactions?)$/i.test(
-          c
-        )
-    );
-  return clauses.join(', ').trim();
+    .filter((c) => c.length > 0);
+  if (clauses.length === 0) return '';
+
+  const nonIatrogenic = clauses.filter((c) => !IATROGENIC_OUTCOME_CLAUSE_RE.test(c));
+  if (nonIatrogenic.length === 0) {
+    return clauses.join(', ').trim();
+  }
+  return nonIatrogenic.join(', ').trim();
 }
 
 const LEADING_NEGATIVE_COMPARATOR_RE =
   /^(?:pas\s+d(?:['’]|e\s+)|sans\s+|absence\s+d(?:['’]|e\s+)|aucun(?:e)?\s+|no\s+|without\s+)/i;
 
 const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
-  /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of)\b|,\s*[a-zàâäéèêëîïôöùûü]{3,}/i;
+  /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of|avec|with|plus)\b|[()]/i;
+
+const PASSIVE_SINGLE_CLAUSE_RE =
+  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+th[ée]rapeutique)?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|suivi\s+habituel|surveillance\s+(?:simple|active|usuelle|habituelle)|active\s+surveillance|watchful\s+waiting|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
+
+function isSinglePassiveComparatorClause(clause: string): boolean {
+  const cleanClause = clause.trim();
+  if (!cleanClause) return false;
+  if (PASSIVE_SINGLE_CLAUSE_RE.test(cleanClause)) {
+    return true;
+  }
+  return (
+    LEADING_NEGATIVE_COMPARATOR_RE.test(cleanClause) &&
+    !EXPLICIT_ACTIVE_ALTERNATIVE_RE.test(cleanClause)
+  );
+}
 
 /**
- * Détecte de façon déterministe si un texte correspond à un comparateur passif non discriminant
+ * Détecte de façon déterministe si un texte correspond à un comparateur passif non discriminant :
+ * retourne `true` uniquement si toutes les clauses séparées par `,` / `;` / `ou` / `or` sont passives.
  */
 export function isPassiveComparatorConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
-  if (
-    /\b(?:absence\s+d['’]\s*(?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|traitement)|non[\s-]+expos[ée]s?|no\s+exposure|unexposed|alimentation\s+habituelle|r[ée]gime\s+habituel|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|apprentissage\s+traditionnel|traditional\s+learning|usual\s+care|standard\s+care|routine\s+care|placebo|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|aucun\s+traitement|no\s+treatment|abstention|watchful\s+waiting)\b/i.test(
-      clean
-    )
-  ) {
-    return true;
-  }
-  return (
-    LEADING_NEGATIVE_COMPARATOR_RE.test(clean) && !EXPLICIT_ACTIVE_ALTERNATIVE_RE.test(clean)
-  );
+  const clauses = clean
+    .split(/[,;]|\s+(?:ou|or)\s+/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (clauses.length === 0) return true;
+  return clauses.every(isSinglePassiveComparatorClause);
 }
 
 /**
@@ -928,7 +944,7 @@ export function inferDeterministicAxisQualification(
 
   const isGenericIatrogenicAxis =
     axisType === 'I' &&
-    (/\b(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)s?|effets?\s+ind[ée]sirables?\s+m[ée]dicamenteux|exposition\s+m[ée]dicamenteuse|m[ée]dicaments?\s+(?:commercialis[ée]s?|[àa]\s+usage\s+th[ée]rapeutique|prescrits?(?:\s+en\s+soins?\s+primaires?)?)|drug[\s-]+related\s+side\s+effects?|adverse\s+drug\s+reactions?)\b/i.test(clean) ||
+    (/\b(?:pharmacovigilance|iatrog[ée]n(?:ie|ique|es)?|effets?\s+ind[ée]sirables?\s+m[ée]dicamenteux|drug[\s-]+related\s+side\s+effects?|adverse\s+drug\s+reactions?)\b/i.test(clean) ||
       /^(?:les?\s+|des?\s+|tous\s+les\s+)?m[ée]dicaments?$/i.test(clean)) &&
     clean.split(/[,;]/).length <= 4;
 
@@ -936,8 +952,8 @@ export function inferDeterministicAxisQualification(
     return {
       axisRole: 'iatrogenic_generic',
       impliedSubheadings: ['adverse effects'],
-      coreClinicalConcept: 'Effets indésirables médicamenteux, Pharmacovigilance',
-      englishCoreTerms: ['Drug-Related Side Effects and Adverse Reactions', 'Pharmacovigilance']
+      coreClinicalConcept: clean,
+      englishCoreTerms: []
     };
   }
 
@@ -948,27 +964,34 @@ export function inferDeterministicAxisQualification(
 
   const looksLikeMoleculeToken = (token: string): boolean => {
     const t = token.replace(/^["']+|["']+$/g, '').trim();
-    if (/^(?:acide\s+[a-zàâäéèêëîïôöùûü]{4,20}|[a-z]{4,20}\s+acid)$/i.test(t)) return true;
-    return /^[a-zàâäéèêëîïôöùûü]{5,25}$/i.test(t) && !/\b(?:adultes?|patients?|syndrome|maladie|troubles?|poids|surpoids|ob[ée]sit[ée]|mortalit[ée]|survie)\b/i.test(t);
+    if (!t || /\s/.test(t)) {
+      return /^(?:acide\s+[a-zàâäéèêëîïôöùûü]{4,20}|[a-z]{4,20}\s+acid)$/i.test(t);
+    }
+    return /^[a-zàâäéèêëîïôöùûü]{4,28}(?:statine?|pril|sartan|olol|dipine|prazole|flozine?|gliptine?|glutide|xaban|gatran|parine?|mab|nib|cilline?|mycine?|cycline?|floxacine?|conazole|navir|triptan|azepam|zolam|ca[ïi]ne|platine?|taxel|rubicine?|setron|lukast|terol|tropium|tidine|prof[èe]ne?|coxib|p[ée]ridol|p[ée]ridone|zapine|tiapine|formine?|grel|xostat|olone|asone|fibrate|vir|vudine|phylline|barbital|glitazone|clovir|conazol|mide|zide|nide)$/i.test(
+      t
+    );
   };
 
   if (
     axisType === 'I' &&
     commaParts.length >= 2 &&
-    commaParts.filter(looksLikeMoleculeToken).length >= Math.ceil(commaParts.length * 0.7)
+    commaParts.every(looksLikeMoleculeToken)
   ) {
     return {
       axisRole: 'drug_inn_list',
       impliedSubheadings: [],
       coreClinicalConcept: clean,
-      englishCoreTerms: commaParts
+      englishCoreTerms: commaParts.filter((part) => isValidEnglishSearchTerm(part))
     };
   }
 
   const causalChemicallyInducedPattern =
-    /\b(?:induits?\s+chimiquement|chimiquement\s+induits?|induits?\s+par\s+(?:les?\s+|des?\s+|un\s+)?m[ée]dicaments?|d['’]origine\s+m[ée]dicamenteuse|m[ée]dicamenteux|m[ée]dicamenteuses|iatrog[èe]nes?|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically\s+induced|drug[\s-]+induced|medication[\s-]+induced)\b/i;
+    axisType === 'O' &&
+    /\b(?:induit(?:e|s|es)?\s+chimiquement|chimiquement\s+induit(?:e|s|es)?|induit(?:e|s|es)?\s+par\s+(?:les?\s+|des?\s+|un[e]?\s+|certains?\s+)?(?:m[ée]dicaments?|substances?|traitements?)|d['’]origine\s+m[ée]dicamenteuse|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically[\s-]+induced|drug[\s-]+induced|medication[\s-]+induced|adverse\s+effect\s+of)\b/i.test(
+      clean
+    );
 
-  if (causalChemicallyInducedPattern.test(clean)) {
+  if (causalChemicallyInducedPattern) {
     const clauses = clean
       .split(/[,;]/)
       .map(c => c.trim())
@@ -977,7 +1000,7 @@ export function inferDeterministicAxisQualification(
     const strippedClauses = (clauses.length > 0 ? clauses : [clean])
       .map(c =>
         c
-          .replace(/\b(?:induits?\s+chimiquement|chimiquement\s+induits?|induits?\s+par\s+(?:les?\s+|des?\s+|un\s+)?m[ée]dicaments?|d['’]origine\s+m[ée]dicamenteuse|m[ée]dicamenteux|m[ée]dicamenteuses|iatrog[èe]nes?|chemically\s+induced|drug[\s-]+induced|medication[\s-]+induced)\b/gi, ' ')
+          .replace(/\b(?:induit(?:e|s|es)?\s+chimiquement|chimiquement\s+induit(?:e|s|es)?|induit(?:e|s|es)?\s+par\s+(?:les?\s+|des?\s+|un[e]?\s+|certains?\s+)?(?:m[ée]dicaments?|substances?|traitements?)|d['’]origine\s+m[ée]dicamenteuse|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically[\s-]+induced|drug[\s-]+induced|medication[\s-]+induced|adverse\s+effect\s+of)\b/gi, ' ')
           .replace(/\s+/g, ' ')
           .trim()
       )
@@ -1070,12 +1093,19 @@ function sanitizeAxisQualification(
         ? deterministic.coreClinicalConcept
         : rawCore;
 
+  const outcomeGenericIatrogenicRe =
+    /\b(?:pharmacovigilance|iatrogen|adverse\s+drug\s+reactions?|side\s+effects?|adverse\s+reactions?)\b/i;
+
   const rawAtomics = sanitizeAtomicConceptList(candidate.atomicConcepts);
+  const hasNonIatrogenicAtomic = rawAtomics.some(
+    (c) => !outcomeGenericIatrogenicRe.test(c.conceptEn)
+  );
   const atomicConcepts = rawAtomics.filter(
     (c) =>
       !(
         axisType === 'O' &&
-        /\b(?:pharmacovigilance|iatrogen|adverse\s+drug\s+reactions?|side\s+effects?)\b/i.test(c.conceptEn)
+        hasNonIatrogenicAtomic &&
+        outcomeGenericIatrogenicRe.test(c.conceptEn)
       ) &&
       !(
         axisType === 'I' &&
@@ -1083,23 +1113,26 @@ function sanitizeAxisQualification(
       )
   );
 
-  const filteredEnglishTerms = Array.isArray(candidate.englishCoreTerms)
+  const validCandidateTerms = Array.isArray(candidate.englishCoreTerms)
     ? candidate.englishCoreTerms
         .map((t) => String(t || '').trim())
-        .filter(
-          (t) =>
-            t.length > 1 &&
-            isValidEnglishConceptLabel(t) &&
-            !(
-              axisType === 'O' &&
-              /\b(?:pharmacovigilance|iatrogen|side\s+effects?|adverse\s+reactions?)\b/i.test(t)
-            ) &&
-            !(
-              axisType === 'I' &&
-              /^(?:pharmaceutical\s+preparations?|surgical\s+instruments?|drugs?)$/i.test(t)
-            )
-        )
+        .filter((t) => t.length > 1 && isValidEnglishConceptLabel(t))
     : [];
+  const hasNonIatrogenicEnglish = validCandidateTerms.some(
+    (t) => !outcomeGenericIatrogenicRe.test(t)
+  );
+  const filteredEnglishTerms = validCandidateTerms.filter(
+    (t) =>
+      !(
+        axisType === 'O' &&
+        hasNonIatrogenicEnglish &&
+        outcomeGenericIatrogenicRe.test(t)
+      ) &&
+      !(
+        axisType === 'I' &&
+        /^(?:pharmaceutical\s+preparations?|surgical\s+instruments?|drugs?)$/i.test(t)
+      )
+  );
 
   const englishCoreTerms =
     filteredEnglishTerms.length > 0
@@ -2132,23 +2165,23 @@ export function resolvePrismaExclusionCategory(
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 
-  if (/\b(?:animal|murin|rat|mouse|mice|in\s+vitro|preclin|cellul|ex\s+vivo|cadaver)\b/.test(combined)) {
+  if (/(?:\banimal\w*|\bmurin\w*|\brats?\b|\bmouses?\b|\bmice\b|\bin\s+vitro\b|\bpreclin\w*|\bcellul\w*|\bex\s+vivo\b|\bcadaver\w*)/.test(combined)) {
     return 'preclinical';
   }
-  if (/\b(?:editorial|lettre|letter|revue\s+narrative|narrative\s+review|protocole|protocol|cas\s+clinique|case\s+report|plan\s+d['’]etude|study\s+design|comment|hors\s+format|sans\s+donnees\s+originales|congres)\b/.test(combined)) {
+  if (/(?:\beditorial\w*|\blettres?\b|\bletter\w*|\brevue\s+narrative|\bnarrative\s+review|\bprotocole\w*|\bprotocol\w*|\bcas\s+cliniques?|\bcase\s+reports?|\bplan\s+d['’]etude|\bstudy\s+design|\bcomment\w*|\bhors\s+format|\bsans\s+donnees\s+originales|\bcongres\b)/.test(combined)) {
     return 'study_design';
   }
-  if (/\b(?:comparateur|comparator|temoin|controle|control\s+group)\b/.test(combined)) {
+  if (/(?:\bcomparateur\w*|\bcomparator\w*|\btemoin\w*|\bcontrole\w*|\bcontrol\s+group\w*)/.test(combined)) {
     return 'comparator';
   }
-  if (/\b(?:critere\s+de\s+jugement|outcome|endpoint)\b/.test(combined)) {
+  if (/(?:\bcritere\s+de\s+jugement|\boutcome\w*|\bendpoint\w*)/.test(combined)) {
     return 'outcome';
   }
-  if (/\b(?:intervention|exposition|exposure|traitement|molecule|medicament|dispositif|non\s+conforme)\b/.test(combined)) {
-    return 'intervention';
-  }
-  if (/\b(?:population|pediatri|enfant|age|pathologie\s+hors|hors\s+perimetre)\b/.test(combined)) {
+  if (/(?:\bpopulation\w*|\bpediatr\w*|\benfants?|\bage\w*|\benceinte\w*|\bsexe\b|\bpathologie\s+hors|\bhors\s+perimetre)/.test(combined)) {
     return 'population';
+  }
+  if (/(?:\bintervention\w*|\bexposition\w*|\bexposure\w*|\btraitement\w*|\bmolecule\w*|\bmedicament\w*|\bdispositif\w*|\bposolog\w*|\bdose\w*)/.test(combined)) {
+    return 'intervention';
   }
   return 'other';
 }
@@ -2671,15 +2704,15 @@ Règles méthodologiques PRISMA / Cochrane impératives :
    - "conceptEn" : concept biomédical STRICTEMENT EN ANGLAIS canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens, jamais de mot français ni d'accent) adapté à NCBI Entrez.
    - "broaderMeshRoot" : racine nosologique ou thérapeutique canonique anglaise si le concept comporte des qualificatifs, sinon null.
    - "kind" : OBLIGATOIRE parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'] :
-     * 'condition' pour chaque pathologie/comorbidité distincte (ex. diabète de type 2, insuffisance rénale chronique, fibrillation auriculaire — 1 concept par pathologie)
-     * 'demographic' pour tout critère d'âge ou démographique explicite (ex. ">= 65 ans" -> conceptEn "Aged")
-     * 'drug_class' pour une classe médicamenteuse (ex. inhibiteurs du SGLT2, anticoagulants oraux directs, antivitamines K)
-     * 'drug_inn' pour chaque DCI individuelle (ex. empagliflozine -> "empagliflozin", dapagliflozine -> "dapagliflozin", apixaban, rivaroxaban, warfarine -> "warfarin")
-     * 'procedure' pour un acte, geste ou dispositif non médicamenteux
-     * 'outcome' pour un critère de jugement clinique (ex. mortalité, hospitalisation, AVC ischémique, hémorragie majeure)
+     * 'condition' pour chaque pathologie, syndrome ou comorbidité clinique distincte (1 concept atomique par entité nosologique)
+     * 'demographic' pour tout critère d'âge ou caractéristique démographique explicite (sans émettre de check tag générique non demandé)
+     * 'drug_class' pour une classe pharmacologique ou thérapeutique générale
+     * 'drug_inn' pour chaque substance active / DCI individuelle, traduite en DCI OMS anglaise canonique
+     * 'procedure' pour tout acte, chirurgie, thérapie non pharmacologique ou dispositif médical
+     * 'outcome' pour chaque critère de jugement clinique ou de sécurité distinct
    - "synonymsTiab" : 1 à 5 synonymes ou abréviations STRICTEMENT EN ANGLAIS (sans français ni accents) utiles en texte libre [tiab].
 ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
-2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite (ex. >= 65 ans) est mentionné, classe-le en kind 'demographic' (conceptEn: "Aged"), sans émettre de check tag générique non demandé ("adultes", "humains").
+2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite est mentionné, classe-le en kind 'demographic' avec sa désignation MeSH anglaise canonique, sans émettre de check tag générique non demandé.
 3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
 4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
 5. Clauses d'exclusion dans un axe positif (P, I, C, O) : toute clause d'exclusion clinique résiduelle formulée dans un axe positif relève du dépouillement et doit être strictement ignorée ; ne jamais la transformer en concept 'condition' ni en aucun concept atomique d'inclusion.
@@ -2803,7 +2836,7 @@ export function sanitizePicoConcept(text: string): string {
 
   const rawChunks = splitTopLevelPicoChunks(s);
   const cleanedChunks: string[] = [];
-  const heavyNarrativePrefix = /^(?:(?:chez\s+(?:les|des)\s+)?(?:patients?|adultes?|sujets?)\s+)?(?:en\s+pr[ée]vention\s+(?:primaire|secondaire|tertiaire)\s+(?:apr[èe]s|post[\s-]*|suite\s+[àa]|d['’]|de\s+l['’]|du|de\s+la|des|pour)\s+(?:un[e]?\s+|des\s+|l['’])?)/i;
+  const heavyNarrativePrefix = /^(?:chez\s+(?:les|des)\s+|parmi\s+(?:les|des)\s+|aupr[èe]s\s+(?:des|de)\s+)/i;
 
   for (const rawChunk of rawChunks) {
     const chunk = rawChunk.replace(heavyNarrativePrefix, '').trim();
@@ -2826,22 +2859,27 @@ export function sanitizePicoConcept(text: string): string {
 }
 
 const INLINE_EXCLUSION_MARKER_SOURCE =
-  "(?:hors(?!\\s+amm\\b)(?=\\s|$)|sauf(?=\\s|$)|excluant(?=\\s|$)|exclusions?\\s*:|excludes?\\s*:|[àa]\\s+l['’]exclusion(?:\\s+(?:de|du|des)(?=\\s)|\\s+d['’]|(?=\\s|$))|excluding(?=\\s|$)|excepting(?=\\s|$)|except(?=\\s|$)|other\\s+than(?=\\s|$))";
+  "(?:hors(?!\\s+(?:amm|h[ôo]pital|cabinet)\\b)(?=\\s|$)|sauf(?=\\s|$)|hormis(?=\\s|$)|excluant(?=\\s|$)|exclusions?\\s*:|excludes?\\s*:|exclusion\\s+(?:de|du|des)(?=\\s)|exclusion\\s+d['’]|[àa]\\s+l['’](?:exclusion|exception)(?:\\s+(?:de|du|des)(?=\\s)|\\s+d['’]|(?=\\s|$))|not\\s+including(?=\\s|$)|excluding(?=\\s|$)|excepting(?=\\s|$)|except(?=\\s|$)|other\\s+than(?=\\s|$))";
 
 const PAREN_INLINE_EXCLUSION_RE = new RegExp(
   `\\(\\s*${INLINE_EXCLUSION_MARKER_SOURCE}(?:[^()]|\\([^()]*\\))*\\)`,
   'gi'
 );
 
+const PAREN_TAIL_EXCLUSION_RE = new RegExp(
+  `(?:^|\\s*[,;–—-]\\s*|\\s+)${INLINE_EXCLUSION_MARKER_SOURCE}[\\s\\S]*$`,
+  'i'
+);
+
 const SEGMENT_INLINE_EXCLUSION_RE = new RegExp(
-  `(?:(?:\\s*[,;–—-]\\s*)|(?:^|\\s+))${INLINE_EXCLUSION_MARKER_SOURCE}(?:[^,;\\n()]|\\([^()]*\\))*`,
+  `(?:(?:\\s*[,;.–—-]\\s*)|(?:^|\\s+))${INLINE_EXCLUSION_MARKER_SOURCE}(?:(?!\\s+(?:avec|with)\\b)[^,;\\n()]|\\([^()]*\\))*`,
   'gi'
 );
 
 /**
  * Retire de façon déterministe les clauses d'exclusion clinique explicites incrustées
  * dans un axe positif (P, I, C, O), ex. "(hors ...)", ", sauf ...", ", excluding ...".
- * Préserve strictement "non", "sans", "without" ainsi que "hors AMM".
+ * Préserve strictement "non", "sans", "without" ainsi que "hors AMM", "hors hôpital", "hors cabinet".
  * Filet de sécurité : si le nettoyage vide la chaîne, renvoie la chaîne d'origine.
  */
 export function stripInlineExclusionClauses(text: string): string {
@@ -2849,6 +2887,13 @@ export function stripInlineExclusionClauses(text: string): string {
   if (!original) return '';
 
   let cleaned = original.replace(PAREN_INLINE_EXCLUSION_RE, ' ');
+  cleaned = cleaned.replace(/\(([^()]*)\)/g, (_full, inner: string) => {
+    const stripped = inner
+      .replace(PAREN_TAIL_EXCLUSION_RE, '')
+      .replace(/^[\s,;–—-]+|[\s,;–—-]+$/g, '')
+      .trim();
+    return stripped ? `(${stripped})` : ' ';
+  });
   cleaned = cleaned.replace(SEGMENT_INLINE_EXCLUSION_RE, '');
 
   // Nettoyage des parenthèses vides, séparateurs orphelins et espaces multiples

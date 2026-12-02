@@ -194,11 +194,18 @@ export function extractTreeNumbersFromEntrezItem(item: RawEntrezSummaryItem): st
 
 const OUTCOME_ALLOWED_TREE_BRANCHES: readonly string[] = [
   'C',
+  'D23.101',
+  'E01.370.225',
+  'E01.370.600',
+  'E01.789',
+  'E02.760.169',
+  'F01',
+  'F02',
   'F03',
   'G07.700',
-  'E01.370.600',
-  'N06.850.505.400',
-  'I01.800'
+  'I01.800',
+  'N02.421.585',
+  'N06.850.505.400'
 ];
 
 function matchesTreeBranch(treeNumber: string, branch: string): boolean {
@@ -210,13 +217,15 @@ function matchesTreeBranch(treeNumber: string, branch: string): boolean {
 
 /**
  * FILTRAGE ONTOLOGIQUE PAR TREE NUMBER (CATÉGORIE MeSH NLM) :
- * - Axe O (`PathologyOutcome`) : maladies (`C`), troubles mentaux (`F03`), mesures anthropométriques (`G07.700`),
- *   examen clinique/signes vitaux (`E01.370.600`), mortalité/morbidité (`N06.850.505.400`), qualité de vie (`I01.800`).
+ * - Axe O (`PathologyOutcome`) : maladies (`C`), biomarqueurs (`D23.101`), biologie/tests diagnostiques
+ *   cliniques (`E01.370.225`, `E01.789`), examen clinique (`E01.370.600`), hospitalisation / durée de séjour
+ *   (`E02.760.169`, `N02.421.585`), comportement/cognition/troubles mentaux (`F01`, `F02`, `F03`),
+ *   mesures anthropométriques (`G07.700`), mortalité/morbidité (`N06.850.505.400`), qualité de vie (`I01.800`).
  * - Axes I & C (Intervention / Comparateur) : produits chimiques/médicaments (`D`), techniques/procédures (`E`),
- *   soins de santé (`N`), enseignement (`I02`), phénomènes physiologiques/nutritionnels (`G07`),
- *   ainsi que les produits biologiques/sanguins et cellulaires (`A15`, `A11`).
- * - Axe P (Population) : maladies (`C`), troubles mentaux (`F03`), groupes nommés (`M`), établissements (`N02`),
- *   disciplines (`H01`), phénomènes physiologiques (`G07`).
+ *   psychothérapie / thérapies comportementales (`F04`), soins de santé (`N`), enseignement (`I02`),
+ *   phénomènes physiologiques/nutritionnels (`G07`), produits biologiques/sanguins et cellulaires (`A15`, `A11`).
+ * - Axe P (Population) : maladies (`C`), troubles mentaux (`F03`), grossesse / reproduction (`G08`),
+ *   groupes nommés (`M`), établissements (`N02`), disciplines (`H01`), phénomènes physiologiques (`G07`).
  */
 export function isValidTreeNumberForAxis(
   treeNumbers: readonly string[],
@@ -241,6 +250,7 @@ export function isValidTreeNumberForAxis(
         t.startsWith('N') ||
         t.startsWith('I02') ||
         t.startsWith('G07') ||
+        matchesTreeBranch(t, 'F04') ||
         matchesTreeBranch(t, 'A15') ||
         matchesTreeBranch(t, 'A11')
     );
@@ -254,7 +264,8 @@ export function isValidTreeNumberForAxis(
         t.startsWith('M') ||
         t.startsWith('N02') ||
         t.startsWith('H01') ||
-        t.startsWith('G07')
+        t.startsWith('G07') ||
+        matchesTreeBranch(t, 'G08')
     );
   }
 

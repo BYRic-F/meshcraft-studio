@@ -411,7 +411,10 @@ export function formatEmbaseDescriptorTermRust(
   return `'${embaseDesc}'${suffix}`;
 }
 
-const RE_IUPAC_LOCANT = /\d+[a-z]?-[a-z]|[a-z]-\d+-|\(\d+[a-z]?\)|-\(\(/i;
+const RE_IUPAC_CHEMICAL_RADICAL =
+  /(?:chloro|fluoro|bromo|iodo|methyl|ethyl|propyl|butyl|phenyl|benzyl|amino|hydroxy|methoxy|ethoxy|carbox|sulfonyl|phospho|nitro|cyano|oxo|aza|oxa|thia|cyclo|dihydro|tetrahydro|pyran|furan|thiaz|piperid|morpholin|oxazolidin|imidaz|pyrimid|pyridin|quinolin|indol|benzimidazol|yl\b)/i;
+const RE_IUPAC_LOCANT_PAIR = /(?:\b\d+[a-z]?-[a-z]|[a-z]-\d+-)/i;
+const RE_IUPAC_MULTI_LOCANT = /\b\d+[a-z]?,\d+[a-z]?-/i;
 const RE_LAB_CODE_SHORT = /^[a-z]{2,5}[-\s]?(?:\d{3,}|\d{2,}[-\s]\d{2,})[a-z0-9-\s]*$/i;
 const RE_LAB_CODE_DECIMAL = /^[a-z]{1,5}[-\s]?\d{2,}\.\d+[a-z0-9-\s]*$/i;
 
@@ -421,18 +424,28 @@ export function isIupacOrLabCodeTerm(phrase: string): boolean {
   if (trimmed.includes('(') || trimmed.includes(')') || trimmed.includes('[') || trimmed.includes(']')) {
     return true;
   }
-  if (RE_IUPAC_LOCANT.test(trimmed)) return true;
   if (RE_LAB_CODE_SHORT.test(trimmed)) return true;
   if (RE_LAB_CODE_DECIMAL.test(trimmed)) return true;
+  if (RE_IUPAC_MULTI_LOCANT.test(trimmed)) return true;
+
+  const hasChemicalRadical = RE_IUPAC_CHEMICAL_RADICAL.test(trimmed);
+  if (hasChemicalRadical && RE_IUPAC_LOCANT_PAIR.test(trimmed)) return true;
+
   const digitCount = (trimmed.match(/\d/g) || []).length;
   const hyphenCount = (trimmed.match(/-/g) || []).length;
-  if (digitCount >= 2 && hyphenCount >= 2) {
+  if (hasChemicalRadical && digitCount >= 2 && hyphenCount >= 2) {
     return true;
   }
-  if (trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
+  if (hasChemicalRadical && trimmed.length > 60 && (digitCount >= 1 || hyphenCount >= 3)) {
     return true;
   }
   return false;
+}
+
+function isValidEnglishCandidate(rawTerm: string, normalizedTerm: string): boolean {
+  if (isValidEnglishSearchTerm(normalizedTerm)) return true;
+  const rawClean = rawTerm.trim().replace(/\s+/g, ' ');
+  return /[A-Z]/.test(rawClean) && isValidEnglishSearchTerm(rawClean);
 }
 
 /**
@@ -657,7 +670,7 @@ function compileStructuredGroupRust(
       !clean ||
       clean.includes(',') ||
       isIupacOrLabCodeTerm(clean) ||
-      !isValidEnglishSearchTerm(clean)
+      !isValidEnglishCandidate(rawScr, clean)
     ) {
       continue;
     }
@@ -691,7 +704,7 @@ function compileStructuredGroupRust(
       !norm ||
       norm.includes(',') ||
       isIupacOrLabCodeTerm(norm) ||
-      !isValidEnglishSearchTerm(norm)
+      !isValidEnglishCandidate(rawFree, norm)
     ) {
       continue;
     }
@@ -707,7 +720,7 @@ function compileStructuredGroupRust(
         norm &&
         !norm.includes(',') &&
         !isIupacOrLabCodeTerm(norm) &&
-        isValidEnglishSearchTerm(norm) &&
+        isValidEnglishCandidate(node.descriptor, norm) &&
         !seenScrClean.has(norm) &&
         !seenCandidate.has(norm)
       ) {
@@ -992,7 +1005,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       !clean ||
       clean.includes(',') ||
       isIupacOrLabCodeTerm(clean) ||
-      !isValidEnglishSearchTerm(clean)
+      !isValidEnglishCandidate(rawScr, clean)
     ) {
       continue;
     }
