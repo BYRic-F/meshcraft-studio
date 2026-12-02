@@ -2406,7 +2406,18 @@ export function computePicoFingerprint(pico: { p: string; i: string; c: string; 
   ].join('|');
 }
 
+const MAX_SCREENING_CACHE_ENTRIES = 5000;
 const screeningDecisionCache = new Map<string, BatchScreenItemResult>();
+
+function setBoundedScreeningCache(key: string, value: BatchScreenItemResult): void {
+  if (!screeningDecisionCache.has(key) && screeningDecisionCache.size >= MAX_SCREENING_CACHE_ENTRIES) {
+    const oldestKey = screeningDecisionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      screeningDecisionCache.delete(oldestKey);
+    }
+  }
+  screeningDecisionCache.set(key, value);
+}
 
 export function clearAiScreeningCache(): void {
   screeningDecisionCache.clear();
@@ -2441,12 +2452,22 @@ export async function aiScreenBatchArticles(
   }
   if (!articles || articles.length === 0) return [];
 
+  const config = getAiConfig();
+  const primaryBatchModel = validateOpenAiModel(
+    resolveActiveModelForTask(config, 'batch'),
+    DEFAULT_FAST_MODEL
+  );
+  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
+    ? primaryBatchModel
+    : DEFAULT_FAST_MODEL;
+  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
+
   const picoFp = computePicoFingerprint(pico);
   const cachedResults: BatchScreenItemResult[] = [];
   const uncachedArticles: BatchScreeningArticleInput[] = [];
 
   for (const art of articles) {
-    const key = `${getArticleKey(art)}::${picoFp}`;
+    const key = `${getArticleKey(art)}::${picoFp}::${safeBatchPrimary}`;
     const hit = screeningDecisionCache.get(key);
     if (hit) {
       cachedResults.push(hit);
@@ -2459,20 +2480,10 @@ export async function aiScreenBatchArticles(
     return cachedResults;
   }
 
-  const config = getAiConfig();
   const cleanKey = cleanApiKey(config.apiKey);
   if (!cleanKey) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
-
-  const primaryBatchModel = validateOpenAiModel(
-    resolveActiveModelForTask(config, 'batch'),
-    DEFAULT_FAST_MODEL
-  );
-  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
-    ? primaryBatchModel
-    : DEFAULT_FAST_MODEL;
-  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
 
   const prompt = `Tu es un médecin méthodologiste senior expert en revues systématiques (directives PRISMA 2020 et Cochrane Handbook).
 Évalue l'éligibilité clinique de cette série de ${uncachedArticles.length} notices bibliographiques pour notre revue systématique.
@@ -2586,7 +2597,7 @@ Réponds STRICTEMENT au format JSON { "results": [ { "pmid": "1", "status": "inc
         recordId: canonicalKey,
         pmid: matchedArticle.pmid?.trim() || canonicalKey
       };
-      screeningDecisionCache.set(`${canonicalKey}::${picoFp}`, finalItem);
+      setBoundedScreeningCache(`${canonicalKey}::${picoFp}::${safeBatchPrimary}`, finalItem);
       mappedResults.push(finalItem);
     }
 

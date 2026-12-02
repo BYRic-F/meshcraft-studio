@@ -1,10 +1,53 @@
-import { PubMedArticle, PubMedResponse, StratifiedTitleSample } from './rustEngineService';
+import type { PubMedArticle, PubMedResponse, StratifiedTitleSample } from './rustEngineService';
+
+const hetopCacheInvalidators = new Set<() => void>();
+
+/**
+ * Enregistre un callback d'invalidation appelé lorsque les identifiants HeTOP changent.
+ */
+export function registerHetopCacheInvalidator(fn: () => void): void {
+  hetopCacheInvalidators.add(fn);
+}
+
+/**
+ * Invalide tous les caches dépendants de la configuration HeTOP.
+ */
+export function notifyHetopCacheInvalidators(): void {
+  for (const invalidate of hetopCacheInvalidators) {
+    invalidate();
+  }
+}
 
 export const MAX_PUBMED_IMPORT_LIMIT = 5000;
 export const PUBMED_EFETCH_BATCH_SIZE = 500;
 const PUBMED_EFETCH_POST_THRESHOLD = 200;
 
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * Pause annulable via `AbortSignal` : rejette immédiatement avec `AbortError`
+ * sans fuite de timer ni d'écouteur d'événement.
+ */
+export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  const waitMs = Math.max(0, ms);
+  return new Promise<void>((resolve, reject) => {
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      if (timerId !== undefined) clearTimeout(timerId);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    timerId = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, waitMs);
+  });
+}
 
 const NCBI_API_KEY_STORAGE = 'meshcraft_ncbi_api_key';
 
@@ -117,6 +160,37 @@ export async function testNcbiConnection(apiKey: string): Promise<NcbiConnection
 }
 
 let sharedLastNcbiCallTimestamp = 0;
+let ncbiPacingQueue: Promise<void> = Promise.resolve();
+
+export function resetNcbiPacingForTests(): void {
+  sharedLastNcbiCallTimestamp = 0;
+  ncbiPacingQueue = Promise.resolve();
+}
+
+/**
+ * File séquentielle unique de cadencement NCBI E-Utilities (partagée par `pubmedApi` et `meshDatabase`).
+ * Garantit l'intervalle minimal NLM même lors d'appels concurrents et s'annule immédiatement sur `AbortSignal`.
+ */
+export function enqueueNcbiSlot(minIntervalMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  const slotPromise = ncbiPacingQueue.then(async () => {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const elapsed = Date.now() - sharedLastNcbiCallTimestamp;
+    if (sharedLastNcbiCallTimestamp > 0 && elapsed < minIntervalMs) {
+      await abortableDelay(minIntervalMs - elapsed, signal);
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    sharedLastNcbiCallTimestamp = Date.now();
+  });
+  ncbiPacingQueue = slotPromise.catch(() => {});
+  return slotPromise;
+}
 
 /**
  * Construit un corps POST `application/x-www-form-urlencoded` pour NCBI E-Utilities
@@ -134,56 +208,6 @@ export function buildNcbiPostBody(params: Record<string, string>): string {
     body.set('api_key', apiKey);
   }
   return body.toString();
-}
-
-/**
- * Construit une URL NCBI E-Utilities sans exposer `api_key` dans la query string.
- */
-export function buildNcbiUrl(base: string, params: Record<string, string>): string {
-  const query = new URLSearchParams({
-    ...params,
-    retmode: 'json',
-    tool: 'MeshCraftStudio',
-    email: 'contact@meshcraft-studio.org'
-  });
-  return `${base}?${query.toString()}`;
-}
-
-/**
- * Paced fetch partagé entre pubmedApi et meshDatabase respectant les quotas NCBI Entrez :
- * - 3 requêtes/seconde max sans clé API (intervalle 340ms)
- * - 10 requêtes/seconde max avec clé API (intervalle 110ms)
- */
-export async function pacedNcbiFetch(url: string, timeoutMs = 7000, maxRetries = 2): Promise<Response> {
-  const apiKey = getNcbiApiKey();
-  const minInterval = apiKey ? 110 : 340;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const now = Date.now();
-    const elapsed = now - sharedLastNcbiCallTimestamp;
-    if (elapsed < minInterval) {
-      await delay(minInterval - elapsed);
-    }
-    sharedLastNcbiCallTimestamp = Date.now();
-
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (res.status === 429 || res.status === 503) {
-        if (attempt < maxRetries) {
-          await delay(1200 * Math.pow(2, attempt));
-          continue;
-        }
-      }
-      return res;
-    } catch (err) {
-      if (attempt < maxRetries) {
-        await delay(800);
-        continue;
-      }
-      throw err;
-    }
-  }
-  return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
 }
 
 function appendNcbiParams(endpoint: string): string {
@@ -269,16 +293,7 @@ async function fetchNcbi(
   let lastResponse: Response | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (externalSignal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-
-    const now = Date.now();
-    const elapsed = now - sharedLastNcbiCallTimestamp;
-    if (elapsed < minInterval) {
-      await delay(minInterval - elapsed);
-    }
-    sharedLastNcbiCallTimestamp = Date.now();
+    await enqueueNcbiSlot(minInterval, externalSignal);
 
     let shouldRetry = false;
 
@@ -322,7 +337,7 @@ async function fetchNcbi(
     }
 
     if (shouldRetry && attempt < maxRetries) {
-      await delay(1800 * Math.pow(2, attempt));
+      await abortableDelay(1800 * Math.pow(2, attempt), externalSignal);
     }
   }
 

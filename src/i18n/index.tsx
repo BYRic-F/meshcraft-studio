@@ -384,6 +384,11 @@ export interface TranslationDictionary {
     readonly deleteBtn: string;
     readonly confirmDeleteBtn: string;
     readonly cancelDeleteBtn: string;
+    readonly quotaExceededError: string;
+    readonly saveErrorFeedback: string;
+    readonly deleteErrorFeedback: string;
+    readonly newReviewErrorFeedback: string;
+    readonly exportCurrentJsonBtn: string;
   };
   readonly prerequisitesModal: {
     readonly title: string;
@@ -877,7 +882,12 @@ export const frDictionary: TranslationDictionary = {
     exportJsonBtn: 'Exporter (.json)',
     deleteBtn: 'Supprimer',
     confirmDeleteBtn: 'Confirmer',
-    cancelDeleteBtn: 'Annuler'
+    cancelDeleteBtn: 'Annuler',
+    quotaExceededError: 'Stockage local saturé (quota navigateur atteint). Exportez cette revue en .json ou supprimez une ancienne revue.',
+    saveErrorFeedback: 'Impossible de sauvegarder la revue localement. Exportez-la en .json par sécurité.',
+    deleteErrorFeedback: 'Impossible de supprimer cette revue pour le moment.',
+    newReviewErrorFeedback: 'Impossible de réinitialiser le brouillon local.',
+    exportCurrentJsonBtn: 'Exporter la revue en cours (.json)'
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
@@ -1371,7 +1381,12 @@ export const enDictionary: TranslationDictionary = {
     exportJsonBtn: 'Export (.json)',
     deleteBtn: 'Delete',
     confirmDeleteBtn: 'Confirm',
-    cancelDeleteBtn: 'Cancel'
+    cancelDeleteBtn: 'Cancel',
+    quotaExceededError: 'Local browser storage quota exceeded. Export this review as .json or delete an older saved review.',
+    saveErrorFeedback: 'Unable to save this review locally. Please export it as .json as a backup.',
+    deleteErrorFeedback: 'Unable to delete this review right now.',
+    newReviewErrorFeedback: 'Unable to reset the local active draft.',
+    exportCurrentJsonBtn: 'Export current review (.json)'
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',

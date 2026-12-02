@@ -28,15 +28,16 @@ export default function Header({
   isHetopConnected,
   hasNcbiKey,
   isAiOnline,
-  historyCount
+  historyCount,
+  isGenerating
 }: HeaderProps) {
   const { locale, setLocale, t } = useTranslation();
 
   const steps: ReadonlyArray<{ readonly num: WizardStepNumber; readonly label: string; readonly enabled: boolean }> = [
-    { num: 1, label: t.header.step1Short, enabled: true },
-    { num: 2, label: t.header.step2Short, enabled: hasResults },
-    { num: 3, label: t.header.step3Short, enabled: hasResults },
-    { num: 4, label: t.header.step4Short, enabled: hasResults }
+    { num: 1, label: t.header.step1Short, enabled: !isGenerating || wizardStep === 1 },
+    { num: 2, label: t.header.step2Short, enabled: hasResults && !isGenerating },
+    { num: 3, label: t.header.step3Short, enabled: hasResults && !isGenerating },
+    { num: 4, label: t.header.step4Short, enabled: hasResults && !isGenerating }
   ];
 
   const isAllConnected = Boolean(isAiOnline && (hasNcbiKey || isHetopConnected));
@@ -48,8 +49,9 @@ export default function Header({
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
+            disabled={isGenerating}
             onClick={() => onSelectWizardStep(1)}
-            className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs hover:bg-indigo-700 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <Stethoscope className="w-5 h-5" />
           </button>
@@ -116,8 +118,9 @@ export default function Header({
 
           <button
             type="button"
+            disabled={isGenerating}
             onClick={onOpenHistory}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-medium transition-colors cursor-pointer"
           >
             <History className="w-3.5 h-3.5 text-slate-500" />
             <span className="hidden sm:inline">{t.header.historyBtn}</span>

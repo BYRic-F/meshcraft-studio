@@ -5,7 +5,13 @@ import {
   normalizeNlmEntryForTiabRust
 } from './rustEngineService';
 import { isHetopConfigured, searchHetopMesh } from './hetopService';
-import { buildNcbiPostBody, getNcbiApiKey } from './pubmedApi';
+import {
+  abortableDelay,
+  buildNcbiPostBody,
+  enqueueNcbiSlot,
+  getNcbiApiKey,
+  registerHetopCacheInvalidator
+} from './pubmedApi';
 import {
   computeBackoffDelayMs,
   isPassiveComparatorConcept,
@@ -74,12 +80,8 @@ function isExclusivelyBranchM(descriptorItems: readonly MeshDescriptorItem[]): b
   });
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-let lastMeshNcbiCallTimestamp = 0;
-
 /**
- * Appel HTTP résilient vers NCBI Entrez E-Utilities (`db=mesh`) avec cadencement NLM
+ * Appel HTTP résilient vers NCBI Entrez E-Utilities (`db=mesh`) avec cadencement NLM partagé (`enqueueNcbiSlot`)
  * et Exponential Backoff + Full Jitter sur HTTP 429, 500, 502, 503, 504 et TimeoutError.
  */
 export async function fetchNcbiMeshWithBackoff(
@@ -105,12 +107,7 @@ export async function fetchNcbiMeshWithBackoff(
       : { signal: AbortSignal.timeout(timeoutMs) };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const now = Date.now();
-    const elapsed = now - lastMeshNcbiCallTimestamp;
-    if (elapsed < minIntervalMs) {
-      await sleep(minIntervalMs - elapsed);
-    }
-    lastMeshNcbiCallTimestamp = Date.now();
+    await enqueueNcbiSlot(minIntervalMs);
 
     try {
       const response = await fetch(targetUrl, buildInit());
@@ -127,21 +124,21 @@ export async function fetchNcbiMeshWithBackoff(
           const waitMs = !Number.isNaN(retryAfterSec) && retryAfterSec > 0
             ? Math.min(30_000, retryAfterSec * 1000)
             : computeBackoffDelayMs(attempt, 1200, 15000);
-          await sleep(waitMs);
+          await abortableDelay(waitMs);
           continue;
         }
       }
       return response;
     } catch (error) {
       if (attempt < maxRetries) {
-        await sleep(computeBackoffDelayMs(attempt, 1000, 10000));
+        await abortableDelay(computeBackoffDelayMs(attempt, 1000, 10000));
         continue;
       }
       throw error;
     }
   }
 
-  return fetch(url, buildInit());
+  return fetch(targetUrl, buildInit());
 }
 
 interface RawEntrezIdxLink {
@@ -424,18 +421,80 @@ export function deriveTruncationTerms(terms: string[]): string[] {
   return Array.from(result);
 }
 
+const MAX_MESH_CACHE_ENTRIES = 5000;
 const nlmLookupCache = new Map<string, OfficialMeshDetails | null>();
-const meshResolutionCache = new Map<string, OfficialMeshDetails | null>();
 const structuredAxisCache = new Map<string, StructuredAxisResolutionResult>();
 
+function setBoundedMeshCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (!cache.has(key) && cache.size >= MAX_MESH_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
+function cloneStructuredAxisResult(res: StructuredAxisResolutionResult): StructuredAxisResolutionResult {
+  const clonedMeta = new Map<string, MeshDescriptorItem>();
+  for (const [k, item] of res.descriptorMetadata.entries()) {
+    clonedMeta.set(k, {
+      ...item,
+      ...(item.qualifiers ? { qualifiers: [...item.qualifiers] } : {}),
+      ...(item.allowedSubheadings ? { allowedSubheadings: [...item.allowedSubheadings] } : {}),
+      ...(item.treeNumbers ? { treeNumbers: [...item.treeNumbers] } : {})
+    });
+  }
+  const clonedDetails: OfficialMeshDetails | null = res.meshDetails
+    ? {
+        ...res.meshDetails,
+        entryTerms: [...res.meshDetails.entryTerms],
+        ...(res.meshDetails.descriptors
+          ? {
+              descriptors: res.meshDetails.descriptors.map((d) => ({
+                ...d,
+                ...(d.qualifiers ? { qualifiers: [...d.qualifiers] } : {}),
+                ...(d.allowedSubheadings ? { allowedSubheadings: [...d.allowedSubheadings] } : {}),
+                ...(d.treeNumbers ? { treeNumbers: [...d.treeNumbers] } : {})
+              }))
+            }
+          : {}),
+        ...(res.meshDetails.truncationTerms ? { truncationTerms: [...res.meshDetails.truncationTerms] } : {}),
+        ...(res.meshDetails.allowedSubheadings
+          ? { allowedSubheadings: [...res.meshDetails.allowedSubheadings] }
+          : {}),
+        ...(res.meshDetails.treeNumbers ? { treeNumbers: [...res.meshDetails.treeNumbers] } : {}),
+        ...(res.meshDetails.scrTerms ? { scrTerms: [...res.meshDetails.scrTerms] } : {}),
+        ...(res.meshDetails.unresolvedMeshTerms
+          ? { unresolvedMeshTerms: [...res.meshDetails.unresolvedMeshTerms] }
+          : {})
+      }
+    : null;
+
+  return {
+    structuredAxis: {
+      ...res.structuredAxis,
+      groups: res.structuredAxis.groups.map((g) => ({
+        ...g,
+        meshDescriptors: [...g.meshDescriptors],
+        scrTerms: [...g.scrTerms],
+        freeTermsEn: [...g.freeTermsEn]
+      }))
+    },
+    meshDetails: clonedDetails,
+    descriptorMetadata: clonedMeta
+  };
+}
+
 /**
- * Réinitialise les caches locaux de résolution MeSH (utile pour les tests unitaires).
+ * Réinitialise les caches locaux de résolution MeSH (utile pour les tests unitaires et changements d'identifiants HeTOP).
  */
 export function clearMeshResolutionCaches(): void {
   nlmLookupCache.clear();
-  meshResolutionCache.clear();
   structuredAxisCache.clear();
 }
+
+registerHetopCacheInvalidator(clearMeshResolutionCaches);
 
 /**
  * Interroge en direct l'API officielle NCBI Entrez E-Utilities (`db=mesh`) avec Exponential Backoff.
@@ -467,10 +526,12 @@ export async function fetchEntrezMeshDescriptor(
     const esearchBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
     const esummaryBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi';
 
+    let hadHttpFailure = false;
     let res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {
       db: 'mesh',
       term: firstQueryTerm
     });
+    if (!res.ok) hadHttpFailure = true;
     let data = res.ok ? await res.json() : null;
     idlist = data?.esearchresult?.idlist || [];
 
@@ -480,6 +541,7 @@ export async function fetchEntrezMeshDescriptor(
         db: 'mesh',
         term: `"${clean}"[All Fields]`
       });
+      if (!res.ok) hadHttpFailure = true;
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
@@ -490,12 +552,16 @@ export async function fetchEntrezMeshDescriptor(
         db: 'mesh',
         term: clean
       });
+      if (!res.ok) hadHttpFailure = true;
       data = res.ok ? await res.json() : null;
       idlist = data?.esearchresult?.idlist || [];
     }
 
     if (idlist.length === 0) {
-      nlmLookupCache.set(cacheKey, null);
+      // Ne jamais mémoriser null après un échec HTTP/réseau transitoire (429/503)
+      if (!hadHttpFailure) {
+        setBoundedMeshCache(nlmLookupCache, cacheKey, null);
+      }
       return null;
     }
 
@@ -632,13 +698,13 @@ export async function fetchEntrezMeshDescriptor(
           resolutionState: 'supplementary_concept',
           scrTerms
         };
-        nlmLookupCache.set(cacheKey, scrResult);
+        setBoundedMeshCache(nlmLookupCache, cacheKey, scrResult);
         return scrResult;
       }
     }
 
     if (!bestItem) {
-      nlmLookupCache.set(cacheKey, null);
+      setBoundedMeshCache(nlmLookupCache, cacheKey, null);
       return null;
     }
 
@@ -1249,15 +1315,21 @@ async function resolveStructuredAxisMeshInternal(
   }
 
   const cacheSignature = conceptsToResolve
-    .map(
-      (c) =>
-        `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}:${c.kind || ''}`
-    )
+    .map((c) => {
+      const synSig = [...(c.synonymsTiab ?? [])]
+        .map((s) => normalizeText(s))
+        .filter(Boolean)
+        .sort()
+        .join(',');
+      return `${normalizeText(c.conceptFr || '')}:${normalizeText(c.conceptEn)}:${normalizeText(c.broaderMeshRoot || '')}:${c.kind || ''}:${synSig}`;
+    })
     .join('|');
-  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${cacheSignature}`;
+  const hetopFlag = isHetopConfigured() ? 'hetop1' : 'hetop0';
+  const cacheKey = `${normalizeText(rawClean)}__${targetAxis || 'ANY'}__${hetopFlag}__${cacheSignature}`;
 
-  if (structuredAxisCache.has(cacheKey)) {
-    return structuredAxisCache.get(cacheKey)!;
+  const cachedAxisResult = structuredAxisCache.get(cacheKey);
+  if (cachedAxisResult) {
+    return cloneStructuredAxisResult(cachedAxisResult);
   }
 
   const groupResults: ResolvedConceptGroupResult[] = [];
@@ -1474,10 +1546,7 @@ async function resolveStructuredAxisMeshInternal(
     descriptorMetadata: mergedDescriptorMetadata
   };
 
-  structuredAxisCache.set(cacheKey, output);
-  if (meshDetails) {
-    meshResolutionCache.set(cacheKey, meshDetails);
-  }
+  setBoundedMeshCache(structuredAxisCache, cacheKey, cloneStructuredAxisResult(output));
   return output;
 }
 

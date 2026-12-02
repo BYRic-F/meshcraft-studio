@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -77,6 +77,25 @@ export default function ProsperoPrepPanel({
     [picoInputs, rawClinicalQuestion, settings, mappedBlocks, pubmedQuery, embaseQuery, cochraneQuery, reviewProgress]
   );
 
+  const draftAbortRef = useRef<AbortController | null>(null);
+  const latestFingerprintRef = useRef<string>(deterministic.sourceFingerprint);
+
+  useEffect(() => {
+    latestFingerprintRef.current = deterministic.sourceFingerprint;
+    if (draftAbortRef.current) {
+      draftAbortRef.current.abort();
+      draftAbortRef.current = null;
+      setIsGeneratingDraft(false);
+    }
+  }, [deterministic.sourceFingerprint]);
+
+  useEffect(() => {
+    return () => {
+      draftAbortRef.current?.abort();
+      draftAbortRef.current = null;
+    };
+  }, []);
+
   const isDraftStale = Boolean(
     prosperoDraft && prosperoDraft.sourceFingerprint !== deterministic.sourceFingerprint
   );
@@ -113,24 +132,40 @@ export default function ProsperoPrepPanel({
       setPanelError(t.prospero.missingApiKeyWarning);
       return;
     }
+    draftAbortRef.current?.abort();
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+    const expectedFingerprint = deterministic.sourceFingerprint;
+
     setIsGeneratingDraft(true);
     setPanelError(null);
     try {
-      const nextDraft = await generateProsperoEnglishDraft({
-        picoInputs,
-        rawClinicalQuestion,
-        settings,
-        mappedBlocks,
-        pubmedQuery,
-        embaseQuery,
-        cochraneQuery,
-        reviewProgress
-      });
+      const nextDraft = await generateProsperoEnglishDraft(
+        {
+          picoInputs,
+          rawClinicalQuestion,
+          settings,
+          mappedBlocks,
+          pubmedQuery,
+          embaseQuery,
+          cochraneQuery,
+          reviewProgress
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted || latestFingerprintRef.current !== expectedFingerprint) {
+        return;
+      }
       onProsperoDraftChange?.(nextDraft);
     } catch (err: unknown) {
-      setPanelError(mapErrorToUserMessage(err));
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setPanelError(mapErrorToUserMessage(err));
+      }
     } finally {
-      setIsGeneratingDraft(false);
+      if (draftAbortRef.current === controller) {
+        draftAbortRef.current = null;
+        setIsGeneratingDraft(false);
+      }
     }
   };
 

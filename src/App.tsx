@@ -47,6 +47,8 @@ import type { CorpusDeduplicationStats, SourceImportBatch } from './services/stu
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from './services/prosperoService';
 import {
   SavedReviewSnapshot,
+  StorageQuotaExceededError,
+  isQuotaExceededError,
   listReviews,
   saveReview,
   deleteReview,
@@ -54,6 +56,7 @@ import {
   loadActiveDraft,
   clearActiveDraft,
   parseAndValidateReviewJson,
+  serializeReviewToJson,
   buildDefaultReviewTitle,
   hasMeaningfulDraftContent,
   computeReviewSummary,
@@ -118,11 +121,13 @@ function MeSHcraftStudioShell() {
 
   const [settings, setSettings] = useState<PipelineSettings>(DEFAULT_SETTINGS);
   const [reviewResetKey, setReviewResetKey] = useState<number>(0);
+  const [reviewSessionId, setReviewSessionId] = useState<number>(0);
 
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [stepLogs, setStepLogs] = useState<Record<number, { status: string; message: string }>>({});
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [isRefiningAudit, setIsRefiningAudit] = useState<boolean>(false);
+  const [isScreeningActive, setIsScreeningActive] = useState<boolean>(false);
   const [refinementCount, setRefinementCount] = useState<number>(0);
   const [resultData, setResultData] = useState<PipelineResultData | null>(null);
   const [screenedArticles, setScreenedArticles] = useState<ScreenedArticle[]>([]);
@@ -140,6 +145,11 @@ function MeSHcraftStudioShell() {
   const [savedReviews, setSavedReviews] = useState<SavedReviewSnapshot[]>([]);
   const [justSavedStep2, setJustSavedStep2] = useState<boolean>(false);
   const isDraftHydratedRef = useRef<boolean>(false);
+  const hasUserEditedRef = useRef<boolean>(false);
+  const pipelineEpochRef = useRef<number>(0);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit;
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
@@ -147,7 +157,32 @@ function MeSHcraftStudioShell() {
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
+  const handleUserPicoChange = useCallback(
+    (updater: React.SetStateAction<PicoInputs>) => {
+      hasUserEditedRef.current = true;
+      setPicoInputs(updater);
+    },
+    []
+  );
+
+  const handleUserRawQuestionChange = useCallback((value: string) => {
+    hasUserEditedRef.current = true;
+    setRawClinicalQuestion(value);
+  }, []);
+
+  const handleUserSettingsChange = useCallback(
+    (updater: React.SetStateAction<PipelineSettings>) => {
+      hasUserEditedRef.current = true;
+      setSettings(updater);
+    },
+    []
+  );
+
   const handleGenerate = async (customInputs?: unknown, customSettings?: unknown): Promise<boolean> => {
+    if (isBusyStep2) return false;
+    hasUserEditedRef.current = true;
+    const epoch = ++pipelineEpochRef.current;
+
     const inputsToUse: PicoInputs = isPicoInputsCandidate(customInputs) ? customInputs : picoInputs;
     const settingsToUse: PipelineSettings = isPipelineSettingsCandidate(customSettings) ? customSettings : settings;
 
@@ -165,6 +200,7 @@ function MeSHcraftStudioShell() {
         inputsToUse,
         settingsToUse,
         (stepId: number, status: string, message: string) => {
+          if (pipelineEpochRef.current !== epoch) return;
           setCurrentStep(stepId);
           setStepLogs(prev => ({
             ...prev,
@@ -172,12 +208,14 @@ function MeSHcraftStudioShell() {
           }));
         }
       );
+      if (pipelineEpochRef.current !== epoch) return false;
       setResultData(result);
       setScreenedArticles([]);
       setRobEvaluations({});
       setImportBatches([]);
       setDeduplicationStats(undefined);
       setHydratedQuery('');
+      setReviewSessionId(prev => prev + 1);
       setCurrentStep(6);
       setWizardStep(2);
       if (result.critiqueReport?.auditError) {
@@ -185,19 +223,23 @@ function MeSHcraftStudioShell() {
       }
       return true;
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return false;
       setErrorBanner(mapErrorToUserMessage(err));
       return false;
     } finally {
-      setIsGenerating(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsGenerating(false);
+      }
     }
   };
 
   const handlePreviewAuditRefinement = async (): Promise<AuditRefinementResult | null> => {
-    if (!resultData?.critiqueReport || isRefiningAudit || isGenerating) return null;
+    if (!resultData?.critiqueReport || isBusyStep2) return null;
     const currentFingerprint = computeRefinementStateFingerprint(resultData.pubmedQuery, settings);
     if (lastNoOpPatchFingerprint === currentFingerprint) {
       return null;
     }
+    const epoch = ++pipelineEpochRef.current;
     const currentReport = resultData.critiqueReport;
     setIsRefiningAudit(true);
     setErrorBanner(null);
@@ -223,6 +265,7 @@ function MeSHcraftStudioShell() {
           pubmedQuery: resultData.pubmedQuery
         }
       );
+      if (pipelineEpochRef.current !== epoch) return null;
       const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
       const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
         initialComparatorActive,
@@ -252,15 +295,18 @@ function MeSHcraftStudioShell() {
         patchPreview
       };
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return null;
       setErrorBanner(mapErrorToUserMessage(err));
       return null;
     } finally {
-      setIsRefiningAudit(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsRefiningAudit(false);
+      }
     }
   };
 
   const handleCommitAuditRefinement = async (preview: AuditRefinementResult): Promise<boolean> => {
-    if (isGenerating || isRefiningAudit) return false;
+    if (isBusyStep2) return false;
     setErrorBanner(null);
     const mergedQualifications = {
       ...(settings.qualifications || {}),
@@ -306,6 +352,7 @@ function MeSHcraftStudioShell() {
     };
 
     if (preview.patchProposal && resultData?.structuredAxes && resultData.structuredAxes.length > 0) {
+      const epoch = ++pipelineEpochRef.current;
       setIsRefiningAudit(true);
       try {
         // Découplage strict : l'affinage modifie les axes de l'équation (structuredAxes / mappedBlocks),
@@ -317,6 +364,7 @@ function MeSHcraftStudioShell() {
           settings: newSettings,
           proposal: preview.patchProposal,
           onStepProgress: (stepId: number, status: string, message: string) => {
+            if (pipelineEpochRef.current !== epoch) return;
             setCurrentStep(stepId);
             setStepLogs(prev => ({
               ...prev,
@@ -324,6 +372,7 @@ function MeSHcraftStudioShell() {
             }));
           }
         });
+        if (pipelineEpochRef.current !== epoch) return false;
         setRefinementCount(nextCount);
         setLastNoOpPatchFingerprint(null);
         setSettings(newSettings);
@@ -333,6 +382,7 @@ function MeSHcraftStudioShell() {
         setImportBatches([]);
         setDeduplicationStats(undefined);
         setHydratedQuery('');
+        setReviewSessionId(prev => prev + 1);
         setCurrentStep(6);
         setStepLogs(prev => ({
           ...prev,
@@ -348,10 +398,13 @@ function MeSHcraftStudioShell() {
         }
         return true;
       } catch (err: unknown) {
+        if (pipelineEpochRef.current !== epoch) return false;
         setErrorBanner(mapErrorToUserMessage(err));
         return false;
       } finally {
-        setIsRefiningAudit(false);
+        if (pipelineEpochRef.current === epoch) {
+          setIsRefiningAudit(false);
+        }
       }
     }
 
@@ -364,6 +417,16 @@ function MeSHcraftStudioShell() {
     return true;
   };
 
+  const handleUpdateSecondaryQuery = useCallback((target: 'embase' | 'cochrane', query: string) => {
+    hasUserEditedRef.current = true;
+    setResultData((prev) => {
+      if (!prev) return prev;
+      return target === 'embase'
+        ? { ...prev, embaseQuery: query }
+        : { ...prev, cochraneQuery: query };
+    });
+  }, []);
+
   const handleUpdatePubMedQuery = async (
     newQuery: string,
     syncPayload?: {
@@ -373,7 +436,8 @@ function MeSHcraftStudioShell() {
       readonly compiledInventory?: CompiledAxisInventory[];
     }
   ) => {
-    if (!resultData || isGenerating || isUpdatingQuery) return;
+    if (!resultData || isBusyStep2) return;
+    const epoch = ++pipelineEpochRef.current;
     setIsUpdatingQuery(true);
     setErrorBanner(null);
     const effectiveBlocks = syncPayload?.mappedBlocks ?? resultData.mappedBlocks;
@@ -389,6 +453,7 @@ function MeSHcraftStudioShell() {
 
     try {
       const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
+      if (pipelineEpochRef.current !== epoch) return;
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
       const totalSynonyms = (effectiveBlocks || []).reduce(
         (acc, b) => acc + (b.entryTerms?.length || 0),
@@ -471,6 +536,7 @@ function MeSHcraftStudioShell() {
           effectiveCompiledInventory,
           deterministicPressAlerts
         );
+        if (pipelineEpochRef.current !== epoch) return;
         if (critique) {
           const finalized = finalizePressStatus(
             pressReport,
@@ -490,6 +556,7 @@ function MeSHcraftStudioShell() {
           };
         }
       } catch (auditErrRaw: unknown) {
+        if (pipelineEpochRef.current !== epoch) return;
         const auditErr = mapErrorToUserMessage(auditErrRaw);
         const degradedObservations = [
           ...pressReport.observations,
@@ -516,6 +583,7 @@ function MeSHcraftStudioShell() {
         setErrorBanner(auditErr);
       }
 
+      if (pipelineEpochRef.current !== epoch) return;
       const queryChanged = (resultData.pubmedQuery || '').trim() !== newQuery.trim();
       setResultData({
         ...resultData,
@@ -534,11 +602,15 @@ function MeSHcraftStudioShell() {
         setImportBatches([]);
         setDeduplicationStats(undefined);
         setHydratedQuery('');
+        setReviewSessionId(prev => prev + 1);
       }
     } catch (err: unknown) {
+      if (pipelineEpochRef.current !== epoch) return;
       setErrorBanner(mapErrorToUserMessage(err));
     } finally {
-      setIsUpdatingQuery(false);
+      if (pipelineEpochRef.current === epoch) {
+        setIsUpdatingQuery(false);
+      }
     }
   };
 
@@ -576,10 +648,12 @@ function MeSHcraftStudioShell() {
         ...(importBatches.length > 0 ? { importBatches: [...importBatches] } : {}),
         ...(deduplicationStats ? { deduplicationStats } : {}),
         ...(prosperoId.trim() ? { prosperoId: prosperoId.trim() } : {}),
-        ...(prosperoDraft ? { prosperoDraft } : {})
+        ...(prosperoDraft ? { prosperoDraft } : {}),
+        ...(id === '__draft_tmp__' ? { sourceReviewId: activeReviewId } : {})
       };
     },
     [
+      activeReviewId,
       activeReviewTitle,
       picoInputs,
       rawClinicalQuestion,
@@ -596,10 +670,35 @@ function MeSHcraftStudioShell() {
     ]
   );
 
+  const persistActiveDraftSafely = useCallback(
+    async (payload: SavedReviewSnapshot) => {
+      const { id: _unused, ...draftWithoutId } = payload;
+      void _unused;
+      try {
+        await saveActiveDraft(draftWithoutId);
+      } catch (err: unknown) {
+        if (isQuotaExceededError(err)) {
+          setErrorBanner((err as Error).message);
+        }
+      }
+    },
+    []
+  );
+
   const applyRestoredSnapshot = useCallback((snapshot: SavedReviewSnapshot, isNamedReview: boolean) => {
+    pipelineEpochRef.current += 1;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setIsGenerating(false);
+    setIsRefiningAudit(false);
+    setIsUpdatingQuery(false);
     setPicoInputs({ ...snapshot.picoInputs });
     setRawClinicalQuestion(snapshot.rawClinicalQuestion || '');
     setSettings(sanitizeSearchSettings(snapshot.searchSettings));
+    setReviewResetKey(prev => prev + 1);
+    setReviewSessionId(prev => prev + 1);
     setResultData(
       snapshot.resultData
         ? {
@@ -630,7 +729,7 @@ function MeSHcraftStudioShell() {
       setActiveReviewId(snapshot.id);
       setActiveReviewTitle(snapshot.title);
     } else {
-      setActiveReviewId(null);
+      setActiveReviewId(snapshot.sourceReviewId ?? null);
       setActiveReviewTitle(snapshot.title || '');
     }
   }, []);
@@ -643,7 +742,7 @@ function MeSHcraftStudioShell() {
         const [reviews, draft] = await Promise.all([listReviews(), loadActiveDraft()]);
         if (!active) return;
         setSavedReviews(reviews);
-        if (draft) {
+        if (draft && !hasUserEditedRef.current) {
           applyRestoredSnapshot(draft, false);
         }
       } finally {
@@ -658,20 +757,38 @@ function MeSHcraftStudioShell() {
     };
   }, [applyRestoredSnapshot]);
 
-  // Auto-sauvegarde anti-F5 (debounce 1 000 ms) dès qu'un PICO ou un résultat existe
-  useEffect(() => {
+  const flushPendingDraft = useCallback(() => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     if (!isDraftHydratedRef.current) return;
+    if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
+    const payload = buildSnapshotPayload('__draft_tmp__');
+    void persistActiveDraftSafely(payload);
+  }, [picoInputs, resultData, buildSnapshotPayload, persistActiveDraftSafely]);
+
+  // Auto-sauvegarde anti-F5 (debounce 1 000 ms, suspendue pendant le screening pour éviter le deep-clone sur 5 000 notices)
+  useEffect(() => {
+    if (!isDraftHydratedRef.current || isScreeningActive) return;
     if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
 
     const timer = setTimeout(() => {
+      autoSaveTimerRef.current = null;
       const payload = buildSnapshotPayload('__draft_tmp__');
-      const { id: _unused, ...draftWithoutId } = payload;
-      void _unused;
-      void saveActiveDraft(draftWithoutId);
+      void persistActiveDraftSafely(payload);
     }, 1000);
+    autoSaveTimerRef.current = timer;
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      if (autoSaveTimerRef.current === timer) {
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [
+    isScreeningActive,
+    activeReviewId,
     picoInputs,
     rawClinicalQuestion,
     settings,
@@ -684,30 +801,79 @@ function MeSHcraftStudioShell() {
     prosperoId,
     prosperoDraft,
     wizardStep,
-    buildSnapshotPayload
+    buildSnapshotPayload,
+    persistActiveDraftSafely
   ]);
 
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingDraft();
+      }
+    };
+    const onPageHide = () => {
+      flushPendingDraft();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushPendingDraft]);
+
+  const handleExportCurrentReviewJson = useCallback(() => {
+    const id = activeReviewId || `rev-${Date.now()}`;
+    const snapshot = buildSnapshotPayload(id, activeReviewTitle || undefined);
+    const json = serializeReviewToJson(snapshot);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeSlug =
+      snapshot.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || 'revue_meshcraft';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeSlug}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [activeReviewId, activeReviewTitle, buildSnapshotPayload]);
+
   const handleSaveCurrentReview = async (customTitle?: string): Promise<void> => {
-    const existing = activeReviewId ? savedReviews.find(r => r.id === activeReviewId) : undefined;
-    const reviewId = existing?.id || `rev-${Date.now()}`;
-    const snapshot = buildSnapshotPayload(reviewId, customTitle, existing?.createdAt);
-    const saved = await saveReview(snapshot);
-    setActiveReviewId(saved.id);
-    setActiveReviewTitle(saved.title);
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
-    setJustSavedStep2(true);
-    setTimeout(() => setJustSavedStep2(false), 2500);
+    try {
+      const existing = activeReviewId ? savedReviews.find(r => r.id === activeReviewId) : undefined;
+      const reviewId = existing?.id || `rev-${Date.now()}`;
+      const snapshot = buildSnapshotPayload(reviewId, customTitle, existing?.createdAt);
+      const saved = await saveReview(snapshot);
+      setActiveReviewId(saved.id);
+      setActiveReviewTitle(saved.title);
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+      setJustSavedStep2(true);
+      setTimeout(() => setJustSavedStep2(false), 2500);
+    } catch (err: unknown) {
+      if (err instanceof StorageQuotaExceededError) {
+        setErrorBanner(err.message);
+      }
+      throw err;
+    }
   };
 
   const handleDeleteReview = async (id: string): Promise<void> => {
-    await deleteReview(id);
-    if (activeReviewId === id) {
-      setActiveReviewId(null);
-      setActiveReviewTitle('');
+    try {
+      await deleteReview(id);
+      if (activeReviewId === id) {
+        setActiveReviewId(null);
+        setActiveReviewTitle('');
+      }
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+    } catch (err: unknown) {
+      setErrorBanner(mapErrorToUserMessage(err));
+      throw err;
     }
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
   };
 
   const handleImportReviewJson = async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
@@ -715,19 +881,41 @@ function MeSHcraftStudioShell() {
     if (!parsed.ok) {
       return { ok: false, error: parsed.error };
     }
-    const saved = await saveReview(parsed.snapshot);
-    const updatedList = await listReviews();
-    setSavedReviews(updatedList);
-    applyRestoredSnapshot(saved, true);
-    return { ok: true };
+    try {
+      const saved = await saveReview(parsed.snapshot);
+      const updatedList = await listReviews();
+      setSavedReviews(updatedList);
+      applyRestoredSnapshot(saved, true);
+      return { ok: true };
+    } catch (err: unknown) {
+      if (isQuotaExceededError(err)) {
+        const message =
+          err instanceof StorageQuotaExceededError
+            ? err.message
+            : new StorageQuotaExceededError(undefined, err).message;
+        setErrorBanner(message);
+        return { ok: false, error: message };
+      }
+      return { ok: false, error: mapErrorToUserMessage(err) };
+    }
   };
 
   const handleStartNewReview = async (): Promise<void> => {
+    pipelineEpochRef.current += 1;
+    hasUserEditedRef.current = false;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     await clearActiveDraft();
+    setIsGenerating(false);
+    setIsRefiningAudit(false);
+    setIsUpdatingQuery(false);
     setPicoInputs(EMPTY_PICO_INPUTS);
     setRawClinicalQuestion('');
     setSettings(DEFAULT_SETTINGS);
     setReviewResetKey(prev => prev + 1);
+    setReviewSessionId(prev => prev + 1);
     setResultData(null);
     setScreenedArticles([]);
     setRobEvaluations({});
@@ -748,15 +936,19 @@ function MeSHcraftStudioShell() {
 
   const canSaveCurrent = hasMeaningfulDraftContent(picoInputs, resultData);
   const isCurrentSaved = Boolean(justSavedStep2 || (activeReviewId && savedReviews.some(r => r.id === activeReviewId)));
-  const prismaData = resultData
-    ? generatePrismaSummaryData(
-        resultData.liveResult,
-        resultData.mappedBlocks,
-        picoInputs,
-        screenedArticles,
-        deduplicationStats
-      )
-    : null;
+  const prismaData = useMemo(
+    () =>
+      resultData
+        ? generatePrismaSummaryData(
+            resultData.liveResult,
+            resultData.mappedBlocks,
+            picoInputs,
+            screenedArticles,
+            deduplicationStats
+          )
+        : null,
+    [resultData, picoInputs, screenedArticles, deduplicationStats]
+  );
 
   const reviewProgress: ProsperoReviewProgress = useMemo(() => {
     let totalScreened = 0;
@@ -815,11 +1007,11 @@ function MeSHcraftStudioShell() {
             <PicoForm
               key={reviewResetKey}
               picoInputs={picoInputs}
-              setPicoInputs={setPicoInputs}
+              setPicoInputs={handleUserPicoChange}
               rawClinicalQuestion={rawClinicalQuestion}
-              onRawClinicalQuestionChange={setRawClinicalQuestion}
+              onRawClinicalQuestionChange={handleUserRawQuestionChange}
               settings={settings}
-              setSettings={setSettings}
+              setSettings={handleUserSettingsChange}
               onGenerate={() => void handleGenerate()}
               isGenerating={isGenerating}
               onOpenAiSettings={() => setIsAiSettingsOpen(true)}
@@ -855,6 +1047,7 @@ function MeSHcraftStudioShell() {
               isPatchStabilized={isPatchStabilized}
               refinementCount={refinementCount}
               onUpdatePubMedQuery={(q, syncPayload) => handleUpdatePubMedQuery(q, syncPayload)}
+              onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
               isUpdatingQuery={isUpdatingQuery}
               onBackToStep1={() => setWizardStep(1)}
               onGoToStep3={() => setWizardStep(3)}
@@ -895,6 +1088,8 @@ function MeSHcraftStudioShell() {
               prosperoId={prosperoId}
               onProsperoIdChange={setProsperoId}
               settings={settings}
+              reviewSessionId={reviewSessionId}
+              onScreeningActiveChange={setIsScreeningActive}
             />
           </div>
         )}
@@ -924,6 +1119,7 @@ function MeSHcraftStudioShell() {
         onDeleteReview={handleDeleteReview}
         onImportReviewJson={handleImportReviewJson}
         onNewReview={handleStartNewReview}
+        onExportCurrentJson={handleExportCurrentReviewJson}
       />
 
       {isPrerequisitesOpen && (

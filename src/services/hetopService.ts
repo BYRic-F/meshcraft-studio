@@ -1,4 +1,5 @@
-import { MeshDetails } from './rustEngineService';
+import type { MeshDetails } from './rustEngineService';
+import { notifyHetopCacheInvalidators } from './pubmedApi';
 
 /**
  * Service d'intégration officiel HeTOP (Health Terminology / Ontology Portal)
@@ -8,12 +9,24 @@ import { MeshDetails } from './rustEngineService';
  */
 
 const HETOP_STORAGE_KEY = 'meshcraft_hetop_creds';
+const MAX_HETOP_CACHE_ENTRIES = 5000;
 const hetopTermCache = new Map<string, MeshDetails | null>();
 let hetopCooldownUntil = 0;
+
+function setBoundedHetopCache(key: string, value: MeshDetails | null): void {
+  if (!hetopTermCache.has(key) && hetopTermCache.size >= MAX_HETOP_CACHE_ENTRIES) {
+    const oldestKey = hetopTermCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      hetopTermCache.delete(oldestKey);
+    }
+  }
+  hetopTermCache.set(key, value);
+}
 
 export function resetHetopCircuitBreaker(): void {
   hetopCooldownUntil = 0;
   hetopTermCache.clear();
+  notifyHetopCacheInvalidators();
 }
 
 interface HetopConceptRaw {
@@ -50,6 +63,7 @@ export function getHetopCredentials(): HetopCredentials | null {
 }
 
 export function setHetopCredentials(username: string, password: string): void {
+  resetHetopCircuitBreaker();
   try {
     sessionStorage.setItem(HETOP_STORAGE_KEY, JSON.stringify({ username, password }));
     // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
@@ -160,7 +174,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
     const data = (await res.json()) as HetopSearchResponse;
 
     if (!data || !data.concepts || !Array.isArray(data.concepts) || data.concepts.length === 0) {
-      hetopTermCache.set(cacheKey, null);
+      setBoundedHetopCache(cacheKey, null);
       return null;
     }
 
@@ -186,7 +200,7 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
         : [titleCased.toLowerCase()]
     };
 
-    hetopTermCache.set(cacheKey, details);
+    setBoundedHetopCache(cacheKey, details);
     return details;
 
   } catch {
