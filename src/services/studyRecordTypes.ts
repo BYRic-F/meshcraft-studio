@@ -421,12 +421,16 @@ const TRIAL_REGISTRY_SOURCE_NAME_PATTERN =
 const TRIAL_REGISTRY_ID_EXACT_PATTERN =
   /^(?:NCT\d{6,}|ISRCTN\d{6,}|EUCTR\d{4}-\d{6}-\d{2}|ChiCTR\d{6,}|ACTRN\d{10,}|DRKS\d{6,}|UMIN\d{8,}|CTRI\/\d{4}\/\d+\/\d+)$/i;
 
+const PROTOCOL_TITLE_PATTERN =
+  /\b(?:study\s+protocol|trial\s+protocol|rationale\s+(?:and\s+design\s+)?for|design\s+and\s+rationale|protocol\s+for\s+a)\b/i;
+
 export interface TrialRegistryCheckInput {
   readonly id?: string;
   readonly pmid?: string;
   readonly doi?: string;
   readonly url?: string;
   readonly source?: string;
+  readonly title?: string;
   readonly recordKind?: StudyRecordKind;
   readonly publicationTypes?: readonly string[];
   readonly identifiers?: StudyIdentifiers;
@@ -438,7 +442,8 @@ export interface TrialRegistryCheckInput {
  * Garde-fou anti-faux-positif strict :
  * Un article publié portant un PMID ou un vrai DOI (`10.xxxx/...`) qui cite simplement un numéro `NCT\d+`
  * dans son résumé ou ses identifiants croisés reste un article publié (jamais `trial_registry`),
- * sauf si ses `publicationTypes` explicites indiquent `Trial Registry Record`, `Clinical Trial Protocol` ou `Study Protocol`.
+ * sauf si ses `publicationTypes` explicites indiquent `Trial Registry Record`, `Clinical Trial Protocol` ou `Study Protocol`,
+ * ou si son titre signe explicitement un protocole d'étude sans résultats (`Study protocol`, `Rationale and design for...`).
  */
 export function isTrialRegistryOrProtocolRecord(record: TrialRegistryCheckInput): boolean {
   if (record.recordKind === 'trial_registry') {
@@ -456,6 +461,10 @@ export function isTrialRegistryOrProtocolRecord(record: TrialRegistryCheckInput)
         pt === 'study protocol'
     )
   ) {
+    return true;
+  }
+
+  if (record.title && PROTOCOL_TITLE_PATTERN.test(record.title)) {
     return true;
   }
 
@@ -501,6 +510,23 @@ export function isTrialRegistryOrProtocolRecord(record: TrialRegistryCheckInput)
   }
 
   return false;
+}
+
+/**
+ * Détecte de façon déterministe une communication ou un abstract de congrès (Embase / PubMed).
+ */
+export function isConferenceAbstractRecord(record: {
+  readonly publicationTypes?: readonly string[];
+}): boolean {
+  const normalizedPubTypes = (record.publicationTypes ?? [])
+    .map((pt) => pt.trim().toLowerCase())
+    .filter(Boolean);
+  return normalizedPubTypes.some(
+    (pt) =>
+      pt.includes('conference abstract') ||
+      pt.includes('meeting abstract') ||
+      pt.includes('conference paper')
+  );
 }
 
 /**

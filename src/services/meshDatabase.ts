@@ -1367,13 +1367,29 @@ async function resolveStructuredAxisMeshInternal(
       return /\b(?:ou|or)\b/i.test(stripped) && !/\b(?:et|and)\b/i.test(stripped);
     };
 
+    const hasClinicalPhysiologicalTree = (metas: readonly MeshDescriptorItem[]): boolean =>
+      metas.some((item) =>
+        (item.treeNumbers ?? []).some((tn) => {
+          const upper = tn.trim().toUpperCase();
+          return (
+            upper.startsWith('C') ||
+            upper.startsWith('F') ||
+            upper.startsWith('E') ||
+            matchesTreeBranch(upper, 'G08')
+          );
+        })
+      );
+
     const hasConditionGroup = finalGroups.some((g) => {
       if (!isEmittableGroup(g)) return false;
       const metas = g.meshDescriptors
         .map((d) => mergedDescriptorMetadata.get(d))
         .filter((m): m is MeshDescriptorItem => Boolean(m));
       if (metas.length > 0) {
-        return g.kind === 'condition' && !isExclusivelyBranchM(metas);
+        return (
+          (g.kind === 'condition' || hasClinicalPhysiologicalTree(metas)) &&
+          !isExclusivelyBranchM(metas)
+        );
       }
       return g.kind === 'condition' && g.freeTermsEn.length > 0;
     });
@@ -1383,7 +1399,19 @@ async function resolveStructuredAxisMeshInternal(
         const metas = g.meshDescriptors
           .map((d) => mergedDescriptorMetadata.get(d))
           .filter((m): m is MeshDescriptorItem => Boolean(m));
-        if (g.kind === 'demographic' || isExclusivelyBranchM(metas)) {
+        if (hasClinicalPhysiologicalTree(metas) && !isExclusivelyBranchM(metas)) {
+          return g.kind === 'demographic'
+            ? {
+                ...g,
+                kind: 'condition',
+                excludedByCochraneDefault: false
+              }
+            : g;
+        }
+        const shouldExcludeAsDemographic =
+          isExclusivelyBranchM(metas) ||
+          (g.kind === 'demographic' && (metas.length === 0 || isExclusivelyBranchM(metas)));
+        if (shouldExcludeAsDemographic) {
           return {
             ...g,
             kind: 'demographic',

@@ -371,7 +371,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const extracted = await parseClinicalAbstractNLP(sleepApneaQuestion);
         expect(extracted.approach).toBe('pico');
         expect(extracted.source).toBe('openai');
-        expect(extracted.modelUsed).toBe('gpt-5-mini');
+        expect(extracted.modelUsed).toBe('gpt-5.4');
         expect(extracted.p.toLowerCase()).toContain('apnée obstructive du sommeil');
         expect(extracted.i.toLowerCase()).toContain('orthèses');
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
@@ -415,7 +415,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-valid-key-1234567890',
-        fastModel: 'gpt-5-nano'
+        reasoningModel: 'gpt-5-nano'
       });
 
       let capturedBody = '';

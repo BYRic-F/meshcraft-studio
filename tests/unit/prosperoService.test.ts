@@ -122,13 +122,14 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       picoInputs: samplePico,
       settings,
       mappedBlocks: sampleBlocks,
-      pubmedQuery: '("Heart Failure"[Mesh]) AND ("english"[la])',
+      pubmedQuery:
+        '("Heart Failure"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh]) AND ("english"[la])',
       embaseQuery: "('heart failure'/exp)",
       cochraneQuery: '([mh "Heart Failure"])',
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
 
-    // Tags PICO & exclusion stricte des blocs NOT
+    // Tags PICO & exclusion stricte des blocs NOT et axes inactifs en Section 12.3
     expect(beforeScreening.section1.defaultConditionTags).toEqual(['Heart Failure']);
     expect(beforeScreening.section2.defaultInterventionTags).toEqual([
       'Sodium-Glucose Transporter 2 Inhibitors'
@@ -136,9 +137,9 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     expect(beforeScreening.section2.defaultComparatorTags).toEqual(['Placebos']);
     expect(beforeScreening.section12.meshHeadings).toEqual([
       'Heart Failure',
-      'Sodium-Glucose Transporter 2 Inhibitors',
-      'Placebos'
+      'Sodium-Glucose Transporter 2 Inhibitors'
     ]);
+    expect(beforeScreening.section12.meshHeadings).not.toContain('Placebos');
     expect(beforeScreening.section12.meshHeadings).not.toContain('Child');
     expect(beforeScreening.section12.meshHeadings).not.toContain('Pediatrics');
 

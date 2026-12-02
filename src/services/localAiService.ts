@@ -851,9 +851,11 @@ export const QUERY_PATCH_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
               enum: [
                 'add_group',
                 'add_synonyms',
+                'remove_synonyms',
                 'update_broader_root',
                 'set_axis_operator',
-                'remove_group'
+                'remove_group',
+                'deactivate_axis'
               ]
             },
             axis: {
@@ -935,11 +937,104 @@ const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
   /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of|avec|with|plus)\b|[()]/i;
 
 const PASSIVE_SINGLE_CLAUSE_RE =
-  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+th[ée]rapeutique)?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|suivi\s+habituel|surveillance\s+(?:simple|active|usuelle|habituelle)|active\s+surveillance|watchful\s+waiting|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
+  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+(?:th[ée]rapeutique|hormonale|m[ée]dicamenteuse))?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|suivi\s+(?:habituel|usuel|standard|courant)|surveillance\s+(?:simple|active|usuelle|habituelle)|active\s+surveillance|watchful\s+waiting|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
+
+function extractOuterParentheticalParts(
+  clause: string
+): { readonly base: string; readonly innerSegments: readonly string[] } | null {
+  if (!clause.includes('(') && !clause.includes(')')) {
+    return null;
+  }
+  let depth = 0;
+  let base = '';
+  let currentInner = '';
+  const innerSegments: string[] = [];
+
+  for (let i = 0; i < clause.length; i++) {
+    const ch = clause[i];
+    if (ch === '(') {
+      if (depth === 0) {
+        currentInner = '';
+      } else {
+        currentInner += ch;
+      }
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth < 0) return null;
+      if (depth === 0) {
+        innerSegments.push(currentInner.trim());
+      } else {
+        currentInner += ch;
+      }
+    } else if (depth === 0) {
+      base += ch;
+    } else {
+      currentInner += ch;
+    }
+  }
+
+  if (depth !== 0 || innerSegments.length === 0) {
+    return null;
+  }
+  return { base: base.replace(/\s+/g, ' ').trim(), innerSegments };
+}
+
+function splitTopLevelComparatorClauses(rawText: string): string[] {
+  const clauses: string[] = [];
+  let current = '';
+  let depth = 0;
+
+  for (let i = 0; i < rawText.length; i++) {
+    const ch = rawText[i];
+    if (ch === '(') {
+      depth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+      continue;
+    }
+    if (depth === 0) {
+      if (ch === ',' || ch === ';') {
+        if (current.trim()) clauses.push(current.trim());
+        current = '';
+        continue;
+      }
+      const rest = rawText.slice(i);
+      const sepMatch = /^\s+(?:ou|or)\s+/i.exec(rest);
+      if (sepMatch && current.trim().length > 0) {
+        clauses.push(current.trim());
+        current = '';
+        i += sepMatch[0].length - 1;
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim()) clauses.push(current.trim());
+  return clauses;
+}
 
 function isSinglePassiveComparatorClause(clause: string): boolean {
   const cleanClause = clause.trim();
   if (!cleanClause) return false;
+
+  const parenParts = extractOuterParentheticalParts(cleanClause);
+  if (parenParts) {
+    if (parenParts.innerSegments.some((seg) => !seg)) {
+      return false;
+    }
+    const baseIsPassive =
+      parenParts.base.length > 0 ? isSinglePassiveComparatorClause(parenParts.base) : true;
+    return (
+      baseIsPassive &&
+      parenParts.innerSegments.every((inner) => isPassiveComparatorConcept(inner))
+    );
+  }
+
   if (PASSIVE_SINGLE_CLAUSE_RE.test(cleanClause)) {
     return true;
   }
@@ -951,15 +1046,13 @@ function isSinglePassiveComparatorClause(clause: string): boolean {
 
 /**
  * Détecte de façon déterministe si un texte correspond à un comparateur passif non discriminant :
- * retourne `true` uniquement si toutes les clauses séparées par `,` / `;` / `ou` / `or` sont passives.
+ * retourne `true` uniquement si toutes les clauses séparées par `,` / `;` / `ou` / `or` (hors parenthèses)
+ * ainsi que leurs éventuels segments entre parenthèses sont passifs.
  */
 export function isPassiveComparatorConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
-  const clauses = clean
-    .split(/[,;]|\s+(?:ou|or)\s+/i)
-    .map((c) => c.trim())
-    .filter(Boolean);
+  const clauses = splitTopLevelComparatorClauses(clean);
   if (clauses.length === 0) return true;
   return clauses.every(isSinglePassiveComparatorClause);
 }
@@ -1237,26 +1330,28 @@ export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPi
     );
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'fast');
+  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
-Extrais les axes PICO/PECO d'une question clinique en concepts atomiques concis dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, mais en préservant les noms de molécules/DCI cités entre parenthèses par l'utilisateur, avec sigles développés en toutes lettres).
+Extrais les axes PICO/PECO d'une question clinique en concepts atomiques fidèles dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, avec sigles développés en toutes lettres).
 Règles strictes :
 - Détermine "approach": "peco" (exposition/étiologie/risque observationnel) ou "pico" (intervention thérapeutique/préventive/diagnostique).
-- Sépare strictement l'intervention/exposition (I/E) du critère de jugement clinique (O) : O ne contient que les événements, pathologies ou critères cliniques évalués.
+- INTERDICTION STRICTE d'inventer des gloses ou précisions entre parenthèses absentes de la question utilisateur (par ex. ne JAMAIS ajouter "(voie orale)", "(warfarine)", "(dénomination internationale: ...)" si l'utilisateur ne l'a pas écrit). Ne préserve entre parenthèses que ce que l'utilisateur a réellement écrit (ex. DCI explicitement citées).
+- Sépare strictement l'intervention/exposition (I/E) du critère de jugement clinique (O) : O contient TOUS les événements, pathologies, critères d'efficacité et critères de tolérance/sécurité explicitement cités par l'utilisateur (primaires ET secondaires, sans jamais en tronquer aucun dans le champ "o" ni dans "atomicConcepts").
 - N'utilise axisRole "induced_syndrome" et impliedSubheadings ["chemically induced"] dans O QUE si le critère de jugement est explicitement un effet indésirable, une toxicité ou un syndrome iatrogène induit par une substance ou exposition (avec le noyau nosologique pur dans coreClinicalConcept). Pour tout critère d'efficacité, d'évolution ou de prévention non iatrogène, utilise axisRole "clinical_condition" et impliedSubheadings: [].
 - Axe d'exclusion (NOT) : laisse OBLIGATOIREMENT not: "" et recommendedActivePico.not: false si la question clinique ne formule aucune exclusion explicite (ex. "exclure...", "hors...", "sauf..."). N'invente jamais d'exclusion implicite.
-- recommendedActivePico.p : mets OBLIGATOIREMENT p=true dès que la population comporte une pathologie, un symptôme ou une condition clinique ; mets p=false UNIQUEMENT si la population est purement démographique ou saine sans aucune pathologie (ex. adultes sains, population générale).
-- recommendedActivePico.c : mets c=false uniquement pour un comparateur passif (placebo, soins courants/usuels, absence d'exposition) et c=true pour tout comparateur actif nommé.
+- recommendedActivePico.p : mets OBLIGATOIREMENT p=true dès que la population comporte une pathologie, un symptôme ou une condition clinique/physiologique ciblée ; mets p=false UNIQUEMENT si la population est purement démographique ou saine sans aucune condition (ex. adultes sains, population générale).
+- recommendedActivePico.c : mets OBLIGATOIREMENT c=true pour TOUT comparateur actif nommé (médicament, classe thérapeutique, procédure chirurgicale/interventionnelle, dispositif médical ou psychothérapie active), et c=false UNIQUEMENT pour un comparateur purement passif (placebo, soins courants/usuels, liste d'attente, surveillance active, absence d'exposition).
 - Pour chaque axe actif, fournis les "atomicConcepts" normalisés ({ conceptFr court 1-4 mots pour HeTOP, conceptEn strictement en anglais canonique pour NCBI Entrez, broaderMeshRoot en anglais ou null, kind, synonymsTiab strictement en anglais sans français ni accents }).
+- INTERDICTION STRICTE d'émettre un modificateur isolé de voie d'administration, de durée, de posologie ou de modalité ("voie orale", "oral", "intravenous", "chronic exposure", "long-term", "high-dose", "low-dose") en tant que concept atomique indépendant sur I/E ou C (cela générerait un groupe OR parasite élargissant abusivement l'équation ; rattache-le au concept clinique s'il existe un descripteur composé ou omets-le pour le dépouillement).
 - Clauses d'exclusion dans un axe positif (P, I, C, O) : formule uniquement les critères d'inclusion dans les champs texte p, i, c, o sans jamais y réécrire de mention "(exclusion: ...)" ou "(hors ...)" (les critères d'exclusion de population relèvent du dépouillement et sont déjà capturés depuis la question d'origine pour PROSPERO). Toute clause d'exclusion clinique résiduelle doit également être strictement ignorée lors de la génération des "atomicConcepts" des axes positifs (ne jamais l'émettre comme concept 'condition' ni comme concept atomique d'inclusion).
 ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
 - Renseigne OBLIGATOIREMENT "kind" sur chaque concept atomique :
-  * "condition" : pathologie ou comorbidité distincte (un objet séparé par pathologie)
-  * "demographic" : critère démographique ou d'âge explicite (ex. tranche d'âge -> conceptEn "Aged")
+  * "condition" : pathologie, comorbidité ou état physiologique/clinique ciblé (un objet séparé par entité ; ex. ménopause, grossesse)
+  * "demographic" : critère démographique ou d'âge générique explicite (ex. tranche d'âge -> conceptEn "Aged")
   * "drug_class" : classe pharmacologique ou thérapeutique
   * "drug_inn" : substance active / DCI individuelle nommée (conceptEn en anglais canonique)
   * "procedure" : acte, dispositif médical ou intervention non médicamenteuse
-  * "outcome" : critère de jugement clinique distinct
+  * "outcome" : chaque critère de jugement clinique ou de tolérance distinct
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
 
   const prompt = `Extrais la structure PICO/PECO de la question clinique suivante :
@@ -1270,13 +1365,13 @@ ${rawText}
       {
         apiKey: activeKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('fast', primaryModel),
+        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_EXTRACTION_JSON_SCHEMA,
-        reasoningEffort: 'minimal',
+        reasoningEffort: 'low',
         maxCompletionTokens: 4096,
-        timeoutMs: 35000
+        timeoutMs: 45000
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
     );
@@ -1313,7 +1408,11 @@ ${rawText}
   let iClean = stripParensFromExtractedPico(String(parsed.i || ''));
   const cClean = stripParensFromExtractedPico(String(parsed.c || ''));
   const rawOClean = stripParensFromExtractedPico(String(parsed.o || ''));
-  const oClean = stripIatrogenicTermsFromOutcome(rawOClean);
+  const userRequestedSafetyOutcome =
+    /\b(?:effets?\s+ind[ée]sirables?|tol[ée]rance|s[ée]curit[ée]|adverse\s+(?:events?|effects?|drug\s+reactions?)|side\s+effects?|safety)\b/i.test(
+      rawText
+    );
+  const oClean = userRequestedSafetyOutcome ? rawOClean : stripIatrogenicTermsFromOutcome(rawOClean);
   const notClean = stripParensFromExtractedPico(String(parsed.not || ''));
 
   if (!iClean && /\b(?:pharmacovigilance|iatrog[ée]n(?:ie|ique)|effets?\s+ind[ée]sirables?)\b/i.test(rawOClean)) {
@@ -1337,9 +1436,6 @@ ${rawText}
       : null;
 
   const hasExplicitConditionInP = (pQual.atomicConcepts || []).some((c) => c.kind === 'condition');
-  const hasExplicitDrugInC = (cQual.atomicConcepts || []).some(
-    (c) => c.kind === 'drug_inn' || c.kind === 'drug_class'
-  );
 
   const recommendedActivePico = {
     p:
@@ -1351,12 +1447,7 @@ ${rawText}
             ? rawRecActive.p
             : Boolean(pClean),
     i: Boolean(iClean),
-    c:
-      !cClean || isPassiveComparatorConcept(cClean)
-        ? false
-        : rawRecActive && rawRecActive.c === false && !hasExplicitDrugInC
-          ? false
-          : true,
+    c: !cClean || isPassiveComparatorConcept(cClean) ? false : true,
     o: Boolean(oClean),
     not: Boolean(notClean) && (rawRecActive && typeof rawRecActive.not === 'boolean' ? rawRecActive.not : true)
   };
@@ -1991,6 +2082,24 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
       continue;
     }
 
+    if (op === 'remove_synonyms') {
+      const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
+      const freeTermsEn = Array.isArray(raw.freeTermsEn)
+        ? raw.freeTermsEn
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim())
+            .filter((t) => t.length > 0)
+        : [];
+      if (groupId.length > 0 && freeTermsEn.length > 0) {
+        ops.push({
+          op: 'remove_synonyms',
+          groupId,
+          freeTermsEn
+        });
+      }
+      continue;
+    }
+
     if (op === 'update_broader_root') {
       const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
       const broaderMeshRoot =
@@ -2029,6 +2138,19 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
         ops.push({
           op: 'remove_group',
           groupId,
+          reason
+        });
+      }
+      continue;
+    }
+
+    if (op === 'deactivate_axis') {
+      const axis = raw.axis;
+      const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
+      if ((axis === 'C' || axis === 'O') && reason.length > 0) {
+        ops.push({
+          op: 'deactivate_axis',
+          axis,
           reason
         });
       }
@@ -2119,7 +2241,12 @@ RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
 3. \`conceptEn\` et \`freeTermsEn\` doivent être STRICTEMENT en anglais biomédical (sans accents français, sans balises [Mesh]/[TiAb] ni guillemets/astérisques).
 4. Ne fabrique jamais de descripteur [Mesh] : utilise \`broaderMeshRoot\` (racine anglaise) ou \`freeTermsEn\`.
 5. Pour les champs non applicables à une opération, passe \`null\`.
-6. Tiens compte de la volumétrie PubMed : si le volume est très bas (< 15 notices), ne resserre pas davantage l'équation ; si le volume est élevé (> 2 500 notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une suppression bloquée.
+6. Tiens compte de la volumétrie PubMed et des seuils stricts de \`deactivate_axis\` :
+   - \`deactivate_axis\` sur l'axe \`O\` (Critère de jugement) : autorisé lorsque l'axe \`O\` est trop restrictif selon Cochrane et que le volume est \`< 2 500\` notices (les groupes de \`O\` sont préservés de façon réversible).
+   - \`deactivate_axis\` sur l'axe \`C\` (Comparateur) : autorisé UNIQUEMENT en silence documentaire (\`vol < 25\` notices) ou si l'axe \`C\` ne contient que des comparateurs passifs.
+   - \`deactivate_axis\` sur \`P\` ou \`I\` : STRICTEMENT INTERDIT.
+   - Si un synonyme libre trop large génère du bruit, utilise \`remove_synonyms\` sur le \`groupId\` concerné (sans jamais vider le groupe ni retirer la DCI canonique d'un groupe \`drug_inn\`).
+   - Si le volume est très bas (\`< 15\` notices), ne resserre pas davantage l'équation ; si le volume est élevé (\`> 2 500\` notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une opération bloquée.
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}
 
@@ -2568,6 +2695,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
    - Classer également en "maybe" toute étude dont l'intervention, la population ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
+   - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") ni un protocole d'essai / fiche de registre sans résultats cliniques publiés ("Study protocol", "Rationale and design for...", "Trial Registry Record") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
 3. STATUT "excluded" :
    - À n'utiliser QUE lorsqu'une cause d'inéligibilité formelle et certaine est explicitement établie dès le titre, le résumé, les types de publication ou les descripteurs MeSH :
      * modèle exclusivement animal, cellulaire, in vitro ou in silico sans données cliniques humaines ;
@@ -2575,7 +2703,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
      * intervention ou exposition hors sujet manifeste sans lien avec l'axe I/E ;
      * comparateur incompatible lorsque l'axe C impose une comparaison exclusive explicitement contredite ;
      * critère de jugement exclusivement hors périmètre lorsque l'abstract rapporte uniquement d'autres mesures sans lien clinique ;
-     * plan d'étude inéligible sans données originales ni synthèse exploitable (protocole d'essai en cours sans résultats, enregistrement ClinicalTrials/ICTRP seul, commentaire/éditorial/erratum, cas clinique isolé hors série).
+     * plan d'étude inéligible sans données originales ni synthèse exploitable (protocole d'essai en cours sans résultats, enregistrement ClinicalTrials/ICTRP seul, revue narrative de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai — y compris sur une question observationnelle PECO —, commentaire/opinion/éditorial/lettre/recommandation/erratum, cas clinique isolé hors série). Ne JAMAIS classer une revue narrative, un éditorial ou une recommandation en "included".
 
 TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
 - Si et UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés normalisées :
@@ -2799,7 +2927,7 @@ export async function aiNormalizePicoConcepts(
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'fast');
+  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
   const axesBlock = activeAxes
     .map((a) => `- ${a.key.toUpperCase()} : "${a.text.trim()}"`)
     .join('\n');
@@ -2808,21 +2936,21 @@ export async function aiNormalizePicoConcepts(
 Décompose chaque axe PICO/PECO fourni en concepts biomédicaux atomiques prêts pour la validation officielle HeTOP (français court) et NCBI Entrez db=mesh (anglais).
 Règles méthodologiques PRISMA / Cochrane impératives :
 1. Pour chaque concept atomique, renvoie :
-   - "conceptFr" : terme médical français court (1 à 4 mots maximum, sans phrase narrative ni posologie) adapté à HeTOP.
+   - "conceptFr" : terme médical français court (1 à 4 mots maximum, sans phrase narrative, sans posologie ni glose inventée entre parenthèses) adapté à HeTOP.
    - "conceptEn" : concept biomédical STRICTEMENT EN ANGLAIS canonique (sans balises [Mesh]/[tiab] ni opérateurs booléens, jamais de mot français ni d'accent) adapté à NCBI Entrez.
    - "broaderMeshRoot" : racine nosologique ou thérapeutique canonique anglaise si le concept comporte des qualificatifs, sinon null.
    - "kind" : OBLIGATOIRE parmi ['condition', 'demographic', 'drug_class', 'drug_inn', 'procedure', 'outcome'] :
-     * 'condition' pour chaque pathologie, syndrome ou comorbidité clinique distincte (1 concept atomique par entité nosologique)
-     * 'demographic' pour tout critère d'âge ou caractéristique démographique explicite (sans émettre de check tag générique non demandé)
+     * 'condition' pour chaque pathologie, syndrome, comorbidité ou état physiologique clinique ciblé (ex. ménopause, grossesse ; 1 concept atomique par entité)
+     * 'demographic' pour tout critère d'âge ou caractéristique démographique générique explicite (sans émettre de check tag générique non demandé)
      * 'drug_class' pour une classe pharmacologique ou thérapeutique générale
      * 'drug_inn' pour chaque substance active / DCI individuelle, traduite en DCI OMS anglaise canonique
      * 'procedure' pour tout acte, chirurgie, thérapie non pharmacologique ou dispositif médical
      * 'outcome' pour chaque critère de jugement clinique ou de sécurité distinct
    - "synonymsTiab" : 1 à 5 synonymes ou abréviations STRICTEMENT EN ANGLAIS (sans français ni accents) utiles en texte libre [tiab].
 ${ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES}
-2. Axe P : sépare chaque pathologie distincte en un concept 'condition' dédié. Si un critère démographique explicite est mentionné, classe-le en kind 'demographic' avec sa désignation MeSH anglaise canonique, sans émettre de check tag générique non demandé.
-3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure').
-4. Axe O : sépare chaque critère de jugement distinct en un concept atomique dédié ('outcome').
+2. Axe P : sépare chaque pathologie ou état clinique distinct en un concept 'condition' dédié. Si un critère démographique générique explicite est mentionné (ex. âge), classe-le en kind 'demographic' avec sa désignation MeSH anglaise canonique, sans émettre de check tag générique non demandé.
+3. Axes I et C : extrais séparément la classe thérapeutique ('drug_class') et chaque substance active / DCI nommée ('drug_inn'), ou la procédure/dispositif spécifique ('procedure'). INTERDICTION STRICTE d'émettre un modificateur isolé de voie d'administration, durée, dose ou modalité ("voie orale", "oral", "intravenous", "chronic exposure", "long-term", "high-dose") comme concept atomique autonome (il créerait un groupe OR parasite). Ne jamais inventer de DCI ou d'exemple non cité dans l'axe.
+4. Axe O : préserve et sépare OBLIGATOIREMENT tous les critères de jugement distincts (primaires et secondaires, efficacité et tolérance) en un concept atomique dédié ('outcome') chacun, sans en omettre aucun.
 5. Clauses d'exclusion dans un axe positif (P, I, C, O) : toute clause d'exclusion clinique résiduelle formulée dans un axe positif relève du dépouillement et doit être strictement ignorée ; ne jamais la transformer en concept 'condition' ni en aucun concept atomique d'inclusion.
 6. Pour tout axe non fourni dans la demande, renvoie null.
 Réponds EXCLUSIVEMENT en JSON conforme au schéma.`;
@@ -2836,13 +2964,13 @@ ${axesBlock}`;
       {
         apiKey: cleanKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('fast', primaryModel),
+        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA,
-        reasoningEffort: 'minimal',
+        reasoningEffort: 'low',
         maxCompletionTokens: 4096,
-        timeoutMs: 35000
+        timeoutMs: 45000
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
     );
@@ -3044,12 +3172,20 @@ export function inferStudyDesignFromText(
     recordKind === 'trial_registry' ||
     isTrialRegistryOrProtocolRecord({
       ...recordMeta,
+      title: recordMeta?.title ?? title,
       recordKind: recordKind ?? recordMeta?.recordKind,
       publicationTypes: publicationTypes ?? recordMeta?.publicationTypes
     })
   ) {
     return 'trial_registry';
   }
+
+  const combined = `${title} ${abstract}`.toLowerCase();
+  const isSystematicReviewText =
+    /\b(?:systematic\s+review|meta-analysis|meta\s+analysis|umbrella\s+review|scoping\s+review|prospero)\b/.test(
+      combined
+    );
+
   if (publicationTypes && publicationTypes.length > 0) {
     const normalizedTypes = new Set(
       publicationTypes.map(pt => pt.trim().toLowerCase()).filter(Boolean)
@@ -3066,7 +3202,8 @@ export function inferStudyDesignFromText(
     if (
       normalizedTypes.has('systematic review') ||
       normalizedTypes.has('meta-analysis') ||
-      normalizedTypes.has('network meta-analysis')
+      normalizedTypes.has('network meta-analysis') ||
+      isSystematicReviewText
     ) {
       return 'review';
     }
@@ -3082,7 +3219,10 @@ export function inferStudyDesignFromText(
     if (
       normalizedTypes.has('observational study') ||
       normalizedTypes.has('comparative study') ||
-      normalizedTypes.has('multicenter study')
+      normalizedTypes.has('multicenter study') ||
+      normalizedTypes.has('clinical trial, phase ii') ||
+      normalizedTypes.has('clinical trial, phase i') ||
+      normalizedTypes.has('clinical trial, phase i/ii')
     ) {
       return 'observational';
     }
@@ -3101,14 +3241,21 @@ export function inferStudyDesignFromText(
     }
   }
 
-  const combined = `${title} ${abstract}`.toLowerCase();
-  if (/\b(?:systematic\s+review|meta-analysis|meta\s+analysis|umbrella\s+review|scoping\s+review|prospero)\b/.test(combined)) {
+  if (isSystematicReviewText) {
     return 'review';
   }
-  if (/\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|clinical\s+trial|rct)\b/.test(combined)) {
+  const hasExplicitNonRandomized = /\b(?:non[\s-]+randomi[sz]ed|unrandomi[sz]ed)\b/.test(combined);
+  if (
+    !hasExplicitNonRandomized &&
+    /\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|rct)\b/.test(combined)
+  ) {
     return 'rct';
   }
-  if (/\b(?:cohort|retrospective|case-control|cross-sectional|observational|registry|real-world)\b/.test(combined)) {
+  if (
+    /\b(?:cohort|retrospective|prospective\s+study|case-control|cross-sectional|observational|registry|real-world|phase\s*(?:ii|2|i\/ii|1\/2)\b|feasibility|pilot\s+study|single[\s-]arm|open[\s-]label|non[\s-]randomi[sz]ed|longitudinal|quasi[\s-]experimental|clinical\s+trial)\b/.test(
+      combined
+    )
+  ) {
     return 'observational';
   }
   return 'other';
@@ -3241,7 +3388,8 @@ CRITÈRES DÉTAILLÉS DE COTATION PAR DOMAINE (VALEURS AUTORISÉES : "low", "mod
 
 CLASSIFICATION DU PLAN D'ÉTUDE ("studyDesign") :
 - Valeurs autorisées : "rct", "observational", "review", "other".
-- Identifier "rct" pour tout essai contrôlé randomisé ; "observational" pour cohorte, cas-témoins, transversale ou pharmacovigilance ; "review" pour revue systématique / méta-analyse ; "other" sinon.
+- Identifier "rct" pour tout essai contrôlé randomisé ; "observational" pour cohorte rétrospective ou prospective, cas-témoins, transversale, pharmacovigilance, essai phase II / I-II non randomisé, étude monobras/ouverte, étude de faisabilité/pilote ou quasi-expérimentale (grille ROBINS-I / JBI) ; "review" pour revue systématique / méta-analyse.
+- Réserver strictement "other" aux revues narratives, éditoriaux, lettres, commentaires ou recommandations cliniques (ne JAMAIS classer en "other" un essai phase II, une étude de faisabilité ou une cohorte rétrospective).
 
 EXIGENCE DE JUSTIFICATION & CONTRAT DE SORTIE JSON :
 - Dans "justification", rédige exactement 1 phrase concise en français citant exclusivement les éléments factuels présents dans le résumé (ou précisant les domaines non documentés).

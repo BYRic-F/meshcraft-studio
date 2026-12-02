@@ -241,6 +241,7 @@ export function computeProsperoSourceFingerprint(params: {
 
 export function isPecoExposureReview(settings?: PipelineSettings): boolean {
   if (settings?.approach === 'peco') return true;
+  if (settings?.approach === 'pico') return false;
   const quals = settings?.qualifications;
   if (!quals) return false;
   const iRole = quals.i?.axisRole;
@@ -258,6 +259,28 @@ export function isPecoExposureReview(settings?: PipelineSettings): boolean {
   );
 }
 
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isDescriptorPresentInPubMedQuery(descriptor: string, pubmedQuery: string): boolean {
+  const cleanDesc = descriptor.trim();
+  const cleanQuery = pubmedQuery.trim();
+  if (!cleanDesc || !cleanQuery) return true;
+  const escaped = escapeRegExpLiteral(cleanDesc);
+  const meshPattern = new RegExp(`"${escaped}"(?:\\s*\\[(?:mesh|majr)(?::noexp)?\\]|\\/)`, 'i');
+  return meshPattern.test(cleanQuery);
+}
+
+const EXPLICIT_NO_COMPARATOR_RE =
+  /^(?:aucun(?:\s+comparateur|\s+contr[ôo]le)?|pas\s+de\s+(?:comparateur|contr[ôo]le)|sans\s+(?:comparateur|contr[ôo]le)|no\s+(?:comparator|control)s?|none(?:\s+specified)?|n\/a|non\s+applicable|sans\s+objet)$/i;
+
+function isExplicitNoComparatorText(rawText?: string): boolean {
+  const clean = (rawText || '').trim();
+  if (!clean) return true;
+  return EXPLICIT_NO_COMPARATOR_RE.test(clean);
+}
+
 function dedupeOrderedStrings(items: readonly string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -273,14 +296,49 @@ function dedupeOrderedStrings(items: readonly string[]): string[] {
   return out;
 }
 
+function getCochraneExcludedOnlyDescriptors(block: MappedBlock): Set<string> {
+  const excludedOnly = new Set<string>();
+  const groups = block.structuredAxis?.groups;
+  if (!groups || groups.length === 0) return excludedOnly;
+
+  const activeDescs = new Set<string>();
+  const excludedDescs = new Set<string>();
+  for (const g of groups) {
+    for (const d of g.meshDescriptors || []) {
+      const norm = d.trim().toLowerCase();
+      if (!norm) continue;
+      if (g.excludedByCochraneDefault) {
+        excludedDescs.add(norm);
+      } else {
+        activeDescs.add(norm);
+      }
+    }
+  }
+  for (const norm of excludedDescs) {
+    if (!activeDescs.has(norm)) {
+      excludedOnly.add(norm);
+    }
+  }
+  return excludedOnly;
+}
+
+interface ExtractDescriptorsOptions {
+  readonly activePico?: PipelineSettings['activePico'];
+  readonly pubmedQuery?: string;
+  readonly requireActiveAndInQuery?: boolean;
+}
+
 function extractValidatedDescriptorsFromBlocks(
   blocks: readonly MappedBlock[],
-  targetAxis?: 'P' | 'I' | 'C' | 'O'
+  targetAxis?: 'P' | 'I' | 'C' | 'O',
+  options?: ExtractDescriptorsOptions
 ): string[] {
   const isOfficialMeshId = (id?: string): boolean =>
     Boolean(id && /^D\d+$/i.test(id.trim()));
   const isPlaceholderMeshId = (id?: string): boolean =>
     !id || /^(?:concept-|custom$)/i.test(id.trim());
+  const requireParity = Boolean(options?.requireActiveAndInQuery);
+  const pubmedQuery = (options?.pubmedQuery || '').trim();
 
   const collected: string[] = [];
   for (const block of blocks) {
@@ -289,10 +347,21 @@ function extractValidatedDescriptorsFromBlocks(
     if (axisUpper === 'NOT') continue;
     if (targetAxis && axisUpper !== targetAxis) continue;
 
+    if (requireParity && options?.activePico) {
+      const axisKey = axisUpper.toLowerCase() as 'p' | 'i' | 'c' | 'o';
+      if (options.activePico[axisKey] === false) continue;
+    }
+    if (requireParity && block.structuredAxis && block.structuredAxis.active === false) {
+      continue;
+    }
+
+    const excludedOnly = getCochraneExcludedOnlyDescriptors(block);
+
     if (Array.isArray(block.descriptors) && block.descriptors.length > 0) {
       for (const desc of block.descriptors) {
         const label = (desc?.descriptor || '').trim();
         if (!label || /^concept-libre$/i.test(label)) continue;
+        if (excludedOnly.has(label.toLowerCase())) continue;
         const meshId = (desc?.meshId || '').trim();
         if (!targetAxis) {
           // Section 12.3 & PDF : exiger strictement un descripteur officiel NLM Dxxxxxx
@@ -300,16 +369,24 @@ function extractValidatedDescriptorsFromBlocks(
         } else if (isPlaceholderMeshId(meshId)) {
           continue;
         }
+        if (requireParity && pubmedQuery && !isDescriptorPresentInPubMedQuery(label, pubmedQuery)) {
+          continue;
+        }
         collected.push(label);
       }
     } else if (block.descriptor && !/^concept-libre$/i.test(block.descriptor.trim())) {
+      const label = block.descriptor.trim();
+      if (excludedOnly.has(label.toLowerCase())) continue;
       const blockMeshId = (block.meshId || '').trim();
       if (!targetAxis) {
         if (!isOfficialMeshId(blockMeshId)) continue;
       } else if (isPlaceholderMeshId(blockMeshId)) {
         continue;
       }
-      collected.push(block.descriptor.trim());
+      if (requireParity && pubmedQuery && !isDescriptorPresentInPubMedQuery(label, pubmedQuery)) {
+        continue;
+      }
+      collected.push(label);
     }
   }
   return dedupeOrderedStrings(collected);
@@ -353,9 +430,14 @@ export function buildDeterministicProsperoData(
   const defaultConditionTags = extractValidatedDescriptorsFromBlocks(blocks, 'P');
   const defaultInterventionTags = extractValidatedDescriptorsFromBlocks(blocks, 'I');
   const defaultComparatorTags = extractValidatedDescriptorsFromBlocks(blocks, 'C');
-  const meshHeadings = extractValidatedDescriptorsFromBlocks(blocks);
+  const parityOpts: ExtractDescriptorsOptions = {
+    activePico: settings?.activePico,
+    pubmedQuery,
+    requireActiveAndInQuery: true
+  };
+  const meshHeadings = extractValidatedDescriptorsFromBlocks(blocks, undefined, parityOpts);
 
-  const hasComparator = (pico.c || '').trim().length > 0;
+  const hasComparator = Boolean((pico.c || '').trim()) && !isExplicitNoComparatorText(pico.c);
   const comparatorMode = hasComparator
     ? 'This review compares intervention(s) with a control or other intervention(s)'
     : 'This review does not have any comparator(s) or control(s)';
@@ -368,9 +450,11 @@ export function buildDeterministicProsperoData(
       ? ['Non-randomised studies']
       : ['Randomised studies', 'Non-randomised studies'];
 
+  const activeQueryConditionTags = extractValidatedDescriptorsFromBlocks(blocks, 'P', parityOpts);
+  const activeQueryInterventionTags = extractValidatedDescriptorsFromBlocks(blocks, 'I', parityOpts);
   const antecedentTermsList = dedupeOrderedStrings([
-    ...defaultConditionTags.slice(0, 3),
-    ...defaultInterventionTags.slice(0, 3)
+    ...activeQueryConditionTags.slice(0, 3),
+    ...activeQueryInterventionTags.slice(0, 3)
   ]);
   const antecedentQueryTerms =
     antecedentTermsList.length > 0
@@ -613,12 +697,12 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - reviewObjectives (10-160 words): strictly state the objective corresponding to the PICO/PECO focus and stated outcome only; do NOT add unstated safety or subgroup objectives. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator" or "compared with no specified comparator" - formulate directly as "To evaluate the association between [E] and [O] in [P]" (for observational/exposure PECO reviews) or "To evaluate the effect of [I] on [O] in [P]".
    - topicTags: at least 3 specific English indexing terms, NO acronyms, do NOT repeat the provided MeSH headings or PICO tags verbatim.
    - populationInclusion (5-180 words) and populationExclusion (0-180 words): MANDATORY PRIORITY RULE - faithfully translate P into populationInclusion, and ALWAYS extract, translate into English, and place in populationExclusion (or interventionExclusion if it excludes a therapy/exposure) EVERY explicit exclusion clause expressed in Population (P) via negation markers ("hors", "sauf", "excluant", "à l'exclusion de", "sans", "excluding", "except", "without", including parenthetical exclusions such as "(hors insuffisance rénale sévère)") OR present in Formal Exclusions (NOT). NEVER drop an exclusion from P or NOT, and NEVER invent extra exclusions absent from P or NOT.
-   - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only; return "" if no specific exclusion or if no comparator is defined.
+   - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only. Whenever Comparator (C) specifies any comparator, control, placebo, usual care, or reference/unexposed group (including in PECO reviews), translate it faithfully into English in comparatorInclusion. Return "" in comparatorInclusion ONLY if Comparator (C) is empty ("None specified") or explicitly states that there is no comparator. Return "" in Exclusion fields when no specific exclusion is stated.
    - studyDesignIncluded (0-220 words): strictly consistent with the provided "Study designs planned" field in the user input without inventing crossover or period rules.
    - studyDesignExcluded (<= 110 words; hard limit 0-150): aligned with PRISMA Section B (exclude preclinical animal/in vitro models, editorials, isolated conference abstracts without full report, protocols without results).
    - context (5-200 words; limit 5-250): return ONLY a single clean copyable English sentence (e.g., "Studies conducted in any country, healthcare setting, or care level will be eligible."), WITHOUT any "[Default: ...]" meta-prefix or bracketed instruction.
-   - mainOutcomes (5-220 words; limit 5-250): translate EXCLUSIVELY the primary outcome entered in picoInputs.o (even if axis O was unchecked in the search equation) + neutral placeholders "[Measurement instrument(s): to be specified]", "[Time point(s): to be specified]", "[Effect measure: e.g., RR, OR, MD, SMD - to be confirmed]". STRICT PROHIBITION on adding any secondary outcomes (responder rate, adverse events, discontinuation, quality of life, etc.).
-   - additionalOutcomes (0-300 words): NEVER invent secondary clinical outcomes (intensity, duration, quality of life, adverse events, etc.). Return "" (empty optional field) unless distinct secondary outcomes were explicitly written in picoInputs.o, or at most "[Optional - to be completed by the review team if secondary outcomes are planned]".
+   - mainOutcomes (5-220 words; limit 5-250): translate the primary outcome (or co-primary outcomes) explicitly entered in picoInputs.o (even if axis O was unchecked in the search equation) + neutral placeholders "[Measurement instrument(s): to be specified]", "[Time point(s): to be specified]", "[Effect measure: e.g., RR, OR, MD, SMD - to be confirmed]". STRICT PROHIBITION on inventing any unstated secondary outcomes absent from picoInputs.o.
+   - additionalOutcomes (0-300 words): when picoInputs.o lists multiple distinct outcomes (e.g., separated by commas, semicolons, or "et"/"and"), you MUST translate and list ALL remaining explicit outcomes from picoInputs.o here so ZERO stated outcomes are dropped. NEVER invent outcomes absent from picoInputs.o. Return "" ONLY if picoInputs.o specifies a single outcome.
 5. Respond ONLY with valid JSON matching the strict schema.`;
 
   const prompt = `INPUT PROTOCOL DATA (from MeSHcraft Studio):
@@ -724,6 +808,25 @@ Generate the complete English PROSPERO registration draft JSON.`;
 }
 
 /**
+ * Résout le statut effectif du radio Comparator en garantissant la cohérence avec `comparatorInclusion`
+ * (bascule automatiquement sur "does not have any comparator(s)" si le brouillon IA laisse le champ vide).
+ */
+export function resolveEffectiveProsperoComparatorMode(
+  deterministic: DeterministicProsperoData,
+  aiDraft?: ProsperoDraftRecord | null
+): { readonly hasComparator: boolean; readonly comparatorMode: string } {
+  const effectiveHasComparator =
+    deterministic.section2.hasComparator &&
+    (!aiDraft || aiDraft.fields.comparatorInclusion.trim().length > 0);
+  return {
+    hasComparator: effectiveHasComparator,
+    comparatorMode: effectiveHasComparator
+      ? 'This review compares intervention(s) with a control or other intervention(s)'
+      : 'This review does not have any comparator(s) or control(s)'
+  };
+}
+
+/**
  * Exporte le guide complet d'enregistrement PROSPERO 2025/2026 au format Markdown (Sections 1 à 12).
  */
 export function exportProsperoMarkdown(
@@ -731,6 +834,7 @@ export function exportProsperoMarkdown(
   aiDraft?: ProsperoDraftRecord | null
 ): string {
   const f = aiDraft?.fields;
+  const effectiveComparator = resolveEffectiveProsperoComparatorMode(deterministic, aiDraft);
   const conditionTags =
     f && f.conditionTags.length > 0
       ? f.conditionTags
@@ -765,8 +869,8 @@ export function exportProsperoMarkdown(
     `- **Intervention / Exposure (tags)**: ${interventionTags.length > 0 ? interventionTags.join(', ') : '[None]'}`,
     `- **Intervention / Exposure (Inclusion)**: ${f?.interventionInclusion || '[To be completed]'}`,
     `- **Intervention / Exposure (Exclusion)**: ${f?.interventionExclusion || '[None / To be completed]'}`,
-    `- **Comparator mode**: ${deterministic.section2.comparatorMode}`,
-    ...(deterministic.section2.hasComparator
+    `- **Comparator mode**: ${effectiveComparator.comparatorMode}`,
+    ...(effectiveComparator.hasComparator
       ? [
           `- **Comparator (tags)**: ${comparatorTags.length > 0 ? comparatorTags.join(', ') : '[None]'}`,
           `- **Comparator (Inclusion)**: ${f?.comparatorInclusion || '[To be completed]'}`,
