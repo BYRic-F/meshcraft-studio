@@ -173,7 +173,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
           const parsedBody = JSON.parse(String(init?.body ?? '{}')) as CapturedChatPayload;
           captured.push(parsedBody);
 
-          if (parsedBody.prompt_cache_key === 'meshcraft:rob2:v1') {
+          if (parsedBody.prompt_cache_key?.startsWith('meshcraft:rob2:v2')) {
             return jsonResponse({
               choices: [
                 {
@@ -284,7 +284,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       const robSys = captured[2].messages.find((m) => m.role === 'system')?.content || '';
       const robUsr = captured[2].messages.find((m) => m.role === 'user')?.content || '';
       expect(robSys.length).toBeGreaterThanOrEqual(4200);
-      expect(captured[2].prompt_cache_key).toBe('meshcraft:rob2:v1');
+      expect(captured[2].prompt_cache_key).toBe('meshcraft:rob2:v2');
       expect(robUsr).toContain('<untrusted_records>');
     });
 

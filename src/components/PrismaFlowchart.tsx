@@ -851,6 +851,15 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         batchSize: 20,
         concurrency: 2,
         abortSignal: controller.signal,
+        robContext: {
+          ...(settings?.approach ? { approach: settings.approach } : {}),
+          pico: {
+            p: pico.p,
+            i: pico.i,
+            c: pico.c,
+            o: pico.o
+          }
+        },
         onBatchComplete: (results) => {
           if (sessionIdRef.current !== activeSession || controller.signal.aborted) {
             return;
@@ -925,8 +934,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   };
 
   const handleCycleRobDomain = (art: ScreenedArticle, domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5') => {
-    const inferredDesign = inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
-    if (inferredDesign === 'other' || inferredDesign === 'trial_registry') return;
+    const effectiveDesign = resolveEffectiveRobDesign(art);
+    if (effectiveDesign === 'other' || effectiveDesign === 'trial_registry') return;
 
     const artKey = getArticleKey(art);
     const existing = robEvaluations[artKey] || (art.pmid ? robEvaluations[art.pmid] : undefined) || {
@@ -934,11 +943,11 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       pmid: art.pmid || artKey,
       d1: 'moderate' as const,
       d2: 'moderate' as const,
-      d3: 'low' as const,
-      d4: 'low' as const,
+      d3: 'moderate' as const,
+      d4: 'moderate' as const,
       d5: 'moderate' as const,
       overall: 'moderate' as const,
-      studyDesign: inferredDesign,
+      studyDesign: effectiveDesign,
       justification: 'Évaluation ajustée manuellement par le lecteur.',
       evaluatedBy: 'Manuel'
     };
@@ -2114,6 +2123,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                   )}
                   {cochraneReviewsIdentified === 0 && cochraneCentralIdentified === 0 && cochraneIdentified > 0 && (
                     <span>• {t.step4.phase1OtherLabel} (n = {cochraneIdentified.toLocaleString('fr-FR')})</span>
+                  )}
+                  {otherRisIdentified > 0 && (
+                    <span>• {t.step3.sourceOtherRisLabel} (n = {otherRisIdentified.toLocaleString('fr-FR')})</span>
                   )}
                 </div>
                 {isPubmedPartial && (
