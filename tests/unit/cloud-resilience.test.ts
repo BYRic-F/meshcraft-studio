@@ -633,7 +633,11 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         })
       );
 
-      const articles = makeSampleArticles(2, 81000001);
+      const articles = makeSampleArticles(2, 81000001).map((a, idx) =>
+        idx === 0
+          ? { ...a, abstract: `${a.abstract} Registered prospectively at NCT01234567 with intention-to-treat analysis.` }
+          : a
+      );
       const evaluations = await aiEvaluateBatchRoB2(articles);
 
       expect(capturedBody.model).toBe('gpt-5-mini');

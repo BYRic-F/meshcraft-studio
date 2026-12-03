@@ -1465,7 +1465,9 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(csv).not.toContain('Population & Exposition');
 
       const md = exportReadingMatrixMarkdown(rowsWithMaybe);
-      expect(md).toContain('| Référence | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | Risque de biais |');
+      expect(md).toContain(
+        '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |'
+      );
       expect(md).toContain('34567890');
       expect(md).not.toContain('Population & Exposition');
       expect(md).not.toMatch(/[🟢🟡🔴⚪]/u);

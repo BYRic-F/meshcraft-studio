@@ -123,6 +123,11 @@ export interface ReadingMatrixRow {
   readonly studyDesignLabel: string;
   readonly abstractSummary: string;
   readonly riskOfBiasOverall: 'low' | 'moderate' | 'high' | 'unassessed' | 'na';
+  readonly robD1?: 'low' | 'moderate' | 'high';
+  readonly robD2?: 'low' | 'moderate' | 'high';
+  readonly robD3?: 'low' | 'moderate' | 'high';
+  readonly robD4?: 'low' | 'moderate' | 'high';
+  readonly robD5?: 'low' | 'moderate' | 'high';
   readonly limitationsAndNotes: string;
 }
 
@@ -655,7 +660,9 @@ function formatRobFrenchLabel(level: ReadingMatrixRow['riskOfBiasOverall']): str
 function buildPerStudyAbstractSummary(art: ScreenedArticle): string {
   const snippet = (art.evidenceSnippet || '').trim();
   const isGenericNote =
-    /^(Inclus manuellement par le lecteur|Retenu manuellement pour vérification|Validé par double lecture humaine)/i.test(snippet);
+    /^(Inclus manuellement par le lecteur|Retenu manuellement pour vérification|Validé par double lecture humaine|Conforme aux critères P[IE]CO|Résumé absent dans la notice|Information partielle au résumé|Conflit ou incertitude sur Rayyan)/i.test(
+      snippet
+    );
   if (snippet && !isGenericNote) {
     return snippet;
   }
@@ -705,12 +712,12 @@ export function buildReadingMatrixRows(
     const year = extractYearFromPubDate(art.pubDate);
     const screeningStatus: 'included' | 'maybe' = art.status === 'maybe' ? 'maybe' : 'included';
     const abstractSummary = buildPerStudyAbstractSummary(art);
-    const robLevel: ReadingMatrixRow['riskOfBiasOverall'] =
-      studyDesign === 'other' || studyDesign === 'trial_registry'
-        ? 'na'
-        : rob
-          ? rob.overall
-          : 'unassessed';
+    const isEligibleRobDesign = studyDesign !== 'other' && studyDesign !== 'trial_registry';
+    const robLevel: ReadingMatrixRow['riskOfBiasOverall'] = !isEligibleRobDesign
+      ? 'na'
+      : rob
+        ? rob.overall
+        : 'unassessed';
     const notes =
       studyDesign === 'trial_registry'
         ? 'Registre / protocole d\'essai sans résultats publiés (hors grille RoB)'
@@ -738,13 +745,41 @@ export function buildReadingMatrixRows(
       studyDesignLabel: getStudyDesignFrenchLabel(studyDesign),
       abstractSummary,
       riskOfBiasOverall: robLevel,
+      ...(isEligibleRobDesign && rob
+        ? {
+            robD1: rob.d1,
+            robD2: rob.d2,
+            robD3: rob.d3,
+            robD4: rob.d4,
+            robD5: rob.d5
+          }
+        : {}),
       limitationsAndNotes: notes
     };
   });
 }
 
+function formatRobDomainCell(
+  overall: ReadingMatrixRow['riskOfBiasOverall'],
+  domain?: 'low' | 'moderate' | 'high'
+): string {
+  if (overall === 'na') return 'Hors grille (N/A)';
+  if (!domain) return 'Non évalué';
+  return formatRobFrenchLabel(domain);
+}
+
+function formatRobDomainsCompact(row: ReadingMatrixRow): string {
+  if (row.riskOfBiasOverall === 'na') return 'Hors grille (N/A)';
+  if (!row.robD1 && !row.robD2 && !row.robD3 && !row.robD4 && !row.robD5) {
+    return 'Non évalué';
+  }
+  const fmtShort = (val?: 'low' | 'moderate' | 'high') =>
+    val === 'low' ? 'Faible' : val === 'moderate' ? 'Modéré' : val === 'high' ? 'Élevé' : '—';
+  return `D1:${fmtShort(row.robD1)} / D2:${fmtShort(row.robD2)} / D3:${fmtShort(row.robD3)} / D4:${fmtShort(row.robD4)} / D5:${fmtShort(row.robD5)}`;
+}
+
 /**
- * Exporte la Matrice de Synthèse au format CSV compatible Excel (avec BOM UTF-8).
+ * Exporte la Matrice de Synthèse au format CSV compatible Excel (avec BOM UTF-8), incluant les domaines RoB D1–D5.
  */
 export function exportReadingMatrixCsv(rows: readonly ReadingMatrixRow[]): string {
   const headers = [
@@ -756,7 +791,12 @@ export function exportReadingMatrixCsv(rows: readonly ReadingMatrixRow[]): strin
     'Plan d\'étude',
     'Statut',
     'Synthèse titre/résumé',
-    'Risque de biais',
+    'RoB D1',
+    'RoB D2',
+    'RoB D3',
+    'RoB D4',
+    'RoB D5',
+    'Risque de biais global',
     'Notes méthodologiques'
   ].map(escapeCsvCell).join(',');
 
@@ -769,6 +809,11 @@ export function exportReadingMatrixCsv(rows: readonly ReadingMatrixRow[]): strin
     escapeCsvCell(r.studyDesignLabel),
     escapeCsvCell(r.screeningStatus === 'included' ? 'Incluse' : 'À vérifier'),
     escapeCsvCell(r.abstractSummary),
+    escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD1)),
+    escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD2)),
+    escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD3)),
+    escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD4)),
+    escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD5)),
     escapeCsvCell(formatRobFrenchLabel(r.riskOfBiasOverall)),
     escapeCsvCell(r.limitationsAndNotes)
   ].join(','));
@@ -799,16 +844,20 @@ export function exportReadingMatrixMarkdown(rows: readonly ReadingMatrixRow[]): 
   if (rows.length === 0) {
     return '_Aucune étude retenue dans la matrice de synthèse._';
   }
-  const header = '| Référence | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | Risque de biais |\n| :--- | :--- | :--- | :--- | :--- |';
+  const header =
+    '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |';
   const body = rows.map(r => {
     const cleanId = escapeMarkdownTableCell(r.identifierLabel);
+    const cleanSources = escapeMarkdownTableCell(r.sourcesLabel || 'PubMed');
     const cleanAuthorYear = escapeMarkdownTableCell(r.firstAuthorYear);
     const cleanJournal = escapeMarkdownTableCell(r.journal);
     const cleanDesign = escapeMarkdownTableCell(r.studyDesignLabel);
     const cleanStatus = escapeMarkdownTableCell(r.screeningStatus === 'included' ? 'Incluse' : 'À vérifier');
     const cleanSummary = escapeMarkdownTableCell(r.abstractSummary);
+    const cleanDomains = escapeMarkdownTableCell(formatRobDomainsCompact(r));
     const cleanRob = escapeMarkdownTableCell(formatRobFrenchLabel(r.riskOfBiasOverall));
-    return `| ${cleanId} | **${cleanAuthorYear}** (_${cleanJournal}_) | ${cleanDesign} · ${cleanStatus} | ${cleanSummary} | ${cleanRob} |`;
+    const cleanNotes = escapeMarkdownTableCell(r.limitationsAndNotes);
+    return `| ${cleanId} | ${cleanSources} | **${cleanAuthorYear}** (_${cleanJournal}_) | ${cleanDesign} · ${cleanStatus} | ${cleanSummary} | ${cleanDomains} | ${cleanRob} | ${cleanNotes} |`;
   }).join('\n');
 
   return `${header}\n${body}\n`;

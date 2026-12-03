@@ -2582,6 +2582,33 @@ export interface ScreeningContext {
 const STRUCTURED_SECTION_HEADING_RE =
   /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
 
+export const PROTOCOL_REGISTRY_MENTION_RE =
+  /\b(?:NCT\d{6,}|ISRCTN\d{5,}|EUCTR\d{4}-\d{6}-\d{2}|CRD\d{6,}|PROSPERO\s*(?:CRD)?\d{5,}|ACTRN\d{8,}|ChiCTR\d{6,}|DRKS\d{6,}|JPRN-[A-Za-z0-9]+|UMIN\d{6,}|RBR-[A-Za-z0-9]+)\b/gi;
+
+function appendMissingRegistryMentions(sourceText: string, compressedText: string, maxChars: number): string {
+  const sourceMatches = Array.from(sourceText.matchAll(PROTOCOL_REGISTRY_MENTION_RE)).map((m) => m[0].trim());
+  if (sourceMatches.length === 0) return compressedText;
+
+  const compressedLower = compressedText.toLowerCase();
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const id of sourceMatches) {
+    const key = id.toLowerCase();
+    if (!seen.has(key) && !compressedLower.includes(key)) {
+      seen.add(key);
+      missing.push(id);
+    }
+  }
+  if (missing.length === 0) return compressedText;
+
+  const suffix = ` [Registre: ${missing.slice(0, 2).join(', ')}]`;
+  if (compressedText.length + suffix.length <= maxChars) {
+    return `${compressedText}${suffix}`;
+  }
+  const allowedBase = Math.max(40, maxChars - suffix.length - 1);
+  return `${compressedText.slice(0, allowedBase).trimEnd()}…${suffix}`;
+}
+
 function findStructuredSectionMatches(text: string): RegExpMatchArray[] {
   const valid: RegExpMatchArray[] = [];
   for (const m of text.matchAll(STRUCTURED_SECTION_HEADING_RE)) {
@@ -2735,8 +2762,8 @@ export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): st
         .filter(Boolean)
         .join(sep);
 
-      if (assembled.length <= maxChars) return assembled;
-      return `${assembled.slice(0, maxChars - 1).trimEnd()}…`;
+      const bounded = assembled.length <= maxChars ? assembled : `${assembled.slice(0, maxChars - 1).trimEnd()}…`;
+      return appendMissingRegistryMentions(cleaned, bounded, maxChars);
     }
   }
 
@@ -2748,7 +2775,8 @@ export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): st
   const firstSpace = rawTail.indexOf(' ');
   const tail = firstSpace > 0 && firstSpace < 25 ? rawTail.slice(firstSpace + 1) : rawTail;
   const combined = `${head}${sep}${tail}`;
-  return combined.length <= maxChars ? combined : `${combined.slice(0, maxChars - 1).trimEnd()}…`;
+  const boundedFallback = combined.length <= maxChars ? combined : `${combined.slice(0, maxChars - 1).trimEnd()}…`;
+  return appendMissingRegistryMentions(cleaned, boundedFallback, maxChars);
 }
 
 /**
@@ -3557,6 +3585,83 @@ export function selectUnassessedRobBatch<
   return eligible;
 }
 
+export interface Rob2EvaluationContext {
+  readonly approach?: 'pico' | 'peco';
+  readonly pico?: {
+    readonly p?: string;
+    readonly i?: string;
+    readonly c?: string;
+    readonly o?: string;
+  };
+}
+
+/**
+ * Détecte si une notice est dépourvue de résumé exploitable pour une évaluation IA du risque de biais.
+ */
+export function hasMissingOrShortAbstractForRob(abstractText?: string): boolean {
+  if (!abstractText) return true;
+  const clean = abstractText.trim();
+  if (clean.length < 25) return true;
+  if (/aucun r[ée]sum[ée] disponible|no abstract available/i.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Vérifie de manière déterministe la présence d'un identifiant de protocole ou registre prospectif
+ * (NCT, ISRCTN, EUCTR, PROSPERO/CRD, ACTRN, ChiCTR, DRKS, JPRN, UMIN, RBR-) dans les identifiants ou le texte.
+ */
+export function hasProtocolOrRegistryIdentifier(article: {
+  readonly identifiers?: StudyIdentifiers;
+  readonly title?: string;
+  readonly abstract?: string;
+}): boolean {
+  if (article.identifiers?.registryIds && article.identifiers.registryIds.length > 0) {
+    return true;
+  }
+  const combined = `${article.title || ''} ${article.abstract || ''}`;
+  PROTOCOL_REGISTRY_MENTION_RE.lastIndex = 0;
+  return PROTOCOL_REGISTRY_MENTION_RE.test(combined);
+}
+
+function buildRobContextPromptSection(robContext?: Rob2EvaluationContext): {
+  readonly section: string;
+  readonly fingerprint: string;
+} {
+  if (!robContext) return { section: '', fingerprint: '' };
+  const approach = robContext.approach;
+  const p = (robContext.pico?.p || '').trim();
+  const i = (robContext.pico?.i || '').trim();
+  const c = (robContext.pico?.c || '').trim();
+  const o = (robContext.pico?.o || '').trim();
+
+  const lines: string[] = [];
+  if (approach) {
+    lines.push(
+      `- Cadre méthodologique de la revue : ${
+        approach === 'peco'
+          ? 'PECO (Étude observationnelle / Exposition)'
+          : 'PICO (Étude interventionnelle)'
+      }`
+    );
+  }
+  if (p) lines.push(`- Population cible (P) : ${JSON.stringify(p)}`);
+  if (i) lines.push(`- Intervention / Exposition cible (I/E) : ${JSON.stringify(i)}`);
+  if (c) lines.push(`- Comparateur (C) : ${JSON.stringify(c)}`);
+  if (o) {
+    lines.push(
+      `- Critère de jugement cible (O) : ${JSON.stringify(o)}`,
+      `  -> DIRECTIVE COCHRANE OUTCOME-SPECIFIC : évaluer impérativement D3 (données manquantes), D4 (mesure du critère : objectif comme mortalité/hospitalisation vs subjectif/auto-déclaré en ouvert) et D5 (sélection du résultat rapporté) spécifiquement par rapport à ce critère de jugement cible (O).`
+    );
+  }
+
+  if (lines.length === 0) return { section: '', fingerprint: '' };
+  const fingerprint = [approach || '', p.toLowerCase(), i.toLowerCase(), c.toLowerCase(), o.toLowerCase()].join('|');
+  return {
+    section: `\n\nCONTEXTE CLINIQUE DE LA REVUE (PICO/PECO) :\n${lines.join('\n')}`,
+    fingerprint
+  };
+}
+
 /**
  * Pré-évaluation par lots (Batch) du risque de biais Cochrane RoB 2 / ROBINS-I.
  * Routée strictement sur le tier 'batch' mini (aucune escalade vers gpt-4.1 ou gpt-4o).
@@ -3565,13 +3670,17 @@ export async function aiEvaluateBatchRoB2(
   articles: ReadonlyArray<{
     readonly id?: string;
     readonly pmid: string;
+    readonly doi?: string;
+    readonly url?: string;
+    readonly source?: string;
     readonly identifiers?: StudyIdentifiers;
     readonly recordKind?: StudyRecordKind;
     readonly title: string;
     readonly abstract: string;
     readonly publicationTypes?: readonly string[];
   }>,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  robContext?: Rob2EvaluationContext
 ): Promise<Map<string, Rob2ArticleEvaluation>> {
   if (abortSignal?.aborted) {
     throw createAbortError();
@@ -3639,12 +3748,18 @@ EXIGENCE DE JUSTIFICATION & CONTRAT DE SORTIE JSON :
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
 
+  const { section: robContextSection, fingerprint: robContextFp } = buildRobContextPromptSection(robContext);
+  const fullSystemPrompt = `${ROB2_STATIC_SYSTEM_PROMPT}${robContextSection}`;
+  const robPromptCacheKey = robContextFp
+    ? buildPromptCacheKey('meshcraft:rob2:v2', robContextFp)
+    : 'meshcraft:rob2:v2';
+
   const untrustedPayload = {
     studies: articles.map((art, idx) => ({
       idLot: String(idx + 1),
       referenceLabel: formatPrimaryIdentifierLabel(art),
       title: truncateUntrustedText(art.title, 250),
-      abstract: compressAbstractForLlm(truncateUntrustedText(art.abstract || '', 1500), 1200),
+      abstract: truncateUntrustedText(compressAbstractForLlm(art.abstract || '', 1200), 1300),
       publicationTypes: (art.publicationTypes || []).slice(0, 5)
     }))
   };
@@ -3661,13 +3776,13 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         apiKey: cleanKey,
         model: safeBatchPrimary,
         fallbackModels: safeBatchFallbacks,
-        systemPrompt: ROB2_STATIC_SYSTEM_PROMPT,
+        systemPrompt: fullSystemPrompt,
         prompt,
         jsonSchema: ROB2_JSON_SCHEMA,
         reasoningEffort: 'minimal',
         maxCompletionTokens: 4096,
         timeoutMs: 60000,
-        promptCacheKey: 'meshcraft:rob2:v1',
+        promptCacheKey: robPromptCacheKey,
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<unknown>(raw)
@@ -3736,12 +3851,6 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       }
     }
 
-    if (!matchedArticle) {
-      matchedArticle =
-        (items.length === articles.length ? articles[idx] : undefined) ||
-        (articles.length === 1 ? articles[0] : undefined);
-    }
-
     if (!matchedArticle) continue;
     const recordKey = getArticleKey(matchedArticle);
     const mapKey = matchedArticle.id?.trim() || matchedArticle.pmid?.trim() || recordKey;
@@ -3750,15 +3859,24 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       matchedArticle.title || '',
       matchedArticle.abstract || '',
       matchedArticle.publicationTypes,
-      matchedArticle.recordKind
+      matchedArticle.recordKind,
+      matchedArticle
     );
 
     const d1 = safeRating(item.d1);
     const d2 = safeRating(item.d2);
     const d3 = safeRating(item.d3);
     const d4 = safeRating(item.d4);
-    const d5 = safeRating(item.d5);
+    const d5Raw = safeRating(item.d5);
+    // Garde-fou déterministe D5 : un "low" sur la sélection du résultat rapporté requiert un identifiant de protocole/registre
+    const d5Downgraded = d5Raw === 'low' && !hasProtocolOrRegistryIdentifier(matchedArticle);
+    const d5: 'low' | 'moderate' | 'high' = d5Downgraded ? 'moderate' : d5Raw;
     const overall = computeCochraneOverallRating(d1, d2, d3, d4, d5);
+
+    const rawJustification =
+      typeof item.justification === 'string' && item.justification.trim().length > 0
+        ? item.justification.trim()
+        : "Pré-évaluation sur résumé (domaines non documentés cotés 'Modéré' à vérifier sur texte intégral)";
 
     resultMap.set(mapKey, {
       recordId: recordKey,
@@ -3770,9 +3888,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       d5,
       overall,
       studyDesign: safeDesign(item.studyDesign, fallbackDesign),
-      justification: typeof item.justification === 'string' && item.justification.trim().length > 0
-        ? item.justification.trim()
-        : "Pré-évaluation sur résumé (domaines non documentés cotés 'Modéré' à vérifier sur texte intégral)",
+      justification: rawJustification,
       evaluatedBy: resolvedEvaluatedBy
     });
   }
@@ -3787,6 +3903,9 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
 export interface Rob2BatchArticleInput {
   readonly id?: string;
   readonly pmid: string;
+  readonly doi?: string;
+  readonly url?: string;
+  readonly source?: string;
   readonly identifiers?: StudyIdentifiers;
   readonly recordKind?: StudyRecordKind;
   readonly title: string;
@@ -3814,9 +3933,10 @@ function isFatalAuthErrorMessage(err: unknown): boolean {
 }
 
 /**
- * Exécute l'évaluation RoB 2 par lots isolés (CONCURRENCY = 2) avec bissection automatique
- * en cas d'erreur de parsing JSON (`Rob2JsonParseError`) afin qu'un lot corrompu n'efface
- * jamais les résultats déjà validés.
+ * Exécute l'évaluation RoB 2 par lots isolés (CONCURRENCY = 2) avec :
+ * - garde-fou local sans appel LLM pour les notices sans résumé (< 25 car.) ;
+ * - bissection automatique en cas d'erreur de parsing JSON (`Rob2JsonParseError`) ;
+ * - relance ciblée en cas d'omissions partielles dans un lot JSON par ailleurs valide.
  */
 export async function runRoB2BatchEvaluationIsolated(
   articles: readonly Rob2BatchArticleInput[],
@@ -3824,6 +3944,7 @@ export async function runRoB2BatchEvaluationIsolated(
     readonly batchSize?: number;
     readonly concurrency?: number;
     readonly abortSignal?: AbortSignal;
+    readonly robContext?: Rob2EvaluationContext;
     readonly onBatchComplete?: (batchResults: Map<string, Rob2ArticleEvaluation>) => void;
     readonly onProgress?: (processedCount: number, totalCount: number) => void;
   }
@@ -3843,21 +3964,76 @@ export async function runRoB2BatchEvaluationIsolated(
   const abortSignal = options?.abortSignal;
   const totalCount = articles.length;
 
+  // 1. Court-circuit local déterministe pour les notices sans résumé exploitable (< 25 car.) : 0 appel LLM
+  const withAbstractArticles: Rob2BatchArticleInput[] = [];
+  const localGuardrailMap = new Map<string, Rob2ArticleEvaluation>();
+
+  for (const art of articles) {
+    if (hasMissingOrShortAbstractForRob(art.abstract)) {
+      const recordKey = getArticleKey(art);
+      const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
+      const pmid = art.pmid?.trim() || mapKey;
+      const evalEntry: Rob2ArticleEvaluation = {
+        recordId: recordKey,
+        pmid,
+        d1: 'moderate',
+        d2: 'moderate',
+        d3: 'moderate',
+        d4: 'moderate',
+        d5: 'moderate',
+        overall: 'moderate',
+        studyDesign: inferStudyDesignFromText(
+          art.title || '',
+          art.abstract || '',
+          art.publicationTypes,
+          art.recordKind,
+          art
+        ),
+        justification:
+          "Résumé absent ou insuffisant dans la notice : domaines cotés 'Modéré' par précaution (évaluation définitive requise sur texte intégral).",
+        evaluatedBy: 'Garde-fou local (Cochrane)'
+      };
+      results.set(mapKey, evalEntry);
+      localGuardrailMap.set(mapKey, evalEntry);
+      processedCount += 1;
+    } else {
+      withAbstractArticles.push(art);
+    }
+  }
+
+  if (localGuardrailMap.size > 0) {
+    options?.onBatchComplete?.(localGuardrailMap);
+    options?.onProgress?.(Math.min(processedCount, totalCount), totalCount);
+  }
+
+  if (withAbstractArticles.length === 0) {
+    return {
+      results,
+      completedCount: results.size,
+      failedBatches: 0,
+      failedArticleKeys: [],
+      aborted: Boolean(abortSignal?.aborted)
+    };
+  }
+
   const chunks: Array<Rob2BatchArticleInput[]> = [];
-  for (let i = 0; i < articles.length; i += batchSize) {
-    chunks.push(articles.slice(i, i + batchSize));
+  for (let i = 0; i < withAbstractArticles.length; i += batchSize) {
+    chunks.push(withAbstractArticles.slice(i, i + batchSize));
   }
 
   let nextChunkIndex = 0;
 
-  const evaluateChunkWithIsolation = async (chunk: Rob2BatchArticleInput[]): Promise<void> => {
+  const evaluateChunkWithIsolation = async (
+    chunk: Rob2BatchArticleInput[],
+    allowMissingRetry = true
+  ): Promise<void> => {
     if (abortSignal?.aborted) {
       aborted = true;
       throw createAbortError();
     }
 
     try {
-      const batchMap = await aiEvaluateBatchRoB2(chunk, abortSignal);
+      const batchMap = await aiEvaluateBatchRoB2(chunk, abortSignal, options?.robContext);
       if (abortSignal?.aborted) {
         aborted = true;
         throw createAbortError();
@@ -3868,8 +4044,36 @@ export async function runRoB2BatchEvaluationIsolated(
         }
         options?.onBatchComplete?.(batchMap);
       }
-      processedCount += chunk.length;
-      options?.onProgress?.(Math.min(processedCount, totalCount), totalCount);
+
+      const missingArticles = chunk.filter((art) => {
+        const recordKey = getArticleKey(art);
+        const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
+        const pmid = art.pmid?.trim();
+        return !(
+          batchMap.has(mapKey) ||
+          batchMap.has(recordKey) ||
+          (pmid ? batchMap.has(pmid) : false)
+        );
+      });
+
+      const resolvedInChunk = chunk.length - missingArticles.length;
+      if (resolvedInChunk > 0) {
+        processedCount += resolvedInChunk;
+        options?.onProgress?.(Math.min(processedCount, totalCount), totalCount);
+      }
+
+      if (missingArticles.length > 0 && !abortSignal?.aborted) {
+        if (allowMissingRetry && missingArticles.length < chunk.length) {
+          await evaluateChunkWithIsolation(missingArticles, false);
+        } else {
+          failedBatches += 1;
+          for (const art of missingArticles) {
+            failedArticleKeys.push(getArticleKey(art));
+          }
+          processedCount += missingArticles.length;
+          options?.onProgress?.(Math.min(processedCount, totalCount), totalCount);
+        }
+      }
     } catch (err: unknown) {
       if (isExternalAbortError(err, abortSignal)) {
         aborted = true;
@@ -3880,8 +4084,8 @@ export async function runRoB2BatchEvaluationIsolated(
       }
       if (err instanceof Rob2JsonParseError && chunk.length > 2) {
         const mid = Math.ceil(chunk.length / 2);
-        await evaluateChunkWithIsolation(chunk.slice(0, mid));
-        await evaluateChunkWithIsolation(chunk.slice(mid));
+        await evaluateChunkWithIsolation(chunk.slice(0, mid), allowMissingRetry);
+        await evaluateChunkWithIsolation(chunk.slice(mid), allowMissingRetry);
         return;
       }
       failedBatches += 1;
