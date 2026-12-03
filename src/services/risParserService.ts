@@ -32,6 +32,7 @@ export interface RisParseResult {
   readonly detectedSource: BibliographicSource;
   readonly rawRecordCount: number;
   readonly registryRecordCount: number;
+  readonly rawBySource: Readonly<Partial<Record<BibliographicSource, number>>>;
   readonly warnings: readonly string[];
 }
 
@@ -200,6 +201,7 @@ function detectRecordSource(
   if (sourceOverride) return sourceOverride;
 
   const an = getFirst(fields, 'AN');
+  const idField = getFirst(fields, 'ID');
   const jfJo = getAll(fields, 'JF', 'JO', 'JA', 'T2').join(' ').toLowerCase();
   const doi = getFirst(fields, 'DO').toLowerCase();
   const ur = getAll(fields, 'UR', 'L2').join(' ').toLowerCase();
@@ -207,24 +209,31 @@ function detectRecordSource(
   const dbList = getAll(fields, 'DB').map((d) => d.toLowerCase());
 
   if (
-    /^CD\d+/i.test(an) ||
-    jfJo.includes('cochrane database of systematic reviews') ||
-    doi.includes('14651858.cd')
+    /^CN-\d+/i.test(an) ||
+    /^CN-\d+/i.test(idField) ||
+    ur.includes('cochranelibrary.com/central') ||
+    dbList.some((db) => db.includes('central'))
   ) {
-    return 'cochrane_reviews';
-  }
-
-  if (/^CN-\d+/i.test(an) || ur.includes('cochranelibrary.com/central')) {
     return 'cochrane_central';
   }
 
-  // IMPORTANT : un export Embase porte souvent deux lignes DB (Embase + Medline) — il reste strictement 'embase'
+  // IMPORTANT : un export Embase porte souvent deux lignes DB (Embase + Medline) ou référence des articles
+  // publiés dans "Cochrane Database of Systematic Reviews" — il reste strictement 'embase'
   if (
     u2.length > 0 ||
     ur.includes('embase.com') ||
     dbList.some((db) => db.includes('embase'))
   ) {
     return 'embase';
+  }
+
+  if (
+    /^CD\d+/i.test(an) ||
+    /^CD\d+/i.test(idField) ||
+    jfJo.includes('cochrane database of systematic reviews') ||
+    doi.includes('14651858.cd')
+  ) {
+    return 'cochrane_reviews';
   }
 
   return 'other_ris';
@@ -306,31 +315,59 @@ function deriveRegistryDisplayName(url: string): string {
 }
 
 function resolveRecordKindAndPubTypes(
-  m3Values: readonly string[],
+  pubTypeValues: readonly string[],
   source: BibliographicSource,
   ty: string
 ): { readonly recordKind: StudyRecordKind; readonly publicationTypes: string[] } {
-  const m3Joined = m3Values.join(' ').trim();
+  const uniquePubTypes: string[] = [];
+  const seenPt = new Set<string>();
+  for (const val of pubTypeValues) {
+    const clean = val.trim();
+    if (!clean) continue;
+    const low = clean.toLowerCase();
+    if (!seenPt.has(low)) {
+      seenPt.add(low);
+      uniquePubTypes.push(clean);
+    }
+  }
+
+  const m3Joined = uniquePubTypes.join(' ').trim();
   const m3Lower = m3Joined.toLowerCase();
 
   if (m3Lower.includes('trial registry record')) {
     return {
       recordKind: 'trial_registry',
-      publicationTypes: ['Trial Registry Record']
+      publicationTypes: uniquePubTypes.length > 0 ? uniquePubTypes : ['Trial Registry Record']
     };
   }
 
   if (source === 'cochrane_reviews') {
     return {
       recordKind: 'review',
-      publicationTypes: ['Systematic Review']
+      publicationTypes: uniquePubTypes.some((pt) => /systematic review/i.test(pt))
+        ? uniquePubTypes
+        : ['Systematic Review', ...uniquePubTypes]
+    };
+  }
+
+  if (
+    uniquePubTypes.some(
+      (pt) =>
+        /\b(?:randomized\s+controlled\s+trial|controlled\s+clinical\s+trial|clinical\s+trial|observational\s+study|comparative\s+study|multicenter\s+study)\b/i.test(
+          pt
+        )
+    )
+  ) {
+    return {
+      recordKind: 'article',
+      publicationTypes: uniquePubTypes
     };
   }
 
   if (/\breview\b/.test(m3Lower)) {
     return {
       recordKind: 'review',
-      publicationTypes: [m3Joined || 'Review']
+      publicationTypes: uniquePubTypes.length > 0 ? uniquePubTypes : ['Review']
     };
   }
 
@@ -339,25 +376,26 @@ function resolveRecordKindAndPubTypes(
     m3Lower.includes('letter') ||
     m3Lower.includes('comment') ||
     m3Lower.includes('conference abstract') ||
+    m3Lower.includes('meeting abstract') ||
     m3Lower.includes('note') ||
     m3Lower.includes('erratum')
   ) {
     return {
       recordKind: 'other',
-      publicationTypes: [m3Joined]
+      publicationTypes: uniquePubTypes
     };
   }
 
   if (m3Lower.includes('article') || ty.toUpperCase() === 'JOUR') {
     return {
       recordKind: 'article',
-      publicationTypes: m3Joined ? [m3Joined] : ['Journal Article']
+      publicationTypes: uniquePubTypes.length > 0 ? uniquePubTypes : ['Journal Article']
     };
   }
 
   return {
     recordKind: 'other',
-    publicationTypes: m3Joined ? [m3Joined] : []
+    publicationTypes: uniquePubTypes
   };
 }
 
@@ -376,6 +414,7 @@ export function parseRisContent(
       detectedSource: options.sourceOverride ?? 'other_ris',
       rawRecordCount: 0,
       registryRecordCount: 0,
+      rawBySource: createEmptySourceCounts(),
       warnings: ['Le fichier RIS est vide.']
     };
   }
@@ -387,6 +426,7 @@ export function parseRisContent(
       detectedSource: options.sourceOverride ?? 'other_ris',
       rawRecordCount: 0,
       registryRecordCount: 0,
+      rawBySource: createEmptySourceCounts(),
       warnings: ['Aucune notice RIS valide (TY  - ... ER  -) détectée.']
     };
   }
@@ -399,20 +439,21 @@ export function parseRisContent(
     const { fields } = entry;
     const ty = getFirst(fields, 'TY') || 'JOUR';
     const detectedRecordSource = detectRecordSource(fields, options.sourceOverride);
-    sourceVotes[detectedRecordSource] += 1;
-
-    const m3Values = getAll(fields, 'M3');
-    const resolvedBase = resolveRecordKindAndPubTypes(
-      m3Values,
-      detectedRecordSource,
-      ty
-    );
 
     const title = getFirst(fields, 'TI', 'T1', 'CT', 'BT');
     if (!title) {
       warnings.push('Une notice RIS sans titre a été ignorée.');
       continue;
     }
+
+    sourceVotes[detectedRecordSource] += 1;
+
+    const pubTypeValues = getAll(fields, 'M3', 'PT');
+    const resolvedBase = resolveRecordKindAndPubTypes(
+      pubTypeValues,
+      detectedRecordSource,
+      ty
+    );
 
     // Résumé : nettoyer "Abstract - " en tête (Cochrane Reviews) tout en conservant l'intégralité pour l'UI
     const rawAbstract = getAll(fields, 'AB', 'N2').join('\n\n').trim();
@@ -426,12 +467,33 @@ export function parseRisContent(
     const u2Raw = getFirst(fields, 'U2');
     const u2EmbaseId = normalizeEmbaseId(u2Raw);
     const an = getFirst(fields, 'AN');
+    const rawId = getFirst(fields, 'ID');
     const cochraneId = /^(?:CD\d+|CN-\d+)$/i.test(an) ? an.toUpperCase() : undefined;
     const c3Parsed = extractC3Identifiers(getAll(fields, 'C3'));
 
-    const pmid = c5Pmid ?? c3Parsed.pmid;
+    const isEmbaseOrCochrane =
+      detectedRecordSource === 'embase' ||
+      detectedRecordSource === 'cochrane_reviews' ||
+      detectedRecordSource === 'cochrane_central';
+    const extractFallbackPmid = (candidate: string): string | undefined => {
+      const clean = candidate.trim();
+      if (!clean) return undefined;
+      const prefixed = /^(?:pmid|pubmed)\s*[:\s]\s*(\d{5,10})$/i.exec(clean);
+      if (prefixed) return normalizePmid(prefixed[1]);
+      if (!isEmbaseOrCochrane) return normalizePmid(clean);
+      return undefined;
+    };
+    const fallbackPmid = extractFallbackPmid(an) ?? extractFallbackPmid(rawId);
+
+    const pmid = c5Pmid ?? c3Parsed.pmid ?? fallbackPmid;
     const embaseId = u2EmbaseId ?? c3Parsed.embaseId;
     const embasePui = u2Raw ? u2Raw.trim() : undefined;
+
+    // Coordonnées bibliographiques optionnelles (Bramer 2016)
+    const volume = getFirst(fields, 'VL') || undefined;
+    const issue = getFirst(fields, 'IS') || undefined;
+    const startPage = getFirst(fields, 'SP') || undefined;
+    const endPage = getFirst(fields, 'EP') || undefined;
 
     // Revue / Source publiante (JF > JO > T2 > JA ; si URL dans JA sur CENTRAL trial_registry, la basculer dans fallbackUrl)
     const rawJournalCandidates = getAll(fields, 'JF', 'JO', 'T2', 'JA');
@@ -469,6 +531,7 @@ export function parseRisContent(
     // Évaluation finale du type registre après extraction complète de DO, UR, L2, JA, C3, AN
     const provisionalRegistryIds = Array.from(registryIdsSet);
     const isRegistryRecord = isTrialRegistryOrProtocolRecord({
+      title,
       pmid,
       doi: doi ?? (rawDo || undefined),
       url: rawUrl,
@@ -571,6 +634,10 @@ export function parseRisContent(
       authors,
       source: journalName,
       pubDate,
+      ...(volume ? { volume } : {}),
+      ...(issue ? { issue } : {}),
+      ...(startPage ? { startPage } : {}),
+      ...(endPage ? { endPage } : {}),
       abstract,
       meshHeadings,
       publicationTypes,
@@ -591,11 +658,41 @@ export function parseRisContent(
     });
   }
 
+  // Si le fichier est un export Embase (majoritaire ou forcé), réattribuer toutes ses notices à 'embase'
+  // (y compris les revues publiées dans "Cochrane Database of Systematic Reviews" indexées par Embase).
+  const finalRecords: CanonicalStudyRecord[] =
+    detectedSource === 'embase'
+      ? records.map((rec) =>
+          rec.sources.length === 1 && rec.sources[0] === 'embase'
+            ? rec
+            : { ...rec, sources: ['embase'] as const }
+        )
+      : records;
+
+  // Réserver la ventilation mixte par notice aux exports Cochrane Library combinant CENTRAL + CDSR.
+  const isMixedCochraneLibraryExport =
+    !options.sourceOverride &&
+    (detectedSource === 'cochrane_central' || detectedSource === 'cochrane_reviews') &&
+    sourceVotes.cochrane_central > 0 &&
+    sourceVotes.cochrane_reviews > 0;
+
+  const rawBySource: Partial<Record<BibliographicSource, number>> = {};
+  if (isMixedCochraneLibraryExport) {
+    (Object.entries(sourceVotes) as Array<[BibliographicSource, number]>).forEach(([src, count]) => {
+      if (count > 0) {
+        rawBySource[src] = count;
+      }
+    });
+  } else if (finalRecords.length > 0) {
+    rawBySource[detectedSource] = finalRecords.length;
+  }
+
   return {
-    records,
+    records: finalRecords,
     detectedSource,
-    rawRecordCount: records.length,
+    rawRecordCount: finalRecords.length,
     registryRecordCount,
+    rawBySource,
     warnings
   };
 }

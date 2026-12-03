@@ -6,8 +6,15 @@
  */
 
 import { ScreenedArticle } from './agentScreener';
-import { Rob2ArticleEvaluation, inferStudyDesignFromText, StudyDesignType } from './localAiService';
 import {
+  PRISMA_EXCLUSION_LABELS_FR,
+  Rob2ArticleEvaluation,
+  inferStudyDesignFromText,
+  StudyDesignType
+} from './localAiService';
+import {
+  extractFirstAuthorSurname,
+  extractPubYear,
   formatPrimaryIdentifierLabel,
   getArticleKey,
   isTrialRegistryOrProtocolRecord,
@@ -23,6 +30,76 @@ export interface RayyanImportedDecision {
   readonly status: 'included' | 'maybe' | 'excluded';
   readonly exclusionReason?: string;
   readonly evaluatedBy: 'rayyan';
+  readonly pubYear?: number | null;
+  readonly firstAuthorSurname?: string;
+}
+
+const RAYYAN_EXCLUSION_REASON_MAP: Readonly<Record<string, string>> = {
+  'wrong population': PRISMA_EXCLUSION_LABELS_FR.population,
+  'wrong patient population': PRISMA_EXCLUSION_LABELS_FR.population,
+  'wrong patients': PRISMA_EXCLUSION_LABELS_FR.population,
+  'wrong age group': PRISMA_EXCLUSION_LABELS_FR.population,
+  'wrong setting': PRISMA_EXCLUSION_LABELS_FR.population,
+  'wrong intervention': PRISMA_EXCLUSION_LABELS_FR.intervention,
+  'wrong drug': PRISMA_EXCLUSION_LABELS_FR.intervention,
+  'wrong treatment': PRISMA_EXCLUSION_LABELS_FR.intervention,
+  'wrong exposure': PRISMA_EXCLUSION_LABELS_FR.intervention,
+  'wrong dose': PRISMA_EXCLUSION_LABELS_FR.intervention,
+  'wrong comparator': PRISMA_EXCLUSION_LABELS_FR.comparator,
+  'wrong control': PRISMA_EXCLUSION_LABELS_FR.comparator,
+  'no comparator': PRISMA_EXCLUSION_LABELS_FR.comparator,
+  'wrong outcome': PRISMA_EXCLUSION_LABELS_FR.outcome,
+  'wrong outcomes': PRISMA_EXCLUSION_LABELS_FR.outcome,
+  'no relevant outcome': PRISMA_EXCLUSION_LABELS_FR.outcome,
+  'wrong endpoint': PRISMA_EXCLUSION_LABELS_FR.outcome,
+  'wrong study design': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'wrong publication type': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'wrong study type': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'background article': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'editorial': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'commentary': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'letter': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'protocol': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'case report': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'conference abstract': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'narrative review': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'review': PRISMA_EXCLUSION_LABELS_FR.study_design,
+  'animal study': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'animal': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'in vitro': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'preclinical': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'non-human': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'wrong species': PRISMA_EXCLUSION_LABELS_FR.preclinical,
+  'duplicate': PRISMA_EXCLUSION_LABELS_FR.other,
+  'duplicates': PRISMA_EXCLUSION_LABELS_FR.other,
+  'foreign language': PRISMA_EXCLUSION_LABELS_FR.other,
+  'wrong language': PRISMA_EXCLUSION_LABELS_FR.other,
+  'wrong study duration': PRISMA_EXCLUSION_LABELS_FR.other,
+  'not full text': PRISMA_EXCLUSION_LABELS_FR.other,
+  'unable to locate': PRISMA_EXCLUSION_LABELS_FR.other,
+  'other': PRISMA_EXCLUSION_LABELS_FR.other
+};
+
+/**
+ * Normalise les motifs d'exclusion standard anglais de Rayyan (ex. `Wrong population`, `Wrong study design`)
+ * vers la taxonomie PRISMA française unifiée (`PRISMA_EXCLUSION_LABELS_FR`), tout en préservant les motifs
+ * personnalisés non répertoriés.
+ */
+export function normalizeRayyanExclusionReason(rawReason?: string): string | undefined {
+  const clean = (rawReason || '').trim();
+  if (!clean) return undefined;
+  const normalizedKey = clean.toLowerCase().replace(/\s+/g, ' ');
+  const exact = RAYYAN_EXCLUSION_REASON_MAP[normalizedKey];
+  if (exact) return exact;
+
+  if (clean.includes(',')) {
+    const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+    for (const part of parts) {
+      const mapped = RAYYAN_EXCLUSION_REASON_MAP[part.toLowerCase().replace(/\s+/g, ' ')];
+      if (mapped) return mapped;
+    }
+  }
+  return clean;
 }
 
 export interface BenchmarkCoverageResult {
@@ -193,7 +270,7 @@ function parseRayyanNoteField(
 ): { status: 'included' | 'maybe' | 'excluded'; exclusionReason?: string } | null {
   const cleanedNotes = (noteText || '').replace(/AI-PreScreen:[^|\r\n]*/gi, '').trim();
   const reasonMatch = cleanedNotes.match(/RAYYAN-EXCLUSION-REASONS:\s*([^|;\r\n]+)/i);
-  const extractedReason = reasonMatch ? reasonMatch[1].trim() : undefined;
+  const extractedReason = reasonMatch ? normalizeRayyanExclusionReason(reasonMatch[1].trim()) : undefined;
 
   if (cleanedNotes) {
     const inclusionMatch = cleanedNotes.match(/RAYYAN-INCLUSION:\s*\{([^}]+)\}/i);
@@ -292,20 +369,35 @@ export function parseCsvRecords(rawCsv: string): string[][] {
   return records;
 }
 
+function normalizeMeaningfulAuthorSurname(rawAuthor?: string): string {
+  const surname = extractFirstAuthorSurname(rawAuthor || '');
+  return surname === 'anonymous' ? '' : surname;
+}
+
 function registerRayyanDecisionAliases(
   decisions: Map<string, RayyanImportedDecision>,
   aliases: readonly string[],
-  parsed: { status: 'included' | 'maybe' | 'excluded'; exclusionReason?: string }
+  parsed: { status: 'included' | 'maybe' | 'excluded'; exclusionReason?: string },
+  meta?: { readonly pubYear?: number | null; readonly firstAuthorSurname?: string }
 ): void {
   const nonEmptyAliases = Array.from(new Set(aliases.map((a) => a.trim()).filter(Boolean)));
   if (nonEmptyAliases.length === 0) return;
   const primaryKey = nonEmptyAliases[0];
-  decisions.set(primaryKey, {
+  let mapKey = primaryKey;
+  if (decisions.has(mapKey) && primaryKey.startsWith('title:')) {
+    const disambiguator = [meta?.firstAuthorSurname || '', meta?.pubYear ?? ''].filter(Boolean).join('|');
+    if (disambiguator) {
+      mapKey = `${primaryKey}::${disambiguator}`;
+    }
+  }
+  decisions.set(mapKey, {
     key: primaryKey,
     aliases: nonEmptyAliases,
     status: parsed.status,
-    exclusionReason: parsed.exclusionReason,
-    evaluatedBy: 'rayyan'
+    exclusionReason: normalizeRayyanExclusionReason(parsed.exclusionReason),
+    evaluatedBy: 'rayyan',
+    ...(meta?.pubYear !== undefined ? { pubYear: meta.pubYear } : {}),
+    ...(meta?.firstAuthorSurname ? { firstAuthorSurname: meta.firstAuthorSurname } : {})
   });
 }
 
@@ -333,6 +425,8 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
       const urlPmidMatch = block.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)/i);
       const doMatch = block.match(/^DO\s+-\s*(.+)$/m);
       const titleMatch = block.match(/^(?:TI|T1)\s+-\s*(.+)$/m);
+      const yearMatch = block.match(/^(?:PY|Y1|DA)\s+-\s*(.+)$/m);
+      const authorMatch = block.match(/^(?:AU|A1|FAU)\s+-\s*(.+)$/m);
 
       const aliases: string[] = [];
       if (idMatch?.[1]?.trim()) aliases.push(idMatch[1].trim());
@@ -351,7 +445,9 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
       const normTitle = titleMatch?.[1] ? normalizeTitleForDedup(titleMatch[1]) : '';
       if (normTitle) aliases.push(`title:${normTitle}`);
 
-      registerRayyanDecisionAliases(decisions, aliases, parsed);
+      const pubYear = extractPubYear(yearMatch?.[1] || '');
+      const firstAuthorSurname = normalizeMeaningfulAuthorSurname(authorMatch?.[1]);
+      registerRayyanDecisionAliases(decisions, aliases, parsed, { pubYear, firstAuthorSurname });
     }
     return decisions;
   }
@@ -363,6 +459,8 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
   const headerCells = records[0].map((h) => h.trim().toLowerCase());
   const keyCol = headerCells.indexOf('key');
   const titleCol = headerCells.indexOf('title');
+  const authorsCol = headerCells.indexOf('authors');
+  const yearCol = headerCells.indexOf('year');
   const pmidCol = headerCells.indexOf('pmid');
   const doiCol = headerCells.indexOf('doi');
   const urlCol = headerCells.indexOf('url');
@@ -397,10 +495,33 @@ export function parseRayyanImport(rawContent: string): Map<string, RayyanImporte
     const titleVal = titleCol >= 0 && cells[titleCol] ? normalizeTitleForDedup(cells[titleCol]) : '';
     if (titleVal) aliases.push(`title:${titleVal}`);
 
-    registerRayyanDecisionAliases(decisions, aliases, parsed);
+    const pubYear = yearCol >= 0 ? extractPubYear(cells[yearCol] || '') : null;
+    const firstAuthorSurname = authorsCol >= 0 ? normalizeMeaningfulAuthorSurname(cells[authorsCol]) : '';
+    registerRayyanDecisionAliases(decisions, aliases, parsed, { pubYear, firstAuthorSurname });
   }
 
   return decisions;
+}
+
+function isRayyanTitleFallbackCompatible(
+  art: ScreenedArticle,
+  candidate: RayyanImportedDecision
+): boolean {
+  const artYear = extractPubYear(art.pubDate);
+  const candYear = candidate.pubYear ?? null;
+  const artAuthor = normalizeMeaningfulAuthorSurname(art.authors);
+  const candAuthor = normalizeMeaningfulAuthorSurname(candidate.firstAuthorSurname);
+
+  const hasBothYears = artYear !== null && candYear !== null;
+  const hasBothAuthors = Boolean(artAuthor && candAuthor);
+
+  if (hasBothYears && Math.abs(artYear - candYear) > 1) {
+    return false;
+  }
+  if (hasBothAuthors && artAuthor !== candAuthor) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -410,13 +531,28 @@ export function applyRayyanDecisions(
   articles: readonly ScreenedArticle[],
   decisions: Map<string, RayyanImportedDecision>
 ): ScreenedArticle[] {
-  const lookup = new Map<string, RayyanImportedDecision>();
-  for (const [k, dec] of decisions.entries()) {
-    lookup.set(k, dec);
-    for (const alias of dec.aliases ?? []) {
-      if (!lookup.has(alias)) {
-        lookup.set(alias, dec);
+  const strongLookup = new Map<string, RayyanImportedDecision>();
+  const titleLookup = new Map<string, RayyanImportedDecision[]>();
+
+  const registerKey = (alias: string, dec: RayyanImportedDecision) => {
+    if (alias.startsWith('title:')) {
+      const list = titleLookup.get(alias) ?? [];
+      if (!list.includes(dec)) {
+        list.push(dec);
+        titleLookup.set(alias, list);
       }
+    } else if (!strongLookup.has(alias)) {
+      strongLookup.set(alias, dec);
+    }
+  };
+
+  for (const [k, dec] of decisions.entries()) {
+    registerKey(k, dec);
+    if (dec.key && dec.key !== k) {
+      registerKey(dec.key, dec);
+    }
+    for (const alias of dec.aliases ?? []) {
+      registerKey(alias, dec);
     }
   }
 
@@ -426,24 +562,32 @@ export function applyRayyanDecisions(
     const doi = normalizeDoi(art.identifiers?.doi ?? art.doi);
     const normTitle = normalizeTitleForDedup(art.title);
 
-    const dec =
-      (key ? lookup.get(key) : undefined) ??
-      (pmid ? lookup.get(pmid) ?? lookup.get(`pmid:${pmid}`) : undefined) ??
-      (art.identifiers?.cochraneId ? lookup.get(art.identifiers.cochraneId) : undefined) ??
-      (art.identifiers?.embasePui ? lookup.get(art.identifiers.embasePui) : undefined) ??
-      (doi ? lookup.get(`doi:${doi}`) : undefined) ??
-      (normTitle ? lookup.get(`title:${normTitle}`) : undefined);
+    let dec =
+      (key ? strongLookup.get(key) : undefined) ??
+      (pmid ? strongLookup.get(pmid) ?? strongLookup.get(`pmid:${pmid}`) : undefined) ??
+      (art.identifiers?.cochraneId ? strongLookup.get(art.identifiers.cochraneId) : undefined) ??
+      (art.identifiers?.embasePui ? strongLookup.get(art.identifiers.embasePui) : undefined) ??
+      (doi ? strongLookup.get(`doi:${doi}`) : undefined);
+
+    if (!dec && normTitle) {
+      const titleCandidates = titleLookup.get(`title:${normTitle}`) ?? [];
+      dec = titleCandidates.find((cand) => isRayyanTitleFallbackCompatible(art, cand));
+    }
 
     if (!dec) return art;
+    const normalizedReason = normalizeRayyanExclusionReason(dec.exclusionReason);
     return {
       ...art,
       status: dec.status,
-      exclusionReason: dec.status === 'excluded' ? (dec.exclusionReason || art.exclusionReason || 'Exclu sur Rayyan') : undefined,
+      exclusionReason:
+        dec.status === 'excluded'
+          ? (normalizedReason || art.exclusionReason || 'Exclu sur Rayyan')
+          : undefined,
       evidenceSnippet: dec.status === 'included'
         ? 'Validé par double lecture humaine (Import Rayyan).'
         : dec.status === 'maybe'
           ? 'Conflit ou incertitude sur Rayyan : retenu pour vérification sur texte intégral.'
-          : `Exclu sur Rayyan (${dec.exclusionReason || 'Critère non conforme'}).`,
+          : `Exclu sur Rayyan (${normalizedReason || 'Critère non conforme'}).`,
       evaluatedBy: 'rayyan'
     };
   });

@@ -2566,43 +2566,225 @@ export interface BatchScreenItemResult {
   evidenceSnippet?: string;
 }
 
-/**
- * Compression clinique des résumés PubMed / Cochrane / Embase avant envoi au LLM.
- */
-export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): string {
-  if (!rawAbstract) return 'Aucun résumé disponible.';
-  let cleaned = rawAbstract
-    .replace(/[\u2028\u2029]/g, ' ')
-    .replace(/\r?\n/g, ' ')
-    .replace(/^Abstract\s*-\s*/i, '')
-    .trim();
+export interface ScreeningContext {
+  readonly approach?: 'pico' | 'peco';
+  readonly rawClinicalQuestion?: string;
+  readonly activeFilters?: readonly string[];
+  readonly dateRange?: string;
+  readonly activePico?: {
+    readonly p?: boolean;
+    readonly i?: boolean;
+    readonly c?: boolean;
+    readonly o?: boolean;
+  };
+}
 
-  const plsMatch = /\bplain\s+language\s+summary\b/i.exec(cleaned);
-  if (plsMatch && plsMatch.index >= 250) {
-    cleaned = cleaned.slice(0, plsMatch.index).trim();
+const STRUCTURED_SECTION_HEADING_RE =
+  /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
+
+function findStructuredSectionMatches(text: string): RegExpMatchArray[] {
+  const valid: RegExpMatchArray[] = [];
+  for (const m of text.matchAll(STRUCTURED_SECTION_HEADING_RE)) {
+    const rawHeading = m[1] || '';
+    const idx = m.index ?? 0;
+    const isAllCaps = rawHeading === rawHeading.toUpperCase() && /[A-Z]/.test(rawHeading);
+    const isStartOrAfterBoundary = idx === 0 || /(?:^|[.;)!?\n])\s*$/.test(text.slice(0, idx));
+    if (isAllCaps || isStartOrAfterBoundary) {
+      valid.push(m);
+    }
   }
-
-  cleaned = cleaned
-    .replace(/\b(?:conflict(?:s)?\s+of\s+interest|competing\s+interests?|funding\s+statement|disclosures?|acknowledg(?:e)?ments?|author\s+contributions?)\s*:[^.]*\./gi, ' ')
-    .replace(/©\s*\d{4}[^.]*\./g, ' ')
-    .replace(/\b(?:copyright|all\s+rights\s+reserved)\b[^.]*\./gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return 'Aucun résumé disponible.';
-  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars)}…` : cleaned;
+  return valid;
 }
 
 /**
- * Empreinte déterministe du PICO et Cache d'Idempotence de Screening.
+ * Normalise une borne temporelle de contexte de dépouillement :
+ * ignore `'all'` / vide et traduit les raccourcis relatifs (`'5y'`, `'10y'`, `'last5'`, etc.) en plage d'années explicite.
  */
-export function computePicoFingerprint(pico: { p: string; i: string; c: string; o: string; not?: string }): string {
-  return [
+export function normalizeScreeningDateRange(rawDateRange?: string, referenceYear = new Date().getUTCFullYear()): string {
+  const clean = (rawDateRange || '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (lower === 'all' || lower === 'none' || lower === 'toutes' || lower === 'aucune') {
+    return '';
+  }
+  const relativeMatch = /^(?:last\s*)?(\d{1,2})\s*y(?:ears?)?$/i.exec(lower) ?? /^last(\d{1,2})$/i.exec(lower);
+  if (relativeMatch) {
+    const years = Number.parseInt(relativeMatch[1], 10);
+    if (Number.isFinite(years) && years > 0) {
+      return `${referenceYear - years} – ${referenceYear}`;
+    }
+  }
+  return clean;
+}
+
+function classifyAbstractSection(heading: string): 'intro' | 'methods' | 'results' | 'conclusions' {
+  const upper = heading.toUpperCase();
+  if (/CONCLUSION|INTERPRETATION/.test(upper) && !/RESULT/.test(upper)) return 'conclusions';
+  if (/RESULT|FINDING/.test(upper)) return 'results';
+  if (/METHOD|DESIGN|PARTICIPANT|INTERVENTION|MAIN\s+OUTCOME/.test(upper)) return 'methods';
+  return 'intro';
+}
+
+function sliceSectionBudget(text: string, budget: number): string {
+  const clean = text.trim();
+  if (budget <= 0 || !clean) return '';
+  if (clean.length <= budget) return clean;
+  if (budget <= 4) return clean.slice(0, budget);
+  const cut = clean.slice(0, budget - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  const safeCut = lastSpace >= Math.floor(budget * 0.65) ? cut.slice(0, lastSpace) : cut;
+  return `${safeCut.trimEnd()}…`;
+}
+
+/**
+ * Compression clinique structurée des résumés PubMed / Cochrane / Embase avant envoi au LLM.
+ * Préserve les sections METHODS, RESULTS et CONCLUSIONS sur les résumés longs (1 800–2 800 caractères).
+ */
+export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): string {
+  if (!rawAbstract) return 'Aucun résumé disponible.';
+  let withNewlines = rawAbstract
+    .replace(/[\u2028\u2029]/g, '\n')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^Abstract\s*-\s*/i, '')
+    .trim();
+
+  const plsMatch = /\bplain\s+language\s+summary\b/i.exec(withNewlines);
+  if (plsMatch && plsMatch.index >= 250) {
+    withNewlines = withNewlines.slice(0, plsMatch.index).trim();
+  }
+
+  withNewlines = withNewlines
+    .replace(/\b(?:conflict(?:s)?\s+of\s+interest|competing\s+interests?|funding\s+statement|disclosures?|acknowledg(?:e)?ments?|author\s+contributions?)\s*:[^.]*\./gi, ' ')
+    .replace(/©\s*\d{4}[^.]*\./g, ' ')
+    .replace(/\b(?:copyright|all\s+rights\s+reserved)\b[^.]*\./gi, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+
+  const cleaned = withNewlines.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Aucun résumé disponible.';
+  if (cleaned.length <= maxChars) return cleaned;
+
+  const matches = findStructuredSectionMatches(withNewlines);
+  const sep = ' […] ';
+
+  if (matches.length >= 2) {
+    const sections: Array<{ kind: 'intro' | 'methods' | 'results' | 'conclusions'; start: number; text: string }> = [];
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const start = m.index ?? 0;
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? withNewlines.length) : withNewlines.length;
+      const text = withNewlines.slice(start, end).replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (text) {
+        sections.push({
+          kind: classifyAbstractSection(m[1] || ''),
+          start,
+          text
+        });
+      }
+    }
+
+    const bucketText: Record<'intro' | 'methods' | 'results' | 'conclusions', string> = {
+      intro: '',
+      methods: '',
+      results: '',
+      conclusions: ''
+    };
+    for (const sec of sections) {
+      bucketText[sec.kind] = bucketText[sec.kind] ? `${bucketText[sec.kind]} ${sec.text}` : sec.text;
+    }
+
+    const hasPriorityStructured = Boolean(bucketText.results || bucketText.conclusions);
+    if (hasPriorityStructured) {
+      // Ordre logique conservé : (intro/methods) -> results -> conclusions
+      const partsToInclude: Array<{ kind: 'intro' | 'methods' | 'results' | 'conclusions'; text: string; weight: number }> = [];
+      if (bucketText.methods) {
+        partsToInclude.push({ kind: 'methods', text: bucketText.methods, weight: 0.28 });
+      } else if (bucketText.intro) {
+        partsToInclude.push({ kind: 'intro', text: bucketText.intro, weight: 0.24 });
+      }
+      if (bucketText.results) {
+        partsToInclude.push({ kind: 'results', text: bucketText.results, weight: 0.42 });
+      }
+      if (bucketText.conclusions) {
+        partsToInclude.push({ kind: 'conclusions', text: bucketText.conclusions, weight: 0.30 });
+      }
+
+      const availableBudget = Math.max(60, maxChars - sep.length * Math.max(0, partsToInclude.length - 1));
+      const totalWeight = partsToInclude.reduce((acc, p) => acc + p.weight, 0);
+
+      // Première passe : attribuer les quotas et redistribuer le surplus des sections courtes
+      const allocations = partsToInclude.map((p) => {
+        const share = Math.floor((availableBudget * p.weight) / totalWeight);
+        return Math.min(p.text.length, share);
+      });
+      let remaining = availableBudget - allocations.reduce((a, b) => a + b, 0);
+      if (remaining > 0) {
+        for (let i = 0; i < partsToInclude.length && remaining > 0; i++) {
+          const deficit = partsToInclude[i].text.length - allocations[i];
+          if (deficit > 0) {
+            const extra = Math.min(deficit, remaining);
+            allocations[i] += extra;
+            remaining -= extra;
+          }
+        }
+      }
+
+      const assembled = partsToInclude
+        .map((p, idx) => sliceSectionBudget(p.text, allocations[idx]))
+        .filter(Boolean)
+        .join(sep);
+
+      if (assembled.length <= maxChars) return assembled;
+      return `${assembled.slice(0, maxChars - 1).trimEnd()}…`;
+    }
+  }
+
+  // Repli non structuré : conserver tête (~55 %) + fin (~43 %) pour préserver les conclusions
+  const headBudget = Math.max(40, Math.floor((maxChars - sep.length) * 0.55));
+  const tailBudget = Math.max(40, maxChars - sep.length - headBudget);
+  const head = sliceSectionBudget(cleaned, headBudget);
+  const rawTail = cleaned.slice(Math.max(0, cleaned.length - tailBudget)).trimStart();
+  const firstSpace = rawTail.indexOf(' ');
+  const tail = firstSpace > 0 && firstSpace < 25 ? rawTail.slice(firstSpace + 1) : rawTail;
+  const combined = `${head}${sep}${tail}`;
+  return combined.length <= maxChars ? combined : `${combined.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/**
+ * Empreinte déterministe du PICO/PECO et du contexte de dépouillement pour le cache d'idempotence et le Prompt Caching.
+ */
+export function computePicoFingerprint(
+  pico: { p: string; i: string; c: string; o: string; not?: string },
+  screeningContext?: ScreeningContext
+): string {
+  const base = [
     (pico.p || '').trim().toLowerCase(),
     (pico.i || '').trim().toLowerCase(),
     (pico.c || '').trim().toLowerCase(),
     (pico.o || '').trim().toLowerCase(),
     (pico.not || '').trim().toLowerCase()
   ].join('|');
+
+  if (!screeningContext) return base;
+
+  const approach = (screeningContext.approach || '').trim().toLowerCase();
+  const rawQ = (screeningContext.rawClinicalQuestion || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const filters = Array.from(
+    new Set((screeningContext.activeFilters || []).map((f) => f.trim().toLowerCase()).filter(Boolean))
+  ).sort().join(',');
+  const dateRange = normalizeScreeningDateRange(screeningContext.dateRange).toLowerCase();
+  const activePico = screeningContext.activePico
+    ? [
+        screeningContext.activePico.p === false ? 'p:0' : 'p:1',
+        screeningContext.activePico.i === false ? 'i:0' : 'i:1',
+        screeningContext.activePico.c === false ? 'c:0' : 'c:1',
+        screeningContext.activePico.o === false ? 'o:0' : 'o:1'
+      ].join(',')
+    : '';
+
+  const ctxSegment = [approach, rawQ, filters, dateRange, activePico].join('|');
+  return ctxSegment.replace(/\|/g, '') ? `${base}||ctx:${ctxSegment}` : base;
 }
 
 const MAX_SCREENING_CACHE_ENTRIES = 5000;
@@ -2644,7 +2826,8 @@ export interface BatchScreeningArticleInput {
 export async function aiScreenBatchArticles(
   articles: Array<BatchScreeningArticleInput>,
   pico: { p: string; i: string; c: string; o: string; not?: string },
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  screeningContext?: ScreeningContext
 ): Promise<BatchScreenItemResult[]> {
   if (abortSignal?.aborted) {
     throw createAbortError();
@@ -2661,7 +2844,7 @@ export async function aiScreenBatchArticles(
     : DEFAULT_FAST_MODEL;
   const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
 
-  const picoFp = computePicoFingerprint(pico);
+  const picoFp = computePicoFingerprint(pico, screeningContext);
   const cachedResults: BatchScreenItemResult[] = [];
   const uncachedArticles: BatchScreeningArticleInput[] = [];
 
@@ -2694,13 +2877,14 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
    - Lorsqu'un résumé présente des résultats cliniques pertinents sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
+   - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : l'absence de mention explicite dans le résumé du critère de jugement cible (O — fréquemment mesuré comme critère secondaire dans le texte intégral), d'un comparateur passif (C) ou d'un axe marqué non actif NE JUSTIFIE JAMAIS un statut "excluded" : classer impérativement en "maybe".
    - Classer également en "maybe" toute étude dont l'intervention, la population ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
    - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") ni un protocole d'essai / fiche de registre sans résultats cliniques publiés ("Study protocol", "Rationale and design for...", "Trial Registry Record") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
 3. STATUT "excluded" :
    - À n'utiliser QUE lorsqu'une cause d'inéligibilité formelle et certaine est explicitement établie dès le titre, le résumé, les types de publication ou les descripteurs MeSH :
      * modèle exclusivement animal, cellulaire, in vitro ou in silico sans données cliniques humaines ;
      * population clinique incompatible ou visée par un critère d'exclusion formel (NOT) ;
-     * intervention ou exposition hors sujet manifeste sans lien avec l'axe I/E ;
+     * intervention ou exposition hors sujet manifeste sans lien avec l'axe I/E : ne pas confondre l'intervention testée (I) avec un traitement antérieur, un critère de stratification (ex. patients naïfs ou réfractaires à I) ou un médicament d'une autre classe pharmacologique — si l'intervention évaluée appartient clairement à une autre classe que I, exclure avec exclusionCategory "intervention" ;
      * comparateur incompatible lorsque l'axe C impose une comparaison exclusive explicitement contredite ;
      * critère de jugement exclusivement hors périmètre lorsque l'abstract rapporte uniquement d'autres mesures sans lien clinique ;
      * plan d'étude inéligible sans données originales ni synthèse exploitable (protocole d'essai en cours sans résultats, enregistrement ClinicalTrials/ICTRP seul, revue narrative de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai — y compris sur une question observationnelle PECO —, commentaire/opinion/éditorial/lettre/recommandation/erratum, cas clinique isolé hors série). Ne JAMAIS classer une revue narrative, un éditorial ou une recommandation en "included".
@@ -2718,10 +2902,67 @@ TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
 
 RÈGLES DE JUSTIFICATION ET DE FORMAT JSON STRICT :
 - Renseigne "pmid" en recopiant EXACTEMENT l'identifiant court "idLot" ("1", "2", ...) fourni pour chaque notice du lot utilisateur.
-- "evidenceSnippet" est optionnel (null par défaut pour "included" si évident ; court extrait factuel <= 10 mots sur une seule ligne sans guillemets doubles internes pour motiver "excluded" ou "maybe").
-- Réponds STRICTEMENT en JSON valide conforme au schéma { "results": [ { "pmid": "1", "status": "included", "exclusionCategory": null, "evidenceSnippet": null } ] }.
+- "evidenceSnippet" : renseigne un extrait court et factuel (<= 12 mots sur une seule ligne sans guillemets doubles internes) pour CHAQUE notice, y compris les notices "included" (ex. "ECR 420 patients, statine vs placebo, MACE rapporté"), "maybe" et "excluded".
+- Réponds STRICTEMENT en JSON valide conforme au schéma { "results": [ { "pmid": "1", "status": "included", "exclusionCategory": null, "evidenceSnippet": "ECR 420 patients, statine vs placebo, MACE rapporté" } ] }.
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
+
+  const contextLines: string[] = [];
+  if (screeningContext?.approach) {
+    contextLines.push(
+      `- Cadre méthodologique actif : ${
+        screeningContext.approach === 'peco'
+          ? 'PECO (Étude observationnelle / Étiologique / Exposition)'
+          : 'PICO (Étude interventionnelle / Thérapeutique)'
+      }`
+    );
+  }
+  const cleanRawQuestion = (screeningContext?.rawClinicalQuestion || '').replace(/\s+/g, ' ').trim();
+  if (cleanRawQuestion) {
+    contextLines.push(
+      `- Question clinique complète formulée par le clinicien : ${JSON.stringify(truncateUntrustedText(cleanRawQuestion, 600))}`,
+      `  -> DIRECTIVE IMPÉRATIVE : appliquer toutes les exclusions explicites de population, d'intervention ou de contexte figurant dans cette question clinique (ex. clauses "(hors ...)", "(sauf ...)", "à l'exclusion de..."), même si elles ont été retirées de l'axe P pour la construction de l'équation PubMed.`
+    );
+  }
+  const normalizedFilters = Array.from(
+    new Set((screeningContext?.activeFilters || []).map((f) => f.trim().toLowerCase()).filter(Boolean))
+  );
+  if (normalizedFilters.length > 0) {
+    contextLines.push(`- Filtres méthodologiques actifs : ${JSON.stringify(normalizedFilters)}`);
+    const hasRctFilter = normalizedFilters.includes('rct');
+    const hasObservationalFilter = normalizedFilters.some((f) =>
+      ['observational', 'cohort', 'case_control', 'epidemiologic'].includes(f)
+    );
+    const hasSystematicFilter = normalizedFilters.includes('systematic');
+    if (hasRctFilter && !hasObservationalFilter) {
+      contextLines.push(
+        hasSystematicFilter
+          ? `  -> RESTRICTION DE PLAN D'ÉTUDE ACTIVE (ECR / Revues systématiques uniquement) : par dérogation à la tolérance observationnelle ci-dessus, exclure impérativement (status "excluded", exclusionCategory "study_design") les études observationnelles non randomisées (cohortes, cas-témoins, transversales, pharmacovigilance, séries de cas).`
+          : `  -> RESTRICTION DE PLAN D'ÉTUDE ACTIVE (ECR UNIQUEMENT) : par dérogation à la tolérance observationnelle ci-dessus, exclure impérativement (status "excluded", exclusionCategory "study_design") tout plan non randomisé (cohortes observationnelles, études cas-témoins, études transversales, études de pharmacovigilance, séries de cas).`
+      );
+    }
+  }
+  if (screeningContext?.activePico) {
+    const inactiveAxes: string[] = [];
+    if (screeningContext.activePico.p === false) inactiveAxes.push('P');
+    if (screeningContext.activePico.i === false) inactiveAxes.push('I/E');
+    if (screeningContext.activePico.c === false) inactiveAxes.push('C');
+    if (screeningContext.activePico.o === false) inactiveAxes.push('O');
+    if (inactiveAxes.length > 0) {
+      contextLines.push(
+        `- Axes PICO/PECO désactivés (non discriminants au stade titre/résumé — ne jamais exclure sur leur absence) : ${inactiveAxes.join(', ')}`
+      );
+    }
+  }
+  const cleanDateRange = normalizeScreeningDateRange(screeningContext?.dateRange);
+  if (cleanDateRange) {
+    contextLines.push(`- Bornes temporelles configurées : ${JSON.stringify(cleanDateRange)}`);
+  }
+
+  const contextSection =
+    contextLines.length > 0
+      ? `\n\nCONTEXTE MÉTHODOLOGIQUE DE LA REVUE :\n${contextLines.join('\n')}`
+      : '';
 
   const system = `${SCREENING_STATIC_DIRECTIVES}
 
@@ -2730,13 +2971,13 @@ CRITÈRES D'ÉLIGIBILITÉ PICO/PECO DE LA REVUE :
 - Intervention / Exposition cible (I/E) : ${JSON.stringify(pico.i || 'Non spécifié')}
 - Comparateur (C) : ${JSON.stringify(pico.c || 'Non spécifié')}
 - Critère de jugement (O) : ${JSON.stringify(pico.o || 'Non spécifié')}
-- Critères d'exclusion formels (NOT) : ${JSON.stringify(pico.not || 'Aucun')}`;
+- Critères d'exclusion formels (NOT) : ${JSON.stringify(pico.not || 'Aucun')}${contextSection}`;
 
   const untrustedPayload = {
     records: uncachedArticles.map((a, idx) => ({
       idLot: String(idx + 1),
       title: truncateUntrustedText(a.title, 250),
-      abstract: compressAbstractForLlm(truncateUntrustedText(a.abstract || '', 1200), 850),
+      abstract: truncateUntrustedText(compressAbstractForLlm(a.abstract || '', 1100), 1200),
       publicationTypes: (a.publicationTypes || []).slice(0, 4),
       meshHeadings: (a.meshHeadings || []).slice(0, 8),
       isTrialRegistryOrProtocol: isTrialRegistryOrProtocolRecord(a)

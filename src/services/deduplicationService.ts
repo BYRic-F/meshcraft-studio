@@ -24,6 +24,7 @@ import {
   extractBracketedEnglishTitleForDedup,
   extractFirstAuthorSurname,
   extractPubYear,
+  isConferenceAbstractRecord,
   normalizeDoi,
   normalizeEmbaseId,
   normalizePmid,
@@ -36,6 +37,8 @@ export interface DeduplicationMergeResult {
   readonly stats: CorpusDeduplicationStats;
   readonly mergedDuplicatesCount: number;
   readonly addedRecordsCount: number;
+  readonly sameSourceDuplicatesCount: number;
+  readonly isFullyOverlappingReimport: boolean;
 }
 
 const RECORD_KIND_PRIORITY: Readonly<Record<StudyRecordKind, number>> = {
@@ -161,6 +164,27 @@ function isEditorialOrErratumNotice(rec: CanonicalStudyRecord): boolean {
   );
 }
 
+function isPublishedFullArticleRecord(rec: CanonicalStudyRecord): boolean {
+  const hasPublishedId = Boolean(
+    normalizePmid(rec.identifiers.pmid ?? rec.pmid) || normalizeDoi(rec.identifiers.doi ?? rec.doi)
+  );
+  if (!hasPublishedId || isConferenceAbstractRecord(rec)) {
+    return false;
+  }
+  if (rec.recordKind === 'article') {
+    return true;
+  }
+  const pubTypes = (rec.publicationTypes ?? []).map((pt) => pt.trim().toLowerCase());
+  return pubTypes.some(
+    (pt) =>
+      pt === 'journal article' ||
+      pt === 'randomized controlled trial' ||
+      pt === 'controlled clinical trial' ||
+      pt === 'clinical trial' ||
+      pt === 'observational study'
+  );
+}
+
 /**
  * Fusionne deux notices reconnues comme doublons selon les règles de survivorship :
  * - conserve strictement `survivor.id` pour la stabilité des clés React / RoB 2
@@ -205,6 +229,28 @@ export function mergeStudyRecords(
       ? primaryMeta.source
       : pickBestJournalName(survivor.source, incoming.source);
 
+  const rawMergedPubTypes = mergeUniqueStringsCaseInsensitive(
+    survivor.publicationTypes,
+    incoming.publicationTypes
+  );
+  const hasPublishedFullArticle =
+    isPublishedFullArticleRecord(survivor) || isPublishedFullArticleRecord(incoming);
+  const mergedPubTypes = hasPublishedFullArticle
+    ? rawMergedPubTypes.filter((pt) => {
+        const low = pt.trim().toLowerCase();
+        return (
+          !low.includes('conference abstract') &&
+          !low.includes('meeting abstract') &&
+          !low.includes('conference paper')
+        );
+      })
+    : rawMergedPubTypes;
+
+  const volume = primaryMeta.volume || secondaryMeta.volume;
+  const issue = primaryMeta.issue || secondaryMeta.issue;
+  const startPage = primaryMeta.startPage || secondaryMeta.startPage;
+  const endPage = primaryMeta.endPage || secondaryMeta.endPage;
+
   return {
     id: survivor.id,
     pmid,
@@ -216,12 +262,13 @@ export function mergeStudyRecords(
     authors: mergedAuthors,
     source: mergedJournal,
     pubDate: primaryMeta.pubDate || secondaryMeta.pubDate,
+    ...(volume ? { volume } : {}),
+    ...(issue ? { issue } : {}),
+    ...(startPage ? { startPage } : {}),
+    ...(endPage ? { endPage } : {}),
     abstract: pickBestAbstract(survivor.abstract, incoming.abstract),
     meshHeadings: mergeUniqueStringsCaseInsensitive(survivor.meshHeadings, incoming.meshHeadings),
-    publicationTypes: mergeUniqueStringsCaseInsensitive(
-      survivor.publicationTypes,
-      incoming.publicationTypes
-    ),
+    publicationTypes: mergedPubTypes,
     ...(primaryMeta.language || secondaryMeta.language
       ? { language: primaryMeta.language || secondaryMeta.language }
       : {}),
@@ -263,6 +310,151 @@ function hasStrongIdentifierConflict(a: CanonicalStudyRecord, b: CanonicalStudyR
   // Deux accession numbers Embase (`L...`) différents ne constituent pas un conflit bloquant :
   // Embase attribue souvent deux IDs distincts à des doublons d'abstracts ou double indexation.
   return false;
+}
+
+const FUZZY_TITLE_STOPWORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'of',
+  'in',
+  'on',
+  'for',
+  'to',
+  'and',
+  'or',
+  'with',
+  'by',
+  'from',
+  'at',
+  'as',
+  'de',
+  'du',
+  'des',
+  'la',
+  'le',
+  'les',
+  'et',
+  'ou',
+  'en'
+]);
+
+const ROMAN_NUMERAL_TO_ARABIC: Readonly<Record<string, string>> = {
+  i: '1',
+  ii: '2',
+  iii: '3',
+  iv: '4',
+  v: '5',
+  vi: '6',
+  vii: '7',
+  viii: '8',
+  ix: '9',
+  x: '10'
+};
+
+const STRUCTURAL_PART_PREFIXES = new Set([
+  'part',
+  'phase',
+  'stage',
+  'type',
+  'study',
+  'trial',
+  'arm',
+  'grade',
+  'section',
+  'cohort'
+]);
+
+function extractTitleNumericAndPartSignature(normTitle: string): string[] {
+  const tokens = normTitle.split(/\s+/).filter(Boolean);
+  const signature: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^\d+$/.test(tok)) {
+      signature.push(tok);
+      continue;
+    }
+    const prev = i > 0 ? tokens[i - 1] : '';
+    if (tok in ROMAN_NUMERAL_TO_ARABIC) {
+      if (STRUCTURAL_PART_PREFIXES.has(prev) || (tok !== 'i' && tok !== 'v')) {
+        signature.push(ROMAN_NUMERAL_TO_ARABIC[tok]);
+      }
+    }
+  }
+  return signature;
+}
+
+function computeSignificantTitleJaccard(normTitleA: string, normTitleB: string): number {
+  const toTokens = (text: string): Set<string> => {
+    const set = new Set<string>();
+    for (const tok of text.split(/\s+/)) {
+      if (!tok) continue;
+      if (FUZZY_TITLE_STOPWORDS.has(tok)) continue;
+      if (tok.length >= 2 || /^\d+$/.test(tok)) {
+        set.add(tok);
+      }
+    }
+    return set;
+  };
+  const setA = toTokens(normTitleA);
+  const setB = toTokens(normTitleB);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+function hasMatchingBibliographicCoords(a: CanonicalStudyRecord, b: CanonicalStudyRecord): boolean {
+  const volA = (a.volume || '').trim().toLowerCase();
+  const volB = (b.volume || '').trim().toLowerCase();
+  const spA = (a.startPage || '').trim().toLowerCase();
+  const spB = (b.startPage || '').trim().toLowerCase();
+  return Boolean(volA && volB && spA && spB && volA === volB && spA === spB);
+}
+
+function canMatchByFuzzyTitleBramer(a: CanonicalStudyRecord, b: CanonicalStudyRecord): boolean {
+  if (
+    (a.recordKind === 'trial_registry' && b.recordKind !== 'trial_registry') ||
+    (b.recordKind === 'trial_registry' && a.recordKind !== 'trial_registry')
+  ) {
+    return false;
+  }
+  if (isEditorialOrErratumNotice(a) !== isEditorialOrErratumNotice(b)) {
+    return false;
+  }
+  if (hasStrongIdentifierConflict(a, b)) {
+    return false;
+  }
+
+  const normTitleA = normalizeTitleForDedup(a.title);
+  const normTitleB = normalizeTitleForDedup(b.title);
+  if (normTitleA.length < 35 || normTitleB.length < 35) {
+    return false;
+  }
+
+  const surnameA = extractFirstAuthorSurname(a.authors);
+  const surnameB = extractFirstAuthorSurname(b.authors);
+  if (!surnameA || !surnameB || surnameA !== surnameB) {
+    return false;
+  }
+
+  const yearA = extractPubYear(a.pubDate);
+  const yearB = extractPubYear(b.pubDate);
+  const exactYearMatch = yearA !== null && yearB !== null && yearA === yearB;
+  if (!exactYearMatch && !hasMatchingBibliographicCoords(a, b)) {
+    return false;
+  }
+
+  const sigA = extractTitleNumericAndPartSignature(normTitleA);
+  const sigB = extractTitleNumericAndPartSignature(normTitleB);
+  if (sigA.length !== sigB.length || sigA.some((v, idx) => v !== sigB[idx])) {
+    return false;
+  }
+
+  return computeSignificantTitleJaccard(normTitleA, normTitleB) >= 0.9;
 }
 
 function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecord): boolean {
@@ -322,7 +514,12 @@ function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecor
     );
   }
 
-  // Titre >= 25 caractères : année avec tolérance ±1 (Ahead of print)
+  // Titre >= 25 caractères : bloquer la fusion si les 1ers auteurs sont tous deux renseignés et différents
+  if (surnameA.length > 0 && surnameB.length > 0 && surnameA !== surnameB) {
+    return false;
+  }
+
+  // Année avec tolérance ±1 (Ahead of print)
   if (yearA !== null && yearB !== null) {
     return Math.abs(yearA - yearB) <= 1;
   }
@@ -344,7 +541,17 @@ export function computeCorpusDeduplicationStats(
 
   if (importBatches && importBatches.length > 0) {
     for (const batch of importBatches) {
-      rawBySource[batch.source] = (rawBySource[batch.source] ?? 0) + batch.rawRecordCount;
+      if (batch.rawBySource && Object.keys(batch.rawBySource).length > 0) {
+        for (const [src, count] of Object.entries(batch.rawBySource) as Array<
+          [BibliographicSource, number | undefined]
+        >) {
+          if (typeof count === 'number' && count > 0) {
+            rawBySource[src] = (rawBySource[src] ?? 0) + count;
+          }
+        }
+      } else {
+        rawBySource[batch.source] = (rawBySource[batch.source] ?? 0) + batch.rawRecordCount;
+      }
       const regs = Math.max(0, Math.min(batch.rawRecordCount, batch.registryRecordCount));
       totalIdentifiedRegisters += regs;
       totalIdentifiedDatabases += Math.max(0, batch.rawRecordCount - regs);
@@ -393,6 +600,17 @@ export function deduplicateAndMergeCorpus(
   const cochraneIndex = new Map<string, number>();
   const registryIndex = new Map<string, number>();
   const titleIndex = new Map<string, number[]>();
+  const authorYearIndex = new Map<string, number[]>();
+  const authorBibIndex = new Map<string, number[]>();
+
+  const addBucketEntry = (map: Map<string, number[]>, key: string | null, idx: number) => {
+    if (!key) return;
+    const bucket = map.get(key) ?? [];
+    if (!bucket.includes(idx)) {
+      bucket.push(idx);
+      map.set(key, bucket);
+    }
+  };
 
   const registerIndices = (rec: CanonicalStudyRecord, idx: number) => {
     const doi = normalizeDoi(rec.identifiers.doi ?? rec.doi);
@@ -416,16 +634,21 @@ export function deduplicateAndMergeCorpus(
       }
     }
 
-    const addTitleKey = (key: string | null) => {
-      if (!key) return;
-      const bucket = titleIndex.get(key) ?? [];
-      if (!bucket.includes(idx)) {
-        bucket.push(idx);
-        titleIndex.set(key, bucket);
+    addBucketEntry(titleIndex, normalizeTitleForDedup(rec.title), idx);
+    addBucketEntry(titleIndex, extractBracketedEnglishTitleForDedup(rec.title), idx);
+
+    const surname = extractFirstAuthorSurname(rec.authors);
+    if (surname) {
+      const year = extractPubYear(rec.pubDate);
+      if (year !== null) {
+        addBucketEntry(authorYearIndex, `${surname}|${year}`, idx);
       }
-    };
-    addTitleKey(normalizeTitleForDedup(rec.title));
-    addTitleKey(extractBracketedEnglishTitleForDedup(rec.title));
+      const vol = (rec.volume || '').trim().toLowerCase();
+      const sp = (rec.startPage || '').trim().toLowerCase();
+      if (vol && sp) {
+        addBucketEntry(authorBibIndex, `${surname}|${vol}|${sp}`, idx);
+      }
+    }
   };
 
   const findMatchingIndex = (candidate: CanonicalStudyRecord): number => {
@@ -481,16 +704,52 @@ export function deduplicateAndMergeCorpus(
       }
     }
 
+    // 5. Repli Bramer 2016 (titre souple Jaccard >= 0.90 + parité numérique + 1er auteur + année ou VL/SP)
+    const candSurname = extractFirstAuthorSurname(candidate.authors);
+    if (candSurname) {
+      const fuzzyBucketIndices = new Set<number>();
+      const candYear = extractPubYear(candidate.pubDate);
+      if (candYear !== null) {
+        for (const idx of authorYearIndex.get(`${candSurname}|${candYear}`) ?? []) {
+          fuzzyBucketIndices.add(idx);
+        }
+      }
+      const candVol = (candidate.volume || '').trim().toLowerCase();
+      const candSp = (candidate.startPage || '').trim().toLowerCase();
+      if (candVol && candSp) {
+        for (const idx of authorBibIndex.get(`${candSurname}|${candVol}|${candSp}`) ?? []) {
+          fuzzyBucketIndices.add(idx);
+        }
+      }
+      for (const idx of fuzzyBucketIndices) {
+        if (checkedIndices.has(idx)) continue;
+        checkedIndices.add(idx);
+        if (canMatchByFuzzyTitleBramer(mergedList[idx], candidate)) {
+          return idx;
+        }
+      }
+    }
+
     return -1;
   };
 
   let mergedDuplicatesCount = 0;
   let addedRecordsCount = 0;
+  let sameSourceDuplicatesCount = 0;
 
   const insertOrMerge = (record: CanonicalStudyRecord, countStats: boolean) => {
     const matchIdx = findMatchingIndex(record);
     if (matchIdx >= 0) {
-      const updated = mergeStudyRecords(mergedList[matchIdx], record);
+      const prevExisting = mergedList[matchIdx];
+      const incomingPrimarySource = record.sources[0];
+      if (
+        countStats &&
+        incomingPrimarySource &&
+        prevExisting.sources.includes(incomingPrimarySource)
+      ) {
+        sameSourceDuplicatesCount += 1;
+      }
+      const updated = mergeStudyRecords(prevExisting, record);
       mergedList[matchIdx] = updated;
       registerIndices(updated, matchIdx);
       if (countStats) mergedDuplicatesCount += 1;
@@ -510,29 +769,60 @@ export function deduplicateAndMergeCorpus(
   }
 
   const stats = computeCorpusDeduplicationStats(mergedList, importBatches);
+  const fullyOverlapping =
+    isFullyOverlappingReimport(incomingRecords.length, addedRecordsCount, mergedDuplicatesCount) &&
+    sameSourceDuplicatesCount === incomingRecords.length;
 
   return {
     records: mergedList,
     stats,
     mergedDuplicatesCount,
-    addedRecordsCount
+    addedRecordsCount,
+    sameSourceDuplicatesCount,
+    isFullyOverlappingReimport: fullyOverlapping
   };
+}
+
+/**
+ * Détecte un ré-import RIS intégralement recouvrant (0 nouvelle notice ajoutée et 100 % des notices entrantes fusionnées)
+ * malgré un `contentHash` différent (ex. même export Embase régénéré avec un horodatage différent).
+ */
+export function isFullyOverlappingReimport(
+  incomingCount: number,
+  addedRecordsCount: number,
+  mergedDuplicatesCount: number
+): boolean {
+  return incomingCount > 0 && addedRecordsCount === 0 && mergedDuplicatesCount === incomingCount;
 }
 
 /**
  * Met à jour la liste des lots importés de manière idempotente :
  * - un rechargement PubMed remplace le lot PubMed précédent sans jamais le doubler ;
- * - un fichier RIS déjà importé (même `contentHash` non vide ou même `batchId`) est ignoré côté compteurs.
+ * - un fichier RIS déjà importé (même `contentHash`, même `batchId` ou recouvrement à 100 % de même source) est ignoré côté compteurs.
  */
 export function mergeImportBatchIdempotent(
   existingBatches: readonly SourceImportBatch[],
-  incomingBatch: SourceImportBatch
-): { readonly batches: SourceImportBatch[]; readonly wasDuplicateBatch: boolean } {
+  incomingBatch: SourceImportBatch,
+  options?: { readonly isFullyOverlappingReimport?: boolean }
+): {
+  readonly batches: SourceImportBatch[];
+  readonly wasDuplicateBatch: boolean;
+  readonly wasOverlappingReimport: boolean;
+} {
   if (incomingBatch.source === 'pubmed') {
     const withoutPrevPubmed = existingBatches.filter((b) => b.source !== 'pubmed');
     return {
       batches: [incomingBatch, ...withoutPrevPubmed],
-      wasDuplicateBatch: false
+      wasDuplicateBatch: false,
+      wasOverlappingReimport: false
+    };
+  }
+
+  if (options?.isFullyOverlappingReimport) {
+    return {
+      batches: [...existingBatches],
+      wasDuplicateBatch: true,
+      wasOverlappingReimport: true
     };
   }
 
@@ -544,12 +834,14 @@ export function mergeImportBatchIdempotent(
   if (alreadyImported) {
     return {
       batches: [...existingBatches],
-      wasDuplicateBatch: true
+      wasDuplicateBatch: true,
+      wasOverlappingReimport: false
     };
   }
 
   return {
     batches: [...existingBatches, incomingBatch],
-    wasDuplicateBatch: false
+    wasDuplicateBatch: false,
+    wasOverlappingReimport: false
   };
 }

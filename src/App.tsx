@@ -1160,6 +1160,7 @@ function MeSHcraftStudioShell() {
               prosperoId={prosperoId}
               onProsperoIdChange={setProsperoId}
               settings={settings}
+              rawClinicalQuestion={rawClinicalQuestion}
               reviewSessionId={reviewSessionId}
               onScreeningActiveChange={setIsScreeningActive}
             />

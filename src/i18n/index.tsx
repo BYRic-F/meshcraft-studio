@@ -193,6 +193,7 @@ export interface TranslationDictionary {
     readonly statusExcludedBadge: string;
     readonly evaluatorRayyan: string;
     readonly evaluatorManual: string;
+    readonly evaluatorLocalGuardrail: string;
     readonly exclusionReasonPrefix: string;
     readonly clinicalNotePrefix: string;
     readonly exclusionReasons: readonly string[];
@@ -692,6 +693,7 @@ export const frDictionary: TranslationDictionary = {
     statusExcludedBadge: 'Exclu',
     evaluatorRayyan: 'Rayyan (Double lecture)',
     evaluatorManual: 'Lecteur humain',
+    evaluatorLocalGuardrail: 'Garde-fou Cochrane (local)',
     exclusionReasonPrefix: 'Motif : ',
     clinicalNotePrefix: 'Note clinique : ',
     exclusionReasons: [
@@ -1199,6 +1201,7 @@ export const enDictionary: TranslationDictionary = {
     statusExcludedBadge: 'Excluded',
     evaluatorRayyan: 'Rayyan (Dual review)',
     evaluatorManual: 'Human reviewer',
+    evaluatorLocalGuardrail: 'Cochrane guardrail (local)',
     exclusionReasonPrefix: 'Reason: ',
     clinicalNotePrefix: 'Clinical note: ',
     exclusionReasons: [

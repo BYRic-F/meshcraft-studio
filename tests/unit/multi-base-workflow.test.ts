@@ -412,7 +412,7 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     expect(appliedFromRis[0].status).toBe('included');
     expect(appliedFromRis[0].evaluatedBy).toBe('rayyan');
     expect(appliedFromRis[1].status).toBe('excluded');
-    expect(appliedFromRis[1].exclusionReason).toBe('Wrong intervention');
+    expect(appliedFromRis[1].exclusionReason).toBe('Intervention / Exposition non conforme');
 
     // Vérifie aussi le réimport CSV Rayyan sur une notice sans PMID
     const rayyanCsvWithVotes = [
