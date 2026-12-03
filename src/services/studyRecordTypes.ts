@@ -27,6 +27,14 @@ export interface StudyIdentifiers {
   readonly registryIds?: readonly string[];
 }
 
+export type StudyEvaluatorKind =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'manual'
+  | 'rayyan'
+  | 'local_guardrail';
+
 export interface CanonicalStudyRecord {
   readonly id: string;
   readonly pmid: string;
@@ -38,6 +46,10 @@ export interface CanonicalStudyRecord {
   readonly authors: string;
   readonly source: string;
   readonly pubDate: string;
+  readonly volume?: string;
+  readonly issue?: string;
+  readonly startPage?: string;
+  readonly endPage?: string;
   readonly abstract: string;
   readonly meshHeadings: string[];
   readonly publicationTypes?: string[];
@@ -46,7 +58,7 @@ export interface CanonicalStudyRecord {
   readonly status: 'pending' | 'included' | 'maybe' | 'excluded' | 'error';
   readonly exclusionReason?: string;
   readonly evidenceSnippet?: string;
-  readonly evaluatedBy?: 'gemini' | 'openai' | 'anthropic' | 'manual' | 'rayyan';
+  readonly evaluatedBy?: StudyEvaluatorKind;
 }
 
 export interface SourceImportBatch {
@@ -57,6 +69,7 @@ export interface SourceImportBatch {
   readonly importedAt: number;
   readonly rawRecordCount: number;
   readonly registryRecordCount: number;
+  readonly rawBySource?: Readonly<Partial<Record<BibliographicSource, number>>>;
 }
 
 export interface CorpusDeduplicationStats {
@@ -84,12 +97,15 @@ export function normalizeDoi(raw?: string | null): string | undefined {
   if (!raw) return undefined;
   let cleaned = String(raw).trim();
   if (!cleaned) return undefined;
+  if (/^(?:https?:\/\/)?(?:dx\.)?doi\.org\//i.test(cleaned)) {
+    cleaned = cleaned.replace(/[?#].*$/, '');
+  }
   cleaned = cleaned
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
     .replace(/^(?:dx\.)?doi\.org\//i, '')
     .replace(/^doi:\s*/i, '')
     .replace(/\s+/g, '')
-    .replace(/\.+$/, '')
+    .replace(/[;),\].]+$/, '')
     .toLowerCase();
   if (!/^10\.\d{2,}\/\S+$/i.test(cleaned)) return undefined;
   return cleaned;
@@ -146,16 +162,45 @@ const UK_TO_US_ORTHOGRAPHY_REGEX = new RegExp(
   'g'
 );
 
+const GREEK_LETTER_MAP: Readonly<Record<string, string>> = {
+  '\u03B1': 'alpha',
+  '\u0391': 'alpha',
+  '\u03B2': 'beta',
+  '\u0392': 'beta',
+  '\u03B3': 'gamma',
+  '\u0393': 'gamma',
+  '\u03B4': 'delta',
+  '\u0394': 'delta',
+  '\u03B5': 'epsilon',
+  '\u0395': 'epsilon',
+  '\u03BA': 'kappa',
+  '\u039A': 'kappa',
+  '\u03BB': 'lambda',
+  '\u039B': 'lambda',
+  '\u03BC': 'mu',
+  '\u039C': 'mu',
+  '\u00B5': 'mu',
+  '\u03C9': 'omega',
+  '\u03A9': 'omega'
+};
+
+const GREEK_LETTER_REGEX = new RegExp(`[${Object.keys(GREEK_LETTER_MAP).join('')}]`, 'g');
+const TRAILING_LANGUAGE_BRACKET_RE = /\s*\[(?:article\s+in|in)\s+[a-z\s-]{2,28}\]\s*\.?$/i;
+
 /**
  * Normalise un titre pour la déduplication :
+ * - supprime les suffixes linguistiques entre crochets en fin de titre (`[Article in French]`, `[In German]`)
  * - retire les crochets `[...]` encadrant un titre traduit PubMed (et le point final éventuel)
- * - translittère les caractères latins non décomposés par NFD (`ı`, `İ`, `ø`, `æ`, `œ`, `ß`, `ł`, `đ`)
+ * - translittère les lettres grecques (`α`->`alpha`, `β`->`beta`, ...) et caractères latins non décomposés (`ı`, `İ`, `ø`, `æ`, `œ`, `ß`, `ł`, `đ`)
  * - supprime les diacritiques, normalise toute ponctuation/tiret Unicode en espace simple
  * - harmonise les variantes orthographiques UK/US courantes (ex. randomised/randomized, ischaemic/ischemic).
  */
 export function normalizeTitleForDedup(title: string): string {
   if (!title) return '';
   let s = title.trim();
+  // Supprime les mentions linguistiques finales (ex: "[Article in French]") sans toucher aux titres traduits longs
+  s = s.replace(TRAILING_LANGUAGE_BRACKET_RE, '').trim();
+
   // Retire les crochets encadrant les titres traduits PubMed, ex: "[Low back pain in adults]."
   const bracketed = /^\[([\s\S]+)\]\s*\.?$/.exec(s);
   if (bracketed) {
@@ -163,6 +208,7 @@ export function normalizeTitleForDedup(title: string): string {
   }
 
   s = s
+    .replace(GREEK_LETTER_REGEX, (ch) => GREEK_LETTER_MAP[ch] ?? ch)
     .replace(/\u0131/g, 'i')
     .replace(/\u0130/g, 'i')
     .replace(/[\u00F8\u00D8]/g, 'o')
@@ -204,18 +250,32 @@ export function extractFirstAuthorSurname(authors: string): string {
   const clean = (authors || '').trim();
   if (!clean) return '';
   const firstSegment = clean.split(';')[0].trim();
+  const hasComma = firstSegment.includes(',');
+  const commaIdx = hasComma ? firstSegment.indexOf(',') : -1;
+  const firstClause = hasComma ? firstSegment.slice(0, commaIdx).trim() : firstSegment;
+  const afterComma = hasComma ? firstSegment.slice(commaIdx + 1).trim() : '';
+  const parts = firstClause.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '';
+
+  // Format RIS/Embase "DE BOER, P.", "VAN DER BERG, J.", "DEL RIO, M.", "De Boer, Paul"
+  const isAllUpperBeforeComma =
+    hasComma && parts.every((p) => p === p.toUpperCase() && /[A-Z]/.test(p));
+  const afterCommaLooksLikeGivenOrInitials =
+    hasComma &&
+    afterComma.length > 0 &&
+    (/^(?:[A-Z]\.?\s*){1,4}$/.test(afterComma) ||
+      (!/\s/.test(afterComma) && /^[A-Za-zÀ-ÖØ-öø-ÿ'-]+\.?$/.test(afterComma)));
+
+  // Format PubMed abrégé fréquent : "Smith J", "Martin P.", "Anker SD", "De Boer P"
   let rawSurname = '';
-  if (firstSegment.includes(',')) {
-    rawSurname = firstSegment.split(',')[0].trim();
+  if (isAllUpperBeforeComma || afterCommaLooksLikeGivenOrInitials) {
+    rawSurname = firstClause;
+  } else if (parts.length >= 2 && /^[A-Z](?:\.?[A-Z]){0,3}\.?$/.test(parts[parts.length - 1])) {
+    rawSurname = parts.slice(0, -1).join(' ');
+  } else if (hasComma) {
+    rawSurname = firstClause;
   } else {
-    const parts = firstSegment.split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return '';
-    // Format PubMed abrégé fréquent : "Smith J" ou "Anker SD"
-    if (parts.length >= 2 && /^[A-Z]{1,4}$/.test(parts[parts.length - 1])) {
-      rawSurname = parts.slice(0, -1).join(' ');
-    } else {
-      rawSurname = parts[0];
-    }
+    rawSurname = parts[0];
   }
 
   const normalized = rawSurname
@@ -418,6 +478,9 @@ const TRIAL_REGISTRY_DOMAIN_PATTERN =
 const TRIAL_REGISTRY_SOURCE_NAME_PATTERN =
   /^(?:clinicaltrials\.gov|who\s+ictrp|isrctn|chictr|eu\s+clinical\s+trials\s+register|trial\s+registry)$/i;
 
+const NON_PUBLISHING_CENTRAL_SOURCE_PATTERN =
+  /^(?:cochrane\s+central\s+register\s+of\s+controlled\s+trials|central)$/i;
+
 const TRIAL_REGISTRY_ID_EXACT_PATTERN =
   /^(?:NCT\d{6,}|ISRCTN\d{6,}|EUCTR\d{4}-\d{6}-\d{2}|ChiCTR\d{6,}|ACTRN\d{10,}|DRKS\d{6,}|UMIN\d{8,}|CTRI\/\d{4}\/\d+\/\d+)$/i;
 
@@ -504,8 +567,11 @@ export function isTrialRegistryOrProtocolRecord(record: TrialRegistryCheckInput)
     return true;
   }
 
-  // En l'absence de revue publiante, de PMID et de vrai DOI, la présence d'un identifiant de registre signe une fiche registre
-  if (!sourceClean && (record.identifiers?.registryIds?.length ?? 0) > 0) {
+  // En l'absence de revue publiante (ou source CENTRAL non publiante), de PMID et de vrai DOI, la présence d'un identifiant de registre signe une fiche registre
+  if (
+    (!sourceClean || NON_PUBLISHING_CENTRAL_SOURCE_PATTERN.test(sourceClean)) &&
+    (record.identifiers?.registryIds?.length ?? 0) > 0
+  ) {
     return true;
   }
 

@@ -910,7 +910,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
   // BLOC 5 : Annulation Propre d'un Lot Parallèle en Étape 3 via AbortController
   // ===========================================================================
   describe('5. Annulation propre d’un lot parallèle en Étape 3 via AbortController', () => {
-    it('doit annuler proprement entre deux vagues parallèles (55 articles : vague 1 de 2x25 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
+    it('doit annuler proprement entre deux vagues parallèles (45 articles : vague 1 de 2x20 complète, vague 2 jamais envoyée et 5 derniers en pending)', async () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-cancel-1',
@@ -919,14 +919,14 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
 
       const controller = new AbortController();
-      const articles = makeSampleArticles(55, 50000001);
+      const articles = makeSampleArticles(45, 50000001);
       let fetchCalls = 0;
 
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         fetchCalls++;
         const callIndex = fetchCalls;
-        const startOffset = (callIndex - 1) * 25;
-        const payload = articles.slice(startOffset, startOffset + 25).map(a => ({
+        const startOffset = (callIndex - 1) * 20;
+        const payload = articles.slice(startOffset, startOffset + 20).map(a => ({
           pmid: a.pmid,
           status: 'included',
           exclusionCategory: null,
@@ -950,10 +950,10 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
 
       expect(fetchCalls).toBe(2);
-      expect(report.screenedArticles).toHaveLength(55);
-      expect(report.totalIncluded).toBe(50);
+      expect(report.screenedArticles).toHaveLength(45);
+      expect(report.totalIncluded).toBe(40);
       expect(report.totalPending).toBe(5);
-      expect(report.screenedArticles.slice(50).every(a => a.status === 'pending')).toBe(true);
+      expect(report.screenedArticles.slice(40).every(a => a.status === 'pending')).toBe(true);
     });
 
     it('doit propager AbortSignal aux appels fetch en plein vol et laisser les 50 articles en statut pending lors de controller.abort()', async () => {
@@ -1045,7 +1045,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         reasoningModel: 'gpt-4.1'
       });
 
-      const articles = makeSampleArticles(29, 71000001); // 2 sous-lots : 25 + 4
+      const articles = makeSampleArticles(24, 71000001); // 2 sous-lots : 20 + 4
       let capturedBody: Record<string, unknown> | null = null;
       let secondBatchAttempts = 0;
 
@@ -1058,7 +1058,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         const promptText = JSON.stringify(body);
         if (promptText.includes('Clinical study #1 ')) {
           return makeOpenAiOk({
-            results: articles.slice(0, 25).map(a => ({
+            results: articles.slice(0, 20).map(a => ({
               pmid: a.pmid,
               status: 'included',
               exclusionCategory: null,
@@ -1068,11 +1068,11 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         }
 
         const matchingInSub = articles
-          .slice(25)
-          .filter((_, idx) => promptText.includes(`Clinical study #${26 + idx} `));
+          .slice(20)
+          .filter((_, idx) => promptText.includes(`Clinical study #${21 + idx} `));
         if (matchingInSub.length === 4) {
           secondBatchAttempts++;
-          return makeOpenAiOk('[{"pmid":"71000026","status":"included","evidenceSnippet":"JSON cassé sans fin');
+          return makeOpenAiOk('[{"pmid":"71000021","status":"included","evidenceSnippet":"JSON cassé sans fin');
         }
         return makeOpenAiOk({
           results: matchingInSub.map(a => ({
@@ -1101,8 +1101,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       expect(capturedBody?.reasoning_effort).toBe('minimal');
       expect(capturedBody).not.toHaveProperty('temperature');
       expect(secondBatchAttempts).toBe(2);
-      expect(streamedPmids).toHaveLength(29);
-      expect(report.totalIncluded).toBe(25);
+      expect(streamedPmids).toHaveLength(24);
+      expect(report.totalIncluded).toBe(20);
       expect(report.totalExcluded).toBe(4);
       expect(report.failedPendingCount).toBeUndefined();
       expect(report.screenedArticles.every(a => a.evaluatedBy === 'openai')).toBe(true);
@@ -1116,12 +1116,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         reasoningModel: 'gpt-4.1'
       });
 
-      const articles = makeSampleArticles(27, 72000001); // 2 sous-lots : 25 + 2
+      const articles = makeSampleArticles(22, 72000001); // 2 sous-lots : 20 + 2
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const bodyStr = typeof init?.body === 'string' ? init.body : '';
         if (bodyStr.includes('Clinical study #1 ')) {
           return makeOpenAiOk({
-            results: articles.slice(0, 25).map(a => ({
+            results: articles.slice(0, 20).map(a => ({
               pmid: a.pmid,
               status: 'included',
               exclusionCategory: null,
@@ -1143,14 +1143,14 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         }
       );
 
-      expect(streamedPmids).toHaveLength(25);
-      expect(report.totalIncluded).toBe(25);
+      expect(streamedPmids).toHaveLength(20);
+      expect(report.totalIncluded).toBe(20);
       expect(report.totalPending).toBe(2);
       expect(report.failedPendingCount).toBe(2);
       expect(report.lastErrorMessage).toBeTruthy();
     });
 
-    it('pré-filtre les notices sans résumé AVANT le découpage en lots (25 valides + 5 vides = 1 seul appel OpenAI)', async () => {
+    it('pré-filtre les notices sans résumé AVANT le découpage en lots (20 valides + 5 vides = 1 seul appel OpenAI)', async () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-prebatch-filter',
@@ -1158,7 +1158,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         reasoningModel: 'gpt-4.1'
       });
 
-      const validArticles = makeSampleArticles(25, 73000001);
+      const validArticles = makeSampleArticles(20, 73000001);
       const emptyAbstractArticles: TestArticleInput[] = Array.from({ length: 5 }, (_, idx) => ({
         pmid: String(73000101 + idx),
         title: `No-abstract clinical letter #${idx + 1}`,
@@ -1196,8 +1196,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
 
       expect(fetchCalls).toBe(1);
-      expect(report.totalScreened).toBe(30);
-      expect(report.totalIncluded).toBe(25);
+      expect(report.totalScreened).toBe(25);
+      expect(report.totalIncluded).toBe(20);
       expect(report.totalMaybe).toBe(5);
     });
   });

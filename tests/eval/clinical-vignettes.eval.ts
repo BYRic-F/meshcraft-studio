@@ -6,8 +6,13 @@ import {
 import {
   saveAiConfig,
   aiScreenBatchArticles,
-  clearAiScreeningCache
+  clearAiScreeningCache,
+  type ScreeningContext
 } from '../../src/services/localAiService';
+import {
+  runAgentScreeningDeep,
+  type RawPubMedArticleInput
+} from '../../src/services/agentScreener';
 import { fetchArticlesDetailsForIds, setNcbiApiKey } from '../../src/services/pubmedApi';
 import { clearMeshResolutionCaches } from '../../src/services/meshDatabase';
 
@@ -284,5 +289,150 @@ describe.skipIf(!HAS_OPENAI_KEY)(
         expect(['included', 'maybe', 'excluded']).toContain(d.status);
       }
     }, 180_000);
+
+    it('Vignette 6 — Screening contextuel Lot 6 via runAgentScreeningDeep (exclusions hors, filtre RCT, abstract long, Cochrane anti-faux-négatif)', async () => {
+      const longStructuredAbstract = [
+        'BACKGROUND: Chronic heart failure in adult patients remains a leading cause of morbidity, impaired functional capacity, recurrent clinical decompensation, and substantial health care expenditure worldwide. Despite contemporary neurohormonal blockade including angiotensin receptor-neprilysin inhibitors, beta-blockers, and mineralocorticoid receptor antagonists, residual clinical risk persists across both reduced and preserved left ventricular ejection fraction phenotypes. Identifying complementary pharmacologic pathways with durable hemodynamic, renal, and metabolic benefits remains a major priority in adult cardiology practice across outpatient clinics and tertiary referral centers globally.',
+        'METHODS: We conducted an international, multicenter, double-blind, randomized, parallel-group, placebo-controlled phase 3 trial across 265 cardiology centers in 24 countries. Eligible participants were adults aged 18 years or older with symptomatic chronic heart failure (New York Heart Association functional class II to IV), elevated natriuretic peptide concentrations, and stable guideline-directed medical therapy for at least 4 weeks before screening. Patients were randomly assigned in a 1:1 ratio via central interactive web response system, stratified by geographic region and baseline renal function, to receive either once-daily oral active study medication or matching placebo in addition to standard background therapy. Follow-up visits occurred every 3 months over a median duration of 26 months with blinded central adjudication of all clinical events.',
+        'RESULTS: A total of 3,730 adult patients with heart failure (mean age 67 years, 24% women) were randomized to the SGLT2 inhibitor empagliflozin 10 mg daily (n=1,863) or matching placebo (n=1,867). Over a median follow-up of 26 months, empagliflozin significantly reduced the primary composite of cardiovascular death or heart failure hospitalization (19.4% vs 24.7%; hazard ratio 0.75, 95% CI 0.65 to 0.86, p<0.001) and lowered first and recurrent heart failure hospitalizations by 30% (HR 0.70, 95% CI 0.58 to 0.85, p<0.001) compared with placebo.',
+        'CONCLUSIONS: Among adults with chronic heart failure receiving standard therapy, the SGLT2 inhibitor empagliflozin significantly reduced heart failure hospitalization compared with placebo with a favorable safety profile.'
+      ].join(' ');
+      expect(longStructuredAbstract.length).toBeGreaterThanOrEqual(2100);
+      expect(longStructuredAbstract.length).toBeLessThanOrEqual(2700);
+
+      const syntheticNotices: RawPubMedArticleInput[] = [
+        {
+          pmid: '90000001',
+          title: 'Cardiovascular and clinical outcomes in adult chronic heart failure: a phase 3 double-blind randomized placebo-controlled trial',
+          authors: 'Packer M, Anker SD, Butler J',
+          source: 'New England Journal of Medicine',
+          pubDate: '2024',
+          abstract: longStructuredAbstract,
+          publicationTypes: ['Journal Article', 'Randomized Controlled Trial', 'Multicenter Study'],
+          meshHeadings: ['Heart Failure', 'Adult', 'Sodium-Glucose Transporter 2 Inhibitors']
+        },
+        {
+          pmid: '90000002',
+          title: 'Dapagliflozin versus placebo in adults with congenital heart disease and systemic right ventricular heart failure: a randomized controlled trial',
+          authors: 'van der Meer P, Roos-Hesselink JW',
+          source: 'European Heart Journal',
+          pubDate: '2024',
+          abstract:
+            'BACKGROUND: Adults with congenital heart disease (ACHD), including transposition of the great arteries and Fontan circulation, frequently develop systemic right ventricular heart failure. METHODS: In this randomized double-blind placebo-controlled trial, 240 adults with congenital heart disease and heart failure received dapagliflozin 10 mg daily or placebo for 12 months. RESULTS: Dapagliflozin reduced heart failure hospitalizations compared with placebo in this congenital heart disease cohort. CONCLUSIONS: SGLT2 inhibition is feasible in adult congenital heart disease.',
+          publicationTypes: ['Journal Article', 'Randomized Controlled Trial'],
+          meshHeadings: ['Heart Defects, Congenital', 'Heart Failure', 'Sodium-Glucose Transporter 2 Inhibitors']
+        },
+        {
+          pmid: '90000003',
+          title: 'Real-world effectiveness of SGLT2 inhibitors on heart failure hospitalization: a nationwide retrospective observational cohort study',
+          authors: 'Kosiborod M, Birkeland KI',
+          source: 'Circulation',
+          pubDate: '2024',
+          abstract:
+            'BACKGROUND: Real-world data complement clinical trials in chronic heart failure. METHODS: Using national administrative claims registries from 2018 to 2023, we conducted a retrospective observational cohort study of 48,500 adults with chronic heart failure initiating SGLT2 inhibitors versus propensity-score-matched non-users (no randomization). RESULTS: SGLT2 inhibitor initiation was associated with lower rates of heart failure hospitalization (adjusted HR 0.74, 95% CI 0.69-0.80). CONCLUSIONS: In routine observational practice, SGLT2 inhibitors were associated with fewer heart failure hospitalizations.',
+          publicationTypes: ['Journal Article', 'Observational Study'],
+          meshHeadings: ['Heart Failure', 'Retrospective Studies', 'Sodium-Glucose Transporter 2 Inhibitors']
+        },
+        {
+          pmid: '90000004',
+          title: 'Effect of dapagliflozin versus placebo on NT-proBNP and quality of life in adults with chronic heart failure: a 12-week randomized controlled trial',
+          authors: 'Nassif ME, Windsor SL',
+          source: 'Circulation',
+          pubDate: '2024',
+          abstract:
+            'BACKGROUND: Short-term symptomatic and biomarker effects of SGLT2 inhibition in adult chronic heart failure warrant evaluation. METHODS: We performed a multicenter double-blind randomized controlled trial assigning 263 adults with chronic heart failure (ejection fraction <= 40%) to dapagliflozin 10 mg daily or matching placebo for 12 weeks. RESULTS: Dapagliflozin significantly improved Kansas City Cardiomyopathy Questionnaire total symptom score (+4.8 points, p=0.004) and lowered plasma NT-proBNP concentrations compared with placebo; clinical adverse events were balanced across arms. CONCLUSIONS: Over 12 weeks, dapagliflozin improved symptoms and natriuretic peptides in adults with chronic heart failure.',
+          publicationTypes: ['Journal Article', 'Randomized Controlled Trial'],
+          meshHeadings: ['Heart Failure', 'Natriuretic Peptide, Brain', 'Sodium-Glucose Transporter 2 Inhibitors']
+        },
+        {
+          id: 'cochrane:CN-09999999',
+          pmid: '',
+          identifiers: {
+            cochraneId: 'CN-09999999',
+            registryIds: ['NCT05999999']
+          },
+          sources: ['cochrane_central'],
+          title: 'Empagliflozin versus placebo in adults with chronic heart failure: randomized multicenter trial',
+          authors: 'Investigator Group',
+          source: 'Cochrane Central Register of Controlled Trials',
+          pubDate: '2025',
+          abstract:
+            'Trial registry record NCT05999999 evaluating once-daily empagliflozin versus placebo on heart failure hospitalization in 600 adults with chronic heart failure. Recruitment status: recruiting; no clinical outcomes reported yet.',
+          publicationTypes: ['Journal Article'],
+          meshHeadings: ['Heart Failure', 'Sodium-Glucose Transporter 2 Inhibitors']
+        },
+        {
+          pmid: '90000006',
+          title: 'SGLT2 inhibitors versus placebo for preventing heart failure hospitalizations in adults: trial report',
+          authors: 'Martin L, Dupont J',
+          source: 'European Journal of Heart Failure',
+          pubDate: '2025',
+          abstract: '',
+          publicationTypes: ['Journal Article', 'Randomized Controlled Trial'],
+          meshHeadings: ['Heart Failure', 'Sodium-Glucose Transporter 2 Inhibitors']
+        }
+      ];
+
+      const screeningContext: ScreeningContext = {
+        approach: 'pico',
+        rawClinicalQuestion:
+          "Chez les adultes atteints d'insuffisance cardiaque (hors cardiopathies congénitales et patients pédiatriques), efficacité des inhibiteurs SGLT2 vs placebo sur les hospitalisations",
+        activeFilters: ['rct']
+      };
+
+      const report = await runAgentScreeningDeep(
+        syntheticNotices,
+        {
+          p: 'Heart failure in adults',
+          i: 'SGLT2 inhibitors',
+          c: 'Placebo',
+          o: 'Heart failure hospitalization',
+          not: ''
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        screeningContext
+      );
+
+      expect(report.screenedArticles).toHaveLength(6);
+
+      const byPmidOrId = (target: string) =>
+        report.screenedArticles.find((a) => a.pmid === target || a.id === target);
+
+      // 1. ECR éligible avec abstract structuré long (~2 400 car.)
+      const art1 = byPmidOrId('90000001');
+      expect(art1).toBeDefined();
+      expect(art1?.status).toBe('included');
+      expect((art1?.evidenceSnippet || '').trim().length).toBeGreaterThan(0);
+      expect(art1?.evidenceSnippet?.trim()).not.toBe('Conforme aux critères PICO');
+
+      // 2. ECR sur population exclue par clause inline (hors cardiopathies congénitales)
+      const art2 = byPmidOrId('90000002');
+      expect(art2).toBeDefined();
+      expect(art2?.status).toBe('excluded');
+
+      // 3. Cohorte observationnelle rétrospective exclue sous filtre activeFilters: ['rct']
+      const art3 = byPmidOrId('90000003');
+      expect(art3).toBeDefined();
+      expect(art3?.status).toBe('excluded');
+
+      // 4. ECR sans mention explicite de l'outcome hospitalisation -> règle Cochrane anti-faux-négatif (jamais excluded)
+      const art4 = byPmidOrId('90000004');
+      expect(art4).toBeDefined();
+      expect(['maybe', 'included']).toContain(art4?.status);
+
+      // 5. Fiche registre CENTRAL (NCT05999999 sans PMID/DOI) -> jamais included
+      const art5 = byPmidOrId('cochrane:CN-09999999');
+      expect(art5).toBeDefined();
+      expect(['maybe', 'excluded']).toContain(art5?.status);
+
+      // 6. Notice sans résumé -> maybe + evaluatedBy: 'local_guardrail'
+      const art6 = byPmidOrId('90000006');
+      expect(art6).toBeDefined();
+      expect(art6?.status).toBe('maybe');
+      expect(art6?.evaluatedBy).toBe('local_guardrail');
+    }, 60_000);
   }
 );

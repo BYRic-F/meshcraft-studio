@@ -129,7 +129,12 @@ export interface ArityFilterResultRust {
 const RE_INN_MONO = /^[a-z]{4,25}$/;
 const RE_INN_ACID = /^[a-z]{4,20}\s+acid$/;
 const RE_ALPHA_TOKEN = /[a-z]{4,}/g;
+const RE_CLINICAL_WORD = /[a-z]{2,}/g;
 const RE_NLM_INVERTED_COMMA = /^([^,]+),\s*(.+)$/;
+
+const PHRASE_FUNCTION_WORDS = new Set<string>([
+  'of', 'in', 'on', 'at', 'to', 'by', 'or', 'and', 'for', 'the', 'as', 'an', 'vs', 'non', 'pre', 'post'
+]);
 
 const NON_CLINICAL_STEMS = new Set<string>([
   'disease', 'diseases', 'disorder', 'disorders', 'syndrome', 'syndromes',
@@ -215,11 +220,12 @@ export function computeDerivationalStemsRust(
   entryTerms: readonly string[],
   customTruncations: readonly string[] = []
 ): string[] {
-  const allTokens: string[] = [];
+  const derivationalCandidates: string[] = [];
   const monolexicalTokens: string[] = [];
 
-  for (const d of descriptors) {
-    const lower = d.descriptor.trim().toLowerCase();
+  const collectPhraseTokens = (rawPhrase: string) => {
+    const lower = rawPhrase.trim().toLowerCase();
+    if (!lower) return;
     const matches = lower.match(RE_ALPHA_TOKEN) ?? [];
     if (matches.length === 1 && !lower.includes(' ') && !lower.includes('-')) {
       const tok = matches[0];
@@ -227,33 +233,30 @@ export function computeDerivationalStemsRust(
         monolexicalTokens.push(tok);
       }
     }
-    for (const tok of matches) {
-      if (!NON_CLINICAL_STEMS.has(tok)) {
-        allTokens.push(tok);
-      }
+    // Ne jamais extraire un adjectif/modificateur isolé depuis un syntagme composé à >= 2 mots cliniques
+    // (ex. "Rheumatoid Spondylitis", "Spondylitis, Rheumatoid", "Acute Lymphoid Leukemia", "Mediterranean Diet").
+    // Seuls un terme monolexical ou un concept clinique unique entouré de mots génériques (ex. "Parkinsonian Disorders",
+    // "Secondary Parkinsonism") peuvent alimenter la dérivation morphologique (-ism / -ian).
+    const clinicalWords = (lower.match(RE_CLINICAL_WORD) ?? []).filter(
+      (w) => !NON_CLINICAL_STEMS.has(w) && !PHRASE_FUNCTION_WORDS.has(w)
+    );
+    if (clinicalWords.length === 1) {
+      derivationalCandidates.push(clinicalWords[0]);
     }
+  };
+
+  for (const d of descriptors) {
+    collectPhraseTokens(d.descriptor);
   }
 
   for (const entry of entryTerms) {
-    const lower = entry.trim().toLowerCase();
-    const matches = lower.match(RE_ALPHA_TOKEN) ?? [];
-    if (matches.length === 1 && !lower.includes(' ') && !lower.includes('-')) {
-      const tok = matches[0];
-      if (!NON_CLINICAL_STEMS.has(tok)) {
-        monolexicalTokens.push(tok);
-      }
-    }
-    for (const tok of matches) {
-      if (!NON_CLINICAL_STEMS.has(tok)) {
-        allTokens.push(tok);
-      }
-    }
+    collectPhraseTokens(entry);
   }
 
   const derivedStems: string[] = [];
   const baseStems: string[] = [];
 
-  for (const tok of allTokens) {
+  for (const tok of derivationalCandidates) {
     if (tok.length >= 8 && (tok.endsWith('ism') || tok.endsWith('isms'))) {
       const stem = tok.endsWith('isms') ? tok.slice(0, -2) : tok.slice(0, -1);
       if (stem.length >= 5 && !NON_CLINICAL_STEMS.has(stem) && !derivedStems.includes(stem)) {
@@ -268,13 +271,6 @@ export function computeDerivationalStemsRust(
       }
       continue;
     }
-    if (tok.length >= 8 && (tok.endsWith('oid') || tok.endsWith('oids'))) {
-      const stem = tok.endsWith('oids') ? tok.slice(0, -1) : tok;
-      if (stem.length >= 5 && !NON_CLINICAL_STEMS.has(stem) && !derivedStems.includes(stem)) {
-        derivedStems.push(stem);
-      }
-      continue;
-    }
   }
 
   for (const mono of monolexicalTokens) {
@@ -282,9 +278,7 @@ export function computeDerivationalStemsRust(
       mono.endsWith('ism') ||
       mono.endsWith('isms') ||
       mono.endsWith('ian') ||
-      mono.endsWith('ians') ||
-      mono.endsWith('oid') ||
-      mono.endsWith('oids')
+      mono.endsWith('ians')
     ) {
       continue;
     }

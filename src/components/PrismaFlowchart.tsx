@@ -35,7 +35,10 @@ import {
   mergeScreenedArticlesBatch
 } from '../services/agentScreener';
 import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../services/pubmedApi';
-import type { PipelineSettings } from '../services/multiAgentWorkflow';
+import {
+  resolveEffectiveDateBounds,
+  type PipelineSettings
+} from '../services/multiAgentWorkflow';
 import { parseRisContent } from '../services/risParserService';
 import {
   deduplicateAndMergeCorpus,
@@ -54,7 +57,9 @@ import {
 } from '../services/studyRecordTypes';
 import {
   Rob2ArticleEvaluation,
+  ScreeningContext,
   StudyDesignType,
+  normalizeScreeningDateRange,
   runRoB2BatchEvaluationIsolated,
   selectUnassessedRobBatch,
   PRISMA_EXCLUSION_CATEGORY_KEYS,
@@ -140,6 +145,7 @@ export interface PrismaFlowchartProps {
   readonly prosperoId?: string;
   readonly onProsperoIdChange?: (value: string) => void;
   readonly settings?: PipelineSettings;
+  readonly rawClinicalQuestion?: string;
   readonly reviewSessionId?: number;
   readonly onScreeningActiveChange?: (active: boolean) => void;
 }
@@ -172,6 +178,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   prosperoId = '',
   onProsperoIdChange,
   settings,
+  rawClinicalQuestion = '',
   reviewSessionId = 0,
   onScreeningActiveChange
 }: PrismaFlowchartProps) {
@@ -415,12 +422,16 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           setLoadRetryToken(0);
 
           const pubmedCanonical = loadedArticles.map(art => normalizePubMedToCanonical(art));
+          const pubmedRegistryCount = pubmedCanonical.filter(rec =>
+            isTrialRegistryOrProtocolRecord(rec)
+          ).length;
           const pubmedBatch: SourceImportBatch = {
             batchId: `pubmed:${trimmedQuery.slice(0, 64)}`,
             source: 'pubmed',
             importedAt: Date.now(),
             rawRecordCount: pubmedCanonical.length,
-            registryRecordCount: 0
+            registryRecordCount: pubmedRegistryCount,
+            rawBySource: { pubmed: pubmedCanonical.length }
           };
           const { batches: nextBatches } = mergeImportBatchIdempotent(
             importBatchesRef.current,
@@ -554,6 +565,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       if (sessionIdRef.current !== activeSession) return;
 
       let currentBatches = [...importBatchesRef.current];
+      let workingRecords = (articlesRef.current || []).map(art => hydrateLegacyScreenedArticle(art));
       const acceptedBatches: SourceImportBatch[] = [];
       const newRisRecords: ReturnType<typeof hydrateLegacyScreenedArticle>[] = [];
       let skippedDuplicateFiles = 0;
@@ -567,17 +579,40 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           contentHash: item.contentHash,
           importedAt: Date.now(),
           rawRecordCount: item.parsed.rawRecordCount,
-          registryRecordCount: item.parsed.registryRecordCount
+          registryRecordCount: item.parsed.registryRecordCount,
+          rawBySource: item.parsed.rawBySource
         };
-        const batchMerge = mergeImportBatchIdempotent(currentBatches, batch);
+        const initialBatchMerge = mergeImportBatchIdempotent(currentBatches, batch);
+        if (initialBatchMerge.wasDuplicateBatch) {
+          skippedDuplicateFiles += 1;
+          continue;
+        }
+        const itemPreview = deduplicateAndMergeCorpus(
+          workingRecords,
+          item.parsed.records,
+          currentBatches
+        );
+        const batchMerge = mergeImportBatchIdempotent(currentBatches, batch, {
+          isFullyOverlappingReimport: itemPreview.isFullyOverlappingReimport
+        });
         if (batchMerge.wasDuplicateBatch) {
           skippedDuplicateFiles += 1;
           continue;
         }
         currentBatches = batchMerge.batches;
+        workingRecords = itemPreview.records;
         acceptedBatches.push(batch);
         newRisRecords.push(...item.parsed.records);
-        detectedSourceLabels.add(getSourceDisplayBadge(item.parsed.detectedSource));
+        const activeBatchSources = (
+          Object.entries(item.parsed.rawBySource) as Array<[BibliographicSource, number | undefined]>
+        ).filter(([, count]) => typeof count === 'number' && count > 0);
+        if (activeBatchSources.length > 0) {
+          for (const [src] of activeBatchSources) {
+            detectedSourceLabels.add(getSourceDisplayBadge(src));
+          }
+        } else {
+          detectedSourceLabels.add(getSourceDisplayBadge(item.parsed.detectedSource));
+        }
       }
 
       if (acceptedBatches.length > 0 && newRisRecords.length > 0) {
@@ -630,6 +665,36 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     const controller = new AbortController();
     screeningAbortRef.current = controller;
 
+    const effectiveBounds = resolveEffectiveDateBounds(settings?.dateRange, settings?.filters);
+    const rawExplicitDateRange = settings?.dateRange?.enabled
+      ? [
+          settings.dateRange.startDate || (settings.dateRange.startYear ? String(settings.dateRange.startYear) : ''),
+          settings.dateRange.endDate || (settings.dateRange.endYear ? String(settings.dateRange.endYear) : '')
+        ]
+          .filter(Boolean)
+          .join(' – ')
+      : effectiveBounds.enabled
+        ? `${effectiveBounds.pubmedStart} – ${effectiveBounds.pubmedEnd}`
+        : '';
+    const formattedDateRange = normalizeScreeningDateRange(rawExplicitDateRange) || undefined;
+
+    const screeningContext: ScreeningContext = {
+      ...(settings?.approach ? { approach: settings.approach } : {}),
+      ...(rawClinicalQuestion.trim() ? { rawClinicalQuestion: rawClinicalQuestion.trim() } : {}),
+      ...(settings?.filters && settings.filters.length > 0 ? { activeFilters: settings.filters } : {}),
+      ...(formattedDateRange ? { dateRange: formattedDateRange } : {}),
+      ...(settings?.activePico
+        ? {
+            activePico: {
+              p: settings.activePico.p,
+              i: settings.activePico.i,
+              c: settings.activePico.c,
+              o: settings.activePico.o
+            }
+          }
+        : {})
+    };
+
     try {
       const report = await runAgentScreeningDeep(
         pendingSlice,
@@ -644,7 +709,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           setArticles(prev => mergeScreenedArticlesBatch(prev, screenedBatch));
         },
         () => cancelScreeningRef.current || sessionIdRef.current !== activeSession,
-        controller.signal
+        controller.signal,
+        screeningContext
       );
       if (sessionIdRef.current === activeSession && report.failedPendingCount && report.failedPendingCount > 0) {
         setFeedbackBanner({
@@ -1539,13 +1605,15 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                 ? t.step3.evaluatorRayyan
                 : art.evaluatedBy === 'manual'
                   ? t.step3.evaluatorManual
-                  : art.evaluatedBy === 'gemini'
-                    ? 'Google Gemini'
-                    : art.evaluatedBy === 'openai'
-                      ? 'OpenAI GPT'
-                      : art.evaluatedBy === 'anthropic'
-                        ? 'Anthropic Claude'
-                        : activeEngineLabel;
+                  : art.evaluatedBy === 'local_guardrail'
+                    ? t.step3.evaluatorLocalGuardrail
+                    : art.evaluatedBy === 'gemini'
+                      ? 'Google Gemini'
+                      : art.evaluatedBy === 'openai'
+                        ? 'OpenAI GPT'
+                        : art.evaluatedBy === 'anthropic'
+                          ? 'Anthropic Claude'
+                          : activeEngineLabel;
 
             return (
               <div

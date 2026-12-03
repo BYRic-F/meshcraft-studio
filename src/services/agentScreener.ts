@@ -9,6 +9,7 @@ import {
   aiScreenBatchArticles,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
+  ScreeningContext,
   ScreeningJsonParseError,
   formatPrismaExclusionReason,
   getAiConfig,
@@ -18,6 +19,7 @@ import {
 import {
   BibliographicSource,
   CanonicalStudyRecord,
+  StudyEvaluatorKind,
   StudyIdentifiers,
   StudyRecordKind,
   buildCanonicalRecordId,
@@ -36,6 +38,8 @@ import {
 export type {
   BibliographicSource,
   CanonicalStudyRecord,
+  ScreeningContext,
+  StudyEvaluatorKind,
   StudyIdentifiers,
   StudyRecordKind
 };
@@ -51,6 +55,10 @@ export interface ScreenedArticle {
   authors: string;
   source: string;
   pubDate: string;
+  volume?: string;
+  issue?: string;
+  startPage?: string;
+  endPage?: string;
   abstract: string;
   meshHeadings: string[];
   publicationTypes?: string[];
@@ -59,7 +67,7 @@ export interface ScreenedArticle {
   exclusionReason?: string;
   evidenceSnippet?: string;
   url: string;
-  evaluatedBy?: 'gemini' | 'openai' | 'anthropic' | 'manual' | 'rayyan';
+  evaluatedBy?: StudyEvaluatorKind;
 }
 
 export interface ScreeningReport {
@@ -189,6 +197,10 @@ export interface RawPubMedArticleInput {
   readonly authors?: string;
   readonly source?: string;
   readonly pubDate?: string;
+  readonly volume?: string;
+  readonly issue?: string;
+  readonly startPage?: string;
+  readonly endPage?: string;
   readonly abstract?: string;
   readonly meshHeadings?: readonly string[];
   readonly publicationTypes?: readonly string[];
@@ -259,7 +271,8 @@ export async function runAgentScreeningDeep(
   onProgress?: (current: number, total: number, articleTitle: string) => void,
   onArticlesScreenedBatch?: (batch: readonly ScreenedArticle[], completedCount: number, total: number) => void,
   shouldCancel?: () => boolean,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  screeningContext?: ScreeningContext
 ): Promise<ScreeningReport> {
   if (!articles || articles.length === 0) {
     return {
@@ -275,10 +288,14 @@ export async function runAgentScreeningDeep(
 
   const total = articles.length;
   const config = getAiConfig();
-  const BATCH_SIZE = 25;
+  const BATCH_SIZE = 20;
   const CONCURRENCY = 2;
   const providerLabel = getActiveProviderLabel(config, 'batch');
   const evaluatedBy = 'openai' as const;
+  const includedFallbackNote =
+    screeningContext?.approach === 'peco'
+      ? 'Conforme aux critères PECO'
+      : 'Conforme aux critères PICO';
 
   const isCancelled = (): boolean => Boolean(abortSignal?.aborted || (shouldCancel && shouldCancel()));
 
@@ -333,6 +350,10 @@ export async function runAgentScreeningDeep(
       authors,
       source: art.source || '',
       pubDate,
+      ...(art.volume ? { volume: art.volume } : {}),
+      ...(art.issue ? { issue: art.issue } : {}),
+      ...(art.startPage ? { startPage: art.startPage } : {}),
+      ...(art.endPage ? { endPage: art.endPage } : {}),
       abstract: art.abstract || '',
       meshHeadings: Array.isArray(art.meshHeadings) ? [...art.meshHeadings] : [],
       publicationTypes,
@@ -407,7 +428,12 @@ export async function runAgentScreeningDeep(
         return;
       }
       try {
-        evaluatedBatch = await aiScreenBatchArticles(toPayload(itemsWithAbstract), pico, abortSignal);
+        evaluatedBatch = await aiScreenBatchArticles(
+          toPayload(itemsWithAbstract),
+          pico,
+          abortSignal,
+          screeningContext
+        );
         lastErr = null;
         isParseFailure = false;
         break;
@@ -471,7 +497,7 @@ export async function runAgentScreeningDeep(
         evidenceSnippet:
           guarded.evidenceSnippet ||
           (guarded.status === 'included'
-            ? 'Conforme aux critères PICO'
+            ? includedFallbackNote
             : guarded.status === 'maybe'
               ? 'Information partielle au résumé : à vérifier sur texte intégral.'
               : PRISMA_EXCLUSION_LABELS_FR.other),
@@ -500,7 +526,7 @@ export async function runAgentScreeningDeep(
     }
   };
 
-  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' par paquets de 25 sans appel LLM
+  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' par paquets de 20 sans appel LLM
   const articlesWithAbstract: IndexedArticle[] = [];
   let noAbstractBatch: ScreenedArticle[] = [];
   for (let i = 0; i < total; i++) {
@@ -512,7 +538,7 @@ export async function runAgentScreeningDeep(
         status: 'maybe',
         evidenceSnippet:
           "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
-        evaluatedBy
+        evaluatedBy: 'local_guardrail'
       };
       recordScreenedSlot(i, screened);
       noAbstractBatch.push(screened);

@@ -733,6 +733,84 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(stems).toContain('parkinsonis');
       expect(stems).toContain('parkinsonian');
     });
+
+    it('ne doit jamais extraire un modificateur isolé tronqué (rheumatoid*) depuis Spondylitis, Ankylosing / Rheumatoid Spondylitis sur PubMed, Embase et Cochrane, tout en préservant les noms simples (fatigue*)', () => {
+      const ankylosingEntryTerms = [
+        'Spondylitis, Ankylosing',
+        'Ankylosing Spondylitis',
+        'Rheumatoid Spondylitis',
+        'Spondylitis, Rheumatoid',
+        "Bechterew's Disease",
+        'Marie-Struempell Disease',
+        'Ankylosing Spondylarthritis',
+        'Ankylosing Spondyloarthritis',
+        'Spondyloarthritis Ankylopoietica'
+      ];
+
+      const stems = computeDerivationalStemsRust(
+        [{ descriptor: 'Spondylitis, Ankylosing', meshId: 'D013167' }],
+        ankylosingEntryTerms,
+        []
+      );
+      expect(stems).not.toContain('rheumatoid');
+      expect(stems).toEqual([]);
+
+      // Vérifie aussi d'autres syntagmes composés (-oid / -ian) : aucun modificateur isolé ne fuit
+      expect(
+        computeDerivationalStemsRust(
+          [{ descriptor: 'Precursor Cell Lymphoblastic Leukemia-Lymphoma', meshId: 'D054198' }],
+          ['Acute Lymphoid Leukemia', 'Rheumatoid Disease', 'Mediterranean Diet', 'Circadian Rhythm'],
+          []
+        )
+      ).toEqual([]);
+
+      // Vérifie la compilation complète (PubMed, Embase, Cochrane CENTRAL) en mode structuré et bloc classique
+      const compiledStructured = compileAxisBlockRust({
+        axisType: 'P',
+        descriptors: [],
+        entryTerms: [],
+        impliedSubheadings: [],
+        interGroupOperator: 'AND',
+        groups: [
+          {
+            id: 'p-as',
+            conceptFr: 'spondylarthrite ankylosante',
+            conceptEn: 'ankylosing spondylitis',
+            kind: 'disease',
+            descriptors: [{ descriptor: 'Spondylitis, Ankylosing', meshId: 'D013167', noExp: false, isMajor: false }],
+            scrTerms: [],
+            freeTermsEn: ankylosingEntryTerms
+          }
+        ]
+      });
+
+      expect(compiledStructured.truncationsEmitted).toEqual([]);
+      expect(compiledStructured.pubmedClause).toContain('"Spondylitis, Ankylosing"[Mesh]');
+      expect(compiledStructured.pubmedClause).not.toMatch(/\brheumatoid\*/i);
+      expect(compiledStructured.embaseClause).not.toMatch(/\brheumatoid\*/i);
+      expect(compiledStructured.centralClause).not.toMatch(/\brheumatoid\*/i);
+
+      const compiledFlat = compileAxisBlockRust({
+        axisType: 'P',
+        descriptors: [{ descriptor: 'Spondylitis, Ankylosing', meshId: 'D013167', noExp: false, isMajor: false }],
+        entryTerms: ankylosingEntryTerms,
+        impliedSubheadings: []
+      });
+      expect(compiledFlat.pubmedClause).not.toMatch(/\brheumatoid\*/i);
+      expect(compiledFlat.embaseClause).not.toMatch(/\brheumatoid\*/i);
+      expect(compiledFlat.centralClause).not.toMatch(/\brheumatoid\*/i);
+
+      // Préserve la troncature légitime des noms simples monolexicaux (ex. fatigue*)
+      const fatigueCompiled = compileAxisBlockRust({
+        axisType: 'O',
+        descriptors: [{ descriptor: 'Fatigue', meshId: 'D005221', noExp: false, isMajor: false }],
+        entryTerms: ['Fatigue', 'Lassitude'],
+        impliedSubheadings: []
+      });
+      expect(fatigueCompiled.truncationsEmitted).toContain('fatigue*[tiab]');
+      expect(fatigueCompiled.embaseClause).toContain('fatigue*:ti,ab,kw');
+      expect(fatigueCompiled.centralClause).toContain('fatigue*:ti,ab,kw');
+    });
   });
 
   describe('Générateur de Rapport PRISMA 2020 (generatePrismaReportText)', () => {
