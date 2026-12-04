@@ -2140,8 +2140,12 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     positiveParts: readonly string[],
     filterTail: readonly string[],
     notParts: readonly string[],
-    animalExclusion: string
+    animalExclusion: string,
+    singleLine = false
   ): string => {
+    const andSep = singleLine ? ' AND ' : '\nAND\n';
+    const notSep = singleLine ? ' NOT ' : '\nNOT\n';
+    const tailSep = singleLine ? ' ' : '\n';
     const positives =
       positiveParts.length > 0
         ? [...positiveParts, ...filterTail]
@@ -2149,21 +2153,23 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     const hasAnyNot = notParts.length > 0 || Boolean(animalExclusion);
     let assembled =
       positives.length > 1 && hasAnyNot
-        ? `(${positives.join('\nAND\n')})`
-        : positives.join('\nAND\n');
+        ? `(${positives.join(andSep)})`
+        : positives.join(andSep);
 
     if (notParts.length > 0 && assembled.trim().length > 0) {
       const notClause =
-        notParts.length > 1 ? `\nNOT\n(${notParts.join(' OR ')})` : `\nNOT\n${notParts[0]}`;
+        notParts.length > 1 ? `${notSep}(${notParts.join(' OR ')})` : `${notSep}${notParts[0]}`;
       assembled += notClause;
     }
     if (animalExclusion && assembled.trim().length > 0) {
       if (notParts.length > 0) {
         assembled = `(${assembled})`;
       }
-      assembled += `\n${animalExclusion}`;
+      assembled += `${tailSep}${animalExclusion}`;
     }
-    return assembled;
+    return singleLine
+      ? assembled.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
+      : assembled;
   };
 
   const fullPubMed = assembleBooleanQuery(
@@ -2188,12 +2194,13 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     embaseAnimalExclusion
   );
 
-  // Assemblage Cochrane CENTRAL : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
+  // Assemblage Cochrane CENTRAL : mono-ligne stricte (zéro '\n') requise par Cochrane Search Manager avec ':ti,ab,kw'
   const fullCochrane = assembleBooleanQuery(
     cochranePositiveParts,
     cochraneFilterElements,
     cochraneNotParts,
-    cochraneAnimalExclusion
+    cochraneAnimalExclusion,
+    true
   );
 
   return {

@@ -608,6 +608,7 @@ export const frDictionary: TranslationDictionary = {
       cochrane_syntax_ok: 'Syntaxe Cochrane CENTRAL équilibrée ([mh "..."], :ti,ab,kw et parenthèses valides).',
       cochrane_syntax_unbalanced: 'Déséquilibre de parenthèses, crochets ou guillemets détecté dans l\'équation Cochrane CENTRAL.',
       cochrane_foreign_tag_leak: 'Balise PubMed ou Embase détectée ([Mesh], [tiab], /exp ou :ti,ab,kw,de) : syntaxe incompatible avec Cochrane CENTRAL.',
+      cochrane_multiline_warning: 'Retour(s) à la ligne détecté(s) : Cochrane Search Manager exige une expression mono-ligne lorsqu\'elle contient des restrictions de champs (:ti,ab,kw).',
       cochrane_animal_filter_ok: 'Exclusion animale Cochrane conforme (NOT ([mh "Animals"] NOT [mh "Humans"])).',
       cochrane_animal_filter_missing_warning: 'Filtre animal Cochrane actif mais clause NOT ([mh "Animals"] NOT [mh "Humans"]) absente de l\'équation CENTRAL.',
       cochrane_date_range_info: 'Les bornes de dates s\'appliquent directement via le filtre « Publication Year » de l\'interface Cochrane Library.'
@@ -1131,6 +1132,7 @@ export const enDictionary: TranslationDictionary = {
       cochrane_syntax_ok: 'Balanced Cochrane CENTRAL syntax ([mh "..."], :ti,ab,kw, and parentheses verified).',
       cochrane_syntax_unbalanced: 'Unbalanced parentheses, brackets, or quotes detected in the Cochrane CENTRAL query.',
       cochrane_foreign_tag_leak: 'PubMed or Embase tag detected ([Mesh], [tiab], /exp, or :ti,ab,kw,de): incompatible with Cochrane CENTRAL.',
+      cochrane_multiline_warning: 'Line break(s) detected: Cochrane Search Manager requires a single-line expression when field restrictions (:ti,ab,kw) are present.',
       cochrane_animal_filter_ok: 'Cochrane animal exclusion compliant (NOT ([mh "Animals"] NOT [mh "Humans"])).',
       cochrane_animal_filter_missing_warning: 'Cochrane animal filter active but NOT ([mh "Animals"] NOT [mh "Humans"]) is missing from the CENTRAL query.',
       cochrane_date_range_info: 'Date bounds are applied directly using the native Publication Year filter in the Cochrane Library interface.'

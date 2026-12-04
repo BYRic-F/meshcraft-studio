@@ -215,6 +215,20 @@ export function filterInnArityTwRust(candidates: readonly string[]): ArityFilter
 }
 
 /**
+ * Suffixes morphologiques officiels OMS (WHO INN stems) permettant de reconnaître
+ * une DCI pharmacologique monolexicale (ex. -xaban, -gatran, -coumarol, -coumon, -dione, -arin,
+ * -statin, -gliflozin, -mab, -tinib...) afin d'éviter toute troncature `*` inutile sur les DCI
+ * ajoutées en texte libre (`freeTermsEn`). Règle morphologique générique, zéro dictionnaire en dur.
+ */
+const RE_WHO_INN_SUFFIX_STEM =
+  /(?:xaban|gatran|parin|parinux|coumarol|coumon|dione|arin|darone|mab|cept|tinib|rafenib|metinib|citinib|statin|gliflozin|glutide|sartan|pril|prilat|olol|prazole|oxacin|cycline|mycin|cillin|conazole|navir|buvir|previr|asvir|tegravir|dronate|lukast|triptan|dipine|setron|glitazone|gliptin|tidine|thiazide|vaptan|ciclib|parib|zomib|limus|fibrate|afil|caine|stigmine|tropium|terol|sonide|fenac|profen|oxicam|coxib|oxetine|triptyline|pramine|peridone|piprazole|zapine|tiapine|racetam|platin|rubicin|taxel|tecan|mustine|vudine|citabine|poetin|grastim|grelor|zosin|sulosin|sentan|gepant)$/i;
+
+export function isWhoInnMorphologicalTerm(token: string): boolean {
+  const clean = token.trim().toLowerCase();
+  return clean.length >= 7 && /^[a-z]+$/.test(clean) && RE_WHO_INN_SUFFIX_STEM.test(clean);
+}
+
+/**
  * 2. Dominance Dérivationnelle des Troncatures — Moteur algébrique déterministe
  */
 export function computeDerivationalStemsRust(
@@ -280,7 +294,8 @@ export function computeDerivationalStemsRust(
       mono.endsWith('ism') ||
       mono.endsWith('isms') ||
       mono.endsWith('ian') ||
-      mono.endsWith('ians')
+      mono.endsWith('ians') ||
+      isWhoInnMorphologicalTerm(mono)
     ) {
       continue;
     }
@@ -2148,6 +2163,7 @@ export type MultiBaseCheckCode =
   | 'cochrane_syntax_ok'
   | 'cochrane_syntax_unbalanced'
   | 'cochrane_foreign_tag_leak'
+  | 'cochrane_multiline_warning'
   | 'cochrane_animal_filter_ok'
   | 'cochrane_animal_filter_missing_warning'
   | 'cochrane_date_range_info';
@@ -2351,6 +2367,7 @@ export function auditMultiBaseTranslationDeterministic(params: {
       /'[^']+'\/(?:exp|de)\b/i.test(trimmed) ||
       /:ti,ab,kw,de\b/i.test(trimmed);
     const isBalanced = trimmed.length > 0 && areDelimitersBalanced(trimmed, false);
+    const hasLineBreaks = /[\r\n]/.test(trimmed);
 
     if (hasForeignTagLeak) {
       checks.push({ code: 'cochrane_foreign_tag_leak', severity: 'warning' });
@@ -2358,7 +2375,10 @@ export function auditMultiBaseTranslationDeterministic(params: {
     if (!isBalanced) {
       checks.push({ code: 'cochrane_syntax_unbalanced', severity: 'warning' });
     }
-    if (!hasForeignTagLeak && isBalanced) {
+    if (hasLineBreaks) {
+      checks.push({ code: 'cochrane_multiline_warning', severity: 'warning' });
+    }
+    if (!hasForeignTagLeak && isBalanced && !hasLineBreaks) {
       checks.push({ code: 'cochrane_syntax_ok', severity: 'ok' });
     }
 
