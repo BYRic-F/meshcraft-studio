@@ -8,10 +8,66 @@ import {
 import { resolveConceptGroupOfficial } from './meshDatabase';
 import { MeshDescriptorItem } from './rustEngineService';
 import { isPassiveComparatorConcept } from './localAiService';
+import {
+  expandMoleculeSearchTerms,
+  matchTermToPharmaClassMolecule,
+  type PharmaClassLookupResult
+} from './pharmaExpansionService';
 
 export interface ApplyQueryPatchOptions {
   readonly initialComparatorActive?: boolean;
   readonly articleCount?: number;
+  readonly pharmaClassesByGroupId?: ReadonlyMap<string, PharmaClassLookupResult>;
+}
+
+/**
+ * Réconcilie les termes libres (`freeTermsEn`) d'un groupe `drug_class` avec sa classe ANSM/BDPM :
+ * tout terme correspondant à une DCI (ou un alias) de cette classe est routé vers `expandedInnTerms`
+ * (avec tous ses termes de recherche associés) et retiré de `freeTermsEn` afin que la case se coche
+ * automatiquement dans le tiroir et reste protégée de la troncature `*`.
+ */
+export function reconcileGroupFreeTermsWithPharmaClass(
+  group: ConceptGroup,
+  cls: PharmaClassLookupResult
+): ConceptGroup {
+  if (group.kind !== 'drug_class' || group.freeTermsEn.length === 0) {
+    return group;
+  }
+
+  const remainingFreeTerms: string[] = [];
+  const nextExpandedTerms = new Set<string>(
+    (group.expandedInnTerms ?? []).map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean)
+  );
+  let movedAny = false;
+
+  for (const term of group.freeTermsEn) {
+    const matchedMol = matchTermToPharmaClassMolecule(cls, term);
+    if (matchedMol) {
+      movedAny = true;
+      for (const expanded of expandMoleculeSearchTerms(matchedMol)) {
+        nextExpandedTerms.add(expanded);
+      }
+    } else {
+      remainingFreeTerms.push(term);
+    }
+  }
+
+  if (!movedAny) {
+    return group;
+  }
+
+  const existingCustom = group.innExpansionMeta?.customTerms;
+  return {
+    ...group,
+    freeTermsEn: remainingFreeTerms,
+    expandedInnTerms: Array.from(nextExpandedTerms),
+    innExpansionMeta: {
+      meshUi: cls.meshUi.trim().toUpperCase(),
+      scope: 'FR_BDPM',
+      generatedAt: cls.generatedAt || group.innExpansionMeta?.generatedAt || '',
+      ...(existingCustom && existingCustom.length > 0 ? { customTerms: [...existingCustom] } : {})
+    }
+  };
 }
 
 export interface IncrementalResolutionResult {
@@ -36,7 +92,18 @@ function cloneGroup(group: ConceptGroup): ConceptGroup {
     ...group,
     meshDescriptors: [...group.meshDescriptors],
     scrTerms: [...group.scrTerms],
-    freeTermsEn: [...group.freeTermsEn]
+    freeTermsEn: [...group.freeTermsEn],
+    ...(group.expandedInnTerms ? { expandedInnTerms: [...group.expandedInnTerms] } : {}),
+    ...(group.innExpansionMeta
+      ? {
+          innExpansionMeta: {
+            ...group.innExpansionMeta,
+            ...(group.innExpansionMeta.customTerms
+              ? { customTerms: [...group.innExpansionMeta.customTerms] }
+              : {})
+          }
+        }
+      : {})
   };
 }
 
@@ -228,7 +295,10 @@ export function applyQueryPatchTransaction(
       }
 
       const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
-      const newTerms = deduplicateEnglishTerms(op.freeTermsEn || [], targetGroup.freeTermsEn);
+      const newTerms = deduplicateEnglishTerms(op.freeTermsEn || [], [
+        ...targetGroup.freeTermsEn,
+        ...(targetGroup.expandedInnTerms ?? [])
+      ]);
       if (newTerms.length === 0) {
         rejectedOps.push({
           op,
@@ -237,10 +307,14 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+      const updatedRawGroup: ConceptGroup = {
         ...targetGroup,
         freeTermsEn: [...targetGroup.freeTermsEn, ...newTerms]
       };
+      const matchedPharmaClass = options?.pharmaClassesByGroupId?.get(targetGroup.id);
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClass
+        ? reconcileGroupFreeTermsWithPharmaClass(updatedRawGroup, matchedPharmaClass)
+        : updatedRawGroup;
       appliedOps.push({
         ...op,
         freeTermsEn: newTerms
@@ -279,10 +353,23 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
+      const expandedInnSet = new Set(
+        (targetGroup.expandedInnTerms ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)
+      );
+      const protectedExpansionHits = Array.from(requestedNorm).filter((t) => expandedInnSet.has(t));
+      if (protectedExpansionHits.length > 0 && protectedExpansionHits.length === requestedNorm.size) {
+        rejectedOps.push({
+          op,
+          reason: `Retrait refusé : les DCI d'expansion pharmacologique (${protectedExpansionHits.join(', ')}) sont protégées contre les patchs automatiques.`
+        });
+        continue;
+      }
+
       const matchedTerms: string[] = [];
       const remainingFreeTerms: string[] = [];
       for (const term of targetGroup.freeTermsEn) {
-        if (requestedNorm.has(term.trim().toLowerCase())) {
+        const lowerTerm = term.trim().toLowerCase();
+        if (requestedNorm.has(lowerTerm) && !expandedInnSet.has(lowerTerm)) {
           matchedTerms.push(term);
         } else {
           remainingFreeTerms.push(term);
@@ -300,7 +387,8 @@ export function applyQueryPatchTransaction(
       const stillEmittable =
         targetGroup.meshDescriptors.length > 0 ||
         targetGroup.scrTerms.length > 0 ||
-        remainingFreeTerms.length > 0;
+        remainingFreeTerms.length > 0 ||
+        (targetGroup.expandedInnTerms?.length ?? 0) > 0;
       if (!stillEmittable) {
         rejectedOps.push({
           op,
@@ -405,10 +493,17 @@ export function applyQueryPatchTransaction(
       const targetAxis = nextAxes[loc.axisIndex];
       const targetGroup = targetAxis.groups[loc.groupIndex];
 
-      if (targetGroup.lockedByUser === true || targetGroup.kind === 'drug_inn') {
+      const hasProtectedInnExpansion = Boolean(
+        targetGroup.expandedInnTerms && targetGroup.expandedInnTerms.length > 0
+      );
+      if (
+        targetGroup.lockedByUser === true ||
+        targetGroup.kind === 'drug_inn' ||
+        hasProtectedInnExpansion
+      ) {
         rejectedOps.push({
           op,
-          reason: `Suppression refusée : le groupe "${targetGroup.id}" (${targetGroup.conceptEn}) est verrouillé (DCI / lockedByUser).`
+          reason: `Suppression refusée : le groupe "${targetGroup.id}" (${targetGroup.conceptEn}) est verrouillé (DCI / expansion pharmacologique / lockedByUser).`
         });
         continue;
       }
@@ -595,12 +690,25 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
           ...group.freeTermsEn,
           ...candidateGroup.freeTermsEn
         ]);
+        const preservedExpansionTerms = v1Group.expandedInnTerms ?? group.expandedInnTerms;
+        const preservedExpansionMeta = v1Group.innExpansionMeta ?? group.innExpansionMeta;
         const rolledBackGroup: ConceptGroup = {
           ...candidateGroup,
           id: group.id,
           meshDescriptors: [...v1Group.meshDescriptors],
           scrTerms: [...v1Group.scrTerms],
           ...(v1Group.broaderMeshRoot ? { broaderMeshRoot: v1Group.broaderMeshRoot } : {}),
+          ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
+          ...(preservedExpansionMeta
+            ? {
+                innExpansionMeta: {
+                  ...preservedExpansionMeta,
+                  ...(preservedExpansionMeta.customTerms
+                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
+                    : {})
+                }
+              }
+            : {}),
           resolutionState: v1Group.resolutionState,
           freeTermsEn: mergedFreeTerms
         };
@@ -610,9 +718,22 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
         rolledBackGroupIds.push(group.id);
         resolvedGroups.push(rolledBackGroup);
       } else {
+        const preservedExpansionTerms = group.expandedInnTerms ?? v1Group?.expandedInnTerms;
+        const preservedExpansionMeta = group.innExpansionMeta ?? v1Group?.innExpansionMeta;
         resolvedGroups.push({
           ...cloneGroup(candidateGroup),
-          id: group.id
+          id: group.id,
+          ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
+          ...(preservedExpansionMeta
+            ? {
+                innExpansionMeta: {
+                  ...preservedExpansionMeta,
+                  ...(preservedExpansionMeta.customTerms
+                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
+                    : {})
+                }
+              }
+            : {})
         });
       }
     }

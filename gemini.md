@@ -16,6 +16,7 @@
      1. **HeTOP / CISMeF (CHU de Rouen & Inserm)** pour la correspondance terminologique francophone $\rightarrow$ identifiant unique MeSH (`Dxxxxxx`).
      2. **NCBI Entrez E-Utilities (`db=mesh`)** pour la récupération du descripteur NLM anglais canonique, des *Entry Terms* officiels, des *Subheadings* autorisés et de la *Scope Note*.
    - **Zéro Dictionnaire en Dur (*No Hardcoded Dictionaries*)** : Il est strictement interdit d'encoder des listes de traductions médicales ou de descripteurs MeSH en dur dans le code pour faire passer un test ou un cas particulier. Tout doit reposer sur des règles grammaticales génériques et les API terminologiques officielles.
+     - *Exception encadrée (Snapshot de Référentiel Officiel CI)* : Le fichier `src/data/bdpm-mesh-inn-index.json` est un **instantané compilé automatiquement par CI** à partir exclusivement de référentiels publics officiels (**ANSM/BDPM**, **ANS SMT — OMS ATC & EMA SMS**, **NLM MeSH XML**) via `scripts/pharma/build_bdpm_mesh_index.py` et validé par disjoncteur (`scripts/pharma/golden_set.json`). Il ne doit **jamais** être édité à la main pour ajouter ou corriger des molécules.
    - **Concepts non indexés** : Si un concept clinique (ex. molécule récente ou nom de dispositif) ne possède aucun identifiant `Dxxxxxx` validé par la NLM, il ne reçoit **jamais** la balise `[Mesh]` ; il est recherché exclusivement en texte libre (`[TiAb]` / `[tw]`).
 
 ### 1.2. Grammaire Mathématique des Équations Booléennes (PubMed, Embase.com, CENTRAL)

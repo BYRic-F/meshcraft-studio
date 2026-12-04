@@ -82,6 +82,8 @@ import {
   exportReadingMatrixMarkdown
 } from '../services/rayyanAndMatrixService';
 import { generatePrismaReportText } from '../services/prismaReport';
+import { isPubMedGetUrlTooLong } from '../services/pharmaExpansionService';
+import type { MappedBlock } from '../services/multiAgentWorkflow';
 import { useTranslation } from '../i18n';
 
 export interface PrismaFlowchartProps {
@@ -145,6 +147,7 @@ export interface PrismaFlowchartProps {
   readonly prosperoId?: string;
   readonly onProsperoIdChange?: (value: string) => void;
   readonly settings?: PipelineSettings;
+  readonly mappedBlocks?: readonly MappedBlock[];
   readonly rawClinicalQuestion?: string;
   readonly reviewSessionId?: number;
   readonly onScreeningActiveChange?: (active: boolean) => void;
@@ -178,6 +181,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   prosperoId = '',
   onProsperoIdChange,
   settings,
+  mappedBlocks,
   rawClinicalQuestion = '',
   reviewSessionId = 0,
   onScreeningActiveChange
@@ -1024,6 +1028,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   };
 
   const nextBatchSize = Math.min(50, metrics.totalPending);
+  const pubmedDirectUrlTooLong = isPubMedGetUrlTooLong(pubmedQuery);
   const pubmedDirectUrl = `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(pubmedQuery)}`;
 
   // Matrice de synthèse, pagination Étape 4 et Rapport PRISMA (mémoïsés & conditionnés à Étape 4)
@@ -1100,7 +1105,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         locale,
         includedDesignCounts,
         prosperoId: prosperoId.trim() || undefined,
-        settings
+        settings,
+        mappedBlocks
       }
     );
   }, [
@@ -1130,7 +1136,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     locale,
     includedDesignCounts,
     prosperoId,
-    settings
+    settings,
+    mappedBlocks
   ]);
 
   const fullReportText = useMemo(() => {
@@ -1441,15 +1448,25 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                 <span>{partialBannerText}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <a
-                  href={pubmedDirectUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold transition-colors"
-                >
-                  <span>{t.step3.openOnPubMedBtn}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {!pubmedDirectUrlTooLong ? (
+                  <a
+                    href={pubmedDirectUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold transition-colors"
+                  >
+                    <span>{t.step3.openOnPubMedBtn}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span
+                    title={t.step2.pubmedUrlTooLongWarning}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 font-semibold"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>{t.step2.pubmedUrlTooLongWarning}</span>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCopyText(pubmedQuery, 'partial-query')}

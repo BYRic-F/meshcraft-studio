@@ -13,6 +13,7 @@ import {
   runMultiAgentPipeline,
   applyIncrementalPatchPipeline,
   computeRefinementStateFingerprint,
+  resolvePharmaClassesByGroupIdFromBlocks,
   PicoInputs,
   PipelineSettings,
   MappedBlock,
@@ -270,9 +271,15 @@ function MeSHcraftStudioShell() {
       );
       if (pipelineEpochRef.current !== epoch) return null;
       const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
+      const pharmaClassesByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(
+        resultData.mappedBlocks,
+        settings.approach
+      );
+      if (pipelineEpochRef.current !== epoch) return null;
       const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
         initialComparatorActive,
-        articleCount: resultData.liveResult?.count
+        articleCount: resultData.liveResult?.count,
+        ...(pharmaClassesByGroupId.size > 0 ? { pharmaClassesByGroupId } : {})
       });
       const hasApplicableOps = patchPreview.appliedOps.length > 0;
       if (!hasApplicableOps) {
@@ -432,6 +439,40 @@ function MeSHcraftStudioShell() {
     });
   }, []);
 
+  const handleSyncBlocksAndQueries = useCallback(
+    (payload: {
+      readonly mappedBlocks: MappedBlock[];
+      readonly pubmedQuery: string;
+      readonly embaseQuery: string;
+      readonly cochraneQuery: string;
+      readonly compiledInventory?: CompiledAxisInventory[];
+    }) => {
+      hasUserEditedRef.current = true;
+      setHasUnsavedStep2Edits(true);
+      setJustSavedStep2(false);
+      setResultData((prev) => {
+        if (!prev) return prev;
+        const derivedAxes = payload.mappedBlocks
+          .map((b) => b.structuredAxis)
+          .filter((a): a is StructuredAxis => Boolean(a));
+        const queryChanged = (prev.pubmedQuery || '').trim() !== payload.pubmedQuery.trim();
+        if (queryChanged) {
+          setIsAiAuditStale(true);
+        }
+        return {
+          ...prev,
+          mappedBlocks: payload.mappedBlocks,
+          structuredAxes: derivedAxes.length > 0 ? derivedAxes : prev.structuredAxes,
+          compiledInventory: payload.compiledInventory ?? prev.compiledInventory,
+          pubmedQuery: payload.pubmedQuery,
+          embaseQuery: payload.embaseQuery,
+          cochraneQuery: payload.cochraneQuery
+        };
+      });
+    },
+    []
+  );
+
   const handleUpdatePubMedQuery = async (
     newQuery: string,
     syncPayload?: {
@@ -519,6 +560,8 @@ function MeSHcraftStudioShell() {
 
       if (pipelineEpochRef.current !== epoch) return;
       const queryChanged = (resultData.pubmedQuery || '').trim() !== newQuery.trim();
+      const screeningInvalidated =
+        queryChanged || (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== newQuery.trim());
       hasUserEditedRef.current = true;
       setHasUnsavedStep2Edits(true);
       setJustSavedStep2(false);
@@ -536,7 +579,7 @@ function MeSHcraftStudioShell() {
         liveResult: live,
         critiqueReport: updatedCritique
       });
-      if (queryChanged) {
+      if (screeningInvalidated) {
         setScreenedArticles([]);
         setRobEvaluations({});
         setImportBatches([]);
@@ -1117,6 +1160,7 @@ function MeSHcraftStudioShell() {
               refinementCount={refinementCount}
               onUpdatePubMedQuery={(q, syncPayload) => handleUpdatePubMedQuery(q, syncPayload)}
               onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
+              onSyncBlocksAndQueries={handleSyncBlocksAndQueries}
               isUpdatingQuery={isUpdatingQuery}
               onRunAiAudit={() => { void handleRunManualAiAudit(); }}
               isRunningAiAudit={isRunningAiAudit}
@@ -1160,6 +1204,7 @@ function MeSHcraftStudioShell() {
               prosperoId={prosperoId}
               onProsperoIdChange={setProsperoId}
               settings={settings}
+              mappedBlocks={resultData.mappedBlocks}
               rawClinicalQuestion={rawClinicalQuestion}
               reviewSessionId={reviewSessionId}
               onScreeningActiveChange={setIsScreeningActive}
