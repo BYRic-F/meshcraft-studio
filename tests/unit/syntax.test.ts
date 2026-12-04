@@ -2456,7 +2456,8 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         }
       );
       expect(multiBlockWithNot.embaseQuery).toMatch(/^\(\([\s\S]+\)\nNOT \(\('animal'\/exp/);
-      expect(multiBlockWithNot.cochraneQuery).toMatch(/^\(\([\s\S]+\)\nNOT \(\[mh "Animals"\]/);
+      expect(multiBlockWithNot.cochraneQuery).toMatch(/^\(\([\s\S]+\) NOT \(\[mh "Animals"\]/);
+      expect(multiBlockWithNot.cochraneQuery).not.toMatch(/[\r\n]/);
       expect(multiBlockWithNot.embaseQuery).not.toContain(':ti,ab,kw,de');
       expect(multiBlockWithNot.embaseQuery).toContain('parkinsonis*:ti,ab,kw');
       expect(multiBlockWithNot.embaseQuery).not.toContain("'parkinsonis*'");
@@ -2485,7 +2486,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
       const cochraneClean = auditMultiBaseTranslationDeterministic({
         target: 'cochrane',
-        query: '([mh "Low Back Pain"] OR "low back pain":ti,ab,kw)\nNOT ([mh "Animals"] NOT [mh "Humans"])',
+        query: '([mh "Low Back Pain"] OR "low back pain":ti,ab,kw) NOT ([mh "Animals"] NOT [mh "Humans"])',
         hasHumansCochraneFilter: true,
         hasDateRange: true
       });
@@ -2592,8 +2593,9 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         /^\(\(\([\s\S]+\nAND\n[\s\S]+\)\nNOT\n\([\s\S]+\)\)\nNOT \(\('animal'\/exp OR 'nonhuman'\/exp\) NOT 'human'\/exp\)$/
       );
       expect(doubleNotResult.cochraneQuery).toMatch(
-        /^\(\(\([\s\S]+\nAND\n[\s\S]+\)\nNOT\n\([\s\S]+\)\)\nNOT \(\[mh "Animals"\] NOT \[mh "Humans"\]\)$/
+        /^\(\(\(.+ AND .+\) NOT \(.+\)\) NOT \(\[mh "Animals"\] NOT \[mh "Humans"\]\)$/
       );
+      expect(doubleNotResult.cochraneQuery).not.toMatch(/[\r\n]/);
 
       const embaseAudit = auditMultiBaseTranslationDeterministic({
         target: 'embase',

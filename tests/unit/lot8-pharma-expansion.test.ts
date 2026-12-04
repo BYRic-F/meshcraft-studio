@@ -10,8 +10,11 @@ import {
   shouldOfferPharmaExpansionForClass
 } from '../../src/services/pharmaExpansionService';
 import {
+  auditMultiBaseTranslationDeterministic,
   compileAxisBlockRust,
-  compileStructuredAxisRust
+  compileStructuredAxisRust,
+  computeDerivationalStemsRust,
+  isWhoInnMorphologicalTerm
 } from '../../src/services/rustEngineService';
 import { applyQueryPatchTransaction } from '../../src/services/queryPatchEngine';
 import {
@@ -899,5 +902,148 @@ describe('Lot 8 — Expansion pharmacologique déterministe (ANSM/BDPM × NLM Me
     };
     const coveredOnAnd = getSiblingCoveredInnTermsForClass(andAxisBlock, 'D000077203');
     expect(coveredOnAnd.size).toBe(0);
+  });
+
+  it('10. Cochrane CENTRAL mono-ligne (zéro \\n) et détection déterministe cochrane_multiline_warning', () => {
+    const blocks: MappedBlock[] = [
+      {
+        picoType: 'P',
+        originalText: 'fibrillation atriale',
+        descriptor: 'Atrial Fibrillation',
+        meshId: 'D001281',
+        descriptors: [{ descriptor: 'Atrial Fibrillation', meshId: 'D001281' }],
+        entryTerms: ['atrial fibrillation', 'nonvalvular atrial fibrillation']
+      },
+      {
+        picoType: 'I',
+        originalText: 'anticoagulants oraux directs',
+        descriptor: 'direct oral anticoagulants',
+        meshId: 'Concept-Libre',
+        descriptors: [],
+        entryTerms: ['direct oral anticoagulants', 'dabigatran', 'rivaroxaban', 'apixaban', 'edoxaban']
+      },
+      {
+        picoType: 'C',
+        originalText: 'antivitamines K',
+        descriptor: 'vitamin k antagonists',
+        meshId: 'Concept-Libre',
+        descriptors: [],
+        entryTerms: ['vitamin k antagonists', 'warfarin', 'acenocoumarol', 'phenprocoumon', 'fluindione']
+      },
+      {
+        picoType: 'O',
+        originalText: 'accident vasculaire cérébral ischémique',
+        descriptor: 'Ischemic Stroke',
+        meshId: 'D000083242',
+        descriptors: [{ descriptor: 'Ischemic Stroke', meshId: 'D000083242' }],
+        entryTerms: ['ischemic stroke', 'wake-up stroke']
+      }
+    ];
+
+    const built = buildQuerySyntax(blocks, {
+      approach: 'pico',
+      strategy: 'balanced',
+      useTruncation: true,
+      filters: ['humans_cochrane']
+    });
+
+    // Cochrane CENTRAL doit être strictement mono-ligne (aucun \r ni \n)
+    expect(built.cochraneQuery).not.toMatch(/[\r\n]/);
+    expect(built.cochraneQuery).toContain(' AND ');
+    expect(built.cochraneQuery).toContain('NOT ([mh "Animals"] NOT [mh "Humans"])');
+
+    const auditClean = auditMultiBaseTranslationDeterministic({
+      target: 'cochrane',
+      query: built.cochraneQuery,
+      hasHumansCochraneFilter: true
+    });
+    expect(auditClean.hasWarnings).toBe(false);
+    expect(auditClean.checks.some((c) => c.code === 'cochrane_syntax_ok')).toBe(true);
+
+    // Une requête Cochrane éditée avec des retours à la ligne déclenche cochrane_multiline_warning
+    const multilineCochrane = built.cochraneQuery.replace(' AND ', '\nAND\n');
+    const auditMultiline = auditMultiBaseTranslationDeterministic({
+      target: 'cochrane',
+      query: multilineCochrane,
+      hasHumansCochraneFilter: true
+    });
+    expect(auditMultiline.hasWarnings).toBe(true);
+    expect(auditMultiline.checks.some((c) => c.code === 'cochrane_multiline_warning')).toBe(true);
+    expect(auditMultiline.checks.some((c) => c.code === 'cochrane_syntax_ok')).toBe(false);
+  });
+
+  it('11. Garde-fou morphologique WHO INN : zéro troncature * sur les DCI ajoutées en freeTermsEn (AOD/AVK), tout en préservant les troncatures cliniques', () => {
+    const inns = [
+      'dabigatran',
+      'rivaroxaban',
+      'apixaban',
+      'edoxaban',
+      'warfarin',
+      'acenocoumarol',
+      'phenprocoumon',
+      'fluindione'
+    ];
+    for (const inn of inns) {
+      expect(isWhoInnMorphologicalTerm(inn)).toBe(true);
+    }
+
+    const doacAxis: StructuredAxis = {
+      picoType: 'I',
+      active: true,
+      interGroupOperator: 'OR',
+      groups: [
+        {
+          id: 'i-1',
+          labelFr: 'anticoagulants oraux directs',
+          conceptEn: 'direct oral anticoagulants',
+          kind: 'drug_class',
+          meshDescriptors: [],
+          scrTerms: [],
+          freeTermsEn: ['direct oral anticoagulants', 'dabigatran', 'rivaroxaban', 'apixaban', 'edoxaban'],
+          resolutionState: 'free_text'
+        }
+      ]
+    };
+    const vkaAxis: StructuredAxis = {
+      picoType: 'C',
+      active: true,
+      interGroupOperator: 'OR',
+      groups: [
+        {
+          id: 'c-1',
+          labelFr: 'antivitamines K',
+          conceptEn: 'vitamin k antagonists',
+          kind: 'drug_class',
+          meshDescriptors: [],
+          scrTerms: [],
+          freeTermsEn: ['vitamin k antagonists', 'warfarin', 'acenocoumarol', 'phenprocoumon', 'fluindione'],
+          resolutionState: 'free_text'
+        }
+      ]
+    };
+
+    const compiledDoac = compileStructuredAxisRust(doacAxis, { useTruncation: true });
+    const compiledVka = compileStructuredAxisRust(vkaAxis, { useTruncation: true });
+
+    for (const inn of ['dabigatran', 'rivaroxaban', 'apixaban', 'edoxaban']) {
+      expect(compiledDoac.pubmedClause).toContain(`"${inn}"[tiab]`);
+      expect(compiledDoac.pubmedClause).not.toContain(`${inn}*`);
+      expect(compiledDoac.centralClause).toContain(`"${inn}":ti,ab,kw`);
+      expect(compiledDoac.centralClause).not.toContain(`${inn}*`);
+      expect(compiledDoac.embaseClause).toContain(`'${inn}':ti,ab,kw`);
+      expect(compiledDoac.embaseClause).not.toContain(`${inn}*`);
+    }
+    for (const inn of ['warfarin', 'acenocoumarol', 'phenprocoumon', 'fluindione']) {
+      expect(compiledVka.pubmedClause).toContain(`"${inn}"[tiab]`);
+      expect(compiledVka.pubmedClause).not.toContain(`${inn}*`);
+      expect(compiledVka.centralClause).toContain(`"${inn}":ti,ab,kw`);
+      expect(compiledVka.centralClause).not.toContain(`${inn}*`);
+      expect(compiledVka.embaseClause).toContain(`'${inn}':ti,ab,kw`);
+      expect(compiledVka.embaseClause).not.toContain(`${inn}*`);
+    }
+
+    // Les noms cliniques non-DCI conservent bien leur troncature normale
+    const clinicalStems = computeDerivationalStemsRust([], ['diabetes', 'parkinsonism', 'arthritis']);
+    expect(clinicalStems).toEqual(expect.arrayContaining(['diabete', 'parkinsonis', 'arthritis']));
   });
 });
