@@ -113,8 +113,14 @@ def load_desc_trees_from_cache(cache_dir: Path, mesh_year: int) -> tuple[dict[st
 
     desc_trees: dict[str, list[str]] = {}
     desc_names: dict[str, str] = {}
-    with gzip.GzipFile(fileobj=io.BytesIO(desc_path.read_bytes())) as gz_fh:
-        for _ev, elem in ET.iterparse(gz_fh, events=("end",)):
+    with builder.open_nlm_xml_stream(
+        desc_path.read_bytes(),
+        url=str(desc_path),
+        cache_path=None,
+        allow_gzip=True,
+        expected_roots=builder.NLM_DESC_ROOTS,
+    ) as desc_fh:
+        for _ev, elem in ET.iterparse(desc_fh, events=("end",)):
             if elem.tag != "DescriptorRecord":
                 continue
             ui = (elem.findtext("DescriptorUI") or "").strip()
