@@ -11,6 +11,13 @@ export type ConceptKind =
   | 'procedure'
   | 'outcome';
 
+export interface InnExpansionMeta {
+  readonly meshUi: string;
+  readonly scope: 'FR_BDPM';
+  readonly generatedAt: string;
+  readonly customTerms?: readonly string[];
+}
+
 export interface ConceptGroup {
   readonly id: string;
   readonly labelFr: string;
@@ -20,6 +27,8 @@ export interface ConceptGroup {
   readonly meshDescriptors: string[];
   readonly scrTerms: string[];
   readonly freeTermsEn: string[];
+  readonly expandedInnTerms?: readonly string[];
+  readonly innExpansionMeta?: InnExpansionMeta;
   readonly resolutionState: 'mesh' | 'supplementary_concept' | 'free_text';
   readonly lockedByUser?: boolean;
   readonly excludedByCochraneDefault?: boolean;

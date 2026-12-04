@@ -13,6 +13,7 @@ dist-ssr
 reports
 backups
 rust_engine/target
+scripts/pharma/.cache/
 .env
 .env.*
 !.env.example

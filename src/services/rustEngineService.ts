@@ -91,6 +91,7 @@ export interface ConceptGroupInputRust {
   readonly descriptors: readonly MeshDescriptorNodeRust[];
   readonly scrTerms: readonly string[];
   readonly freeTermsEn: readonly string[];
+  readonly expandedInnTerms?: readonly string[];
   readonly excludedByCochraneDefault?: boolean;
 }
 
@@ -99,6 +100,7 @@ export interface AxisCompilationInputRust {
   readonly impliedSubheadings?: readonly string[];
   readonly descriptors: readonly MeshDescriptorNodeRust[];
   readonly entryTerms: readonly string[];
+  readonly expandedInnTerms?: readonly string[];
   readonly rawClinicalTokens?: readonly string[];
   readonly customTruncations?: readonly string[];
   readonly scrTerms?: readonly string[];
@@ -585,7 +587,8 @@ interface StructuredGroupOutputRust {
 function compileStructuredGroupRust(
   group: ConceptGroupInputRust,
   impliedSubheadings: readonly string[],
-  disableTruncation: boolean
+  disableTruncation: boolean,
+  skipExpandedInnTerms?: ReadonlySet<string>
 ): StructuredGroupOutputRust | null {
   if (group.excludedByCochraneDefault) {
     return null;
@@ -690,6 +693,14 @@ function compileStructuredGroupRust(
     }
   }
 
+  const expandedInnNormSet = new Set<string>();
+  for (const rawInn of group.expandedInnTerms ?? []) {
+    const clean = rawInn.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (clean && !clean.includes(',') && !clean.includes('*') && isValidEnglishCandidate(rawInn, clean)) {
+      expandedInnNormSet.add(clean);
+    }
+  }
+
   const candidateFreeTerms: string[] = [];
   const seenCandidate = new Set<string>();
   for (const rawFree of group.freeTermsEn) {
@@ -702,7 +713,7 @@ function compileStructuredGroupRust(
     ) {
       continue;
     }
-    if (!seenScrClean.has(norm) && !seenCandidate.has(norm)) {
+    if (!seenScrClean.has(norm) && !expandedInnNormSet.has(norm) && !seenCandidate.has(norm)) {
       seenCandidate.add(norm);
       candidateFreeTerms.push(norm);
     }
@@ -764,6 +775,38 @@ function compileStructuredGroupRust(
     }
   }
 
+  // Expansion pharmacologique (DCI commercialisées en France / ajouts manuels) :
+  // émise en OR interne APRÈS computeDerivationalStemsRust et HORS pruneByPrefixSubsumptionRust (zéro troncature '*').
+  // Sur un axe OR multi-groupes, ignore les DCI déjà couvertes en texte libre par un groupe frère.
+  for (const rawInn of group.expandedInnTerms ?? []) {
+    const clean = rawInn.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (
+      !clean ||
+      clean.includes(',') ||
+      clean.includes('*') ||
+      !isValidEnglishCandidate(rawInn, clean) ||
+      skipExpandedInnTerms?.has(clean)
+    ) {
+      continue;
+    }
+    const tiabTag = `"${clean}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      tiabTermsEmitted.push(tiabTag);
+    }
+    const embasePhrase = sanitizeEmbaseLiteralRust(clean);
+    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    if (embasePhrase && !seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    const centralTerm = `"${clean}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
   const allPubmedParts = [
     ...meshTermsEmitted,
     ...scrTermsEmitted,
@@ -799,20 +842,80 @@ function pushUniqueItems(
   }
 }
 
+function extractNormalizedTiabTermSet(tiabTerms: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const tag of tiabTerms) {
+    const m = tag.match(/^"([^"]+)"\[tiab\]$/i);
+    if (m) {
+      const clean = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
+      if (clean) out.add(clean);
+    }
+  }
+  return out;
+}
+
 /**
  * 4. Compilation Algébrique d'un Axe PICO/PECO — Miroir exact de `compile_axis_block_rust`
  */
 export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledAxisOutputRust {
   if (input.groups && input.groups.length > 0) {
-    const groupOutputs: StructuredGroupOutputRust[] = [];
-    for (const group of input.groups) {
-      const compiledGroup = compileStructuredGroupRust(
-        group,
-        input.impliedSubheadings ?? [],
-        Boolean(input.disableTruncation)
+    const impliedSh = input.impliedSubheadings ?? [];
+    const disableTrunc = Boolean(input.disableTruncation);
+    const op = input.interGroupOperator === 'AND' ? 'AND' : 'OR';
+    const shouldDedupOrExpandedInns =
+      op === 'OR' &&
+      input.groups.length > 1 &&
+      input.groups.some(
+        (g) => !g.excludedByCochraneDefault && (g.expandedInnTerms?.length ?? 0) > 0
       );
-      if (compiledGroup) {
-        groupOutputs.push(compiledGroup);
+
+    const groupOutputs: StructuredGroupOutputRust[] = [];
+    if (shouldDedupOrExpandedInns) {
+      const baseOutputs: Array<StructuredGroupOutputRust | null> = input.groups.map((group) =>
+        (group.expandedInnTerms?.length ?? 0) > 0
+          ? compileStructuredGroupRust(
+              { ...group, expandedInnTerms: undefined },
+              impliedSh,
+              disableTrunc
+            )
+          : compileStructuredGroupRust(group, impliedSh, disableTrunc)
+      );
+      const baseTiabByIdx: Array<Set<string>> = baseOutputs.map((out) =>
+        out ? extractNormalizedTiabTermSet(out.tiabTermsEmitted) : new Set<string>()
+      );
+      const emittedExpandedAcrossOr = new Set<string>();
+
+      for (let i = 0; i < input.groups.length; i += 1) {
+        const group = input.groups[i];
+        if ((group.expandedInnTerms?.length ?? 0) === 0) {
+          const baseOut = baseOutputs[i];
+          if (baseOut) groupOutputs.push(baseOut);
+          continue;
+        }
+        const skipSet = new Set<string>(emittedExpandedAcrossOr);
+        for (let j = 0; j < baseTiabByIdx.length; j += 1) {
+          if (j === i) continue;
+          for (const term of baseTiabByIdx[j]) {
+            skipSet.add(term);
+          }
+        }
+        const compiledGroup = compileStructuredGroupRust(group, impliedSh, disableTrunc, skipSet);
+        if (compiledGroup) {
+          groupOutputs.push(compiledGroup);
+          for (const rawInn of group.expandedInnTerms ?? []) {
+            const clean = rawInn.trim().toLowerCase().replace(/\s+/g, ' ');
+            if (clean && !skipSet.has(clean)) {
+              emittedExpandedAcrossOr.add(clean);
+            }
+          }
+        }
+      }
+    } else {
+      for (const group of input.groups) {
+        const compiledGroup = compileStructuredGroupRust(group, impliedSh, disableTrunc);
+        if (compiledGroup) {
+          groupOutputs.push(compiledGroup);
+        }
       }
     }
 
@@ -831,7 +934,6 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       };
     }
 
-    const op = input.interGroupOperator === 'AND' ? 'AND' : 'OR';
     const joiner = ` ${op} `;
     const joinClauses = (clauses: string[]): string => {
       if (clauses.length === 0) return '';
@@ -1018,14 +1120,27 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
-    centralParts.push(`"${clean}":ti,ab,kw`);
+    const centralTerm = `"${clean}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
+  const flatExpandedInnNormSet = new Set<string>();
+  for (const rawInn of input.expandedInnTerms ?? []) {
+    const clean = rawInn.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (clean && !clean.includes(',') && !clean.includes('*') && isValidEnglishCandidate(rawInn, clean)) {
+      flatExpandedInnNormSet.add(clean);
+    }
   }
 
   // Garantir que les molécules individuelles présentes dans un axe mixte (classe D27 + DCI)
   // restent également émises en variantes [tiab]/[tw] en plus du [Mesh] de la classe.
-  const effectiveEntryTerms: string[] = input.entryTerms.filter(
-    (t) => !seenScrClean.has(normalizeNlmEntryForTiabRust(t))
-  );
+  const effectiveEntryTerms: string[] = input.entryTerms.filter((t) => {
+    const norm = normalizeNlmEntryForTiabRust(t);
+    return !seenScrClean.has(norm) && !flatExpandedInnNormSet.has(norm);
+  });
   const seenEntryLower = new Set(effectiveEntryTerms.map((t) => t.trim().toLowerCase()));
   for (const node of input.descriptors) {
     if (node.isPharmacologicalSubstance) {
@@ -1052,7 +1167,11 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
-    centralParts.push(`${stem}*:ti,ab,kw`);
+    const centralTerm = `${stem}*:ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
   }
 
   const { retained, pruned } = pruneByPrefixSubsumptionRust(effectiveEntryTerms, activeStems);
@@ -1069,7 +1188,40 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
     }
-    centralParts.push(`"${p}":ti,ab,kw`);
+    const centralTerm = `"${p}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
+  }
+
+  // Parité mode plat : émission des DCI étendues en OR interne sans troncature ni subsomption préfixielle.
+  for (const rawInn of input.expandedInnTerms ?? []) {
+    const clean = rawInn.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (
+      !clean ||
+      clean.includes(',') ||
+      clean.includes('*') ||
+      !isValidEnglishCandidate(rawInn, clean)
+    ) {
+      continue;
+    }
+    const tiabTag = `"${clean}"[tiab]`;
+    if (!seenTiab.has(tiabTag)) {
+      seenTiab.add(tiabTag);
+      tiabTermsEmitted.push(tiabTag);
+    }
+    const embasePhrase = sanitizeEmbaseLiteralRust(clean);
+    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    if (embasePhrase && !seenEmbase.has(embaseTerm)) {
+      seenEmbase.add(embaseTerm);
+      embaseParts.push(embaseTerm);
+    }
+    const centralTerm = `"${clean}":ti,ab,kw`;
+    if (!seenCentral.has(centralTerm)) {
+      seenCentral.add(centralTerm);
+      centralParts.push(centralTerm);
+    }
   }
 
   const allPubmedParts = [
@@ -1188,6 +1340,9 @@ export function compileStructuredAxisRust(
       descriptors,
       scrTerms: [...group.scrTerms],
       freeTermsEn: [...group.freeTermsEn],
+      ...(group.expandedInnTerms && group.expandedInnTerms.length > 0
+        ? { expandedInnTerms: [...group.expandedInnTerms] }
+        : {}),
       excludedByCochraneDefault: Boolean(group.excludedByCochraneDefault),
     };
   });

@@ -1,0 +1,105 @@
+name: Update ANSM/BDPM MeSH INN Index
+
+on:
+  schedule:
+    # Le 5 de chaque mois à 06h00 UTC (après les publications mensuelles ANSM/BDPM & ANS SMT)
+    - cron: '0 6 5 * *'
+  workflow_dispatch:
+    inputs:
+      base_branch:
+        description: 'Branche cible pour le checkout et la Pull Request'
+        required: false
+        default: 'main'
+        type: string
+      dry_run:
+        description: 'Valider tout le pipeline sans ouvrir de Pull Request'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-bdpm-pharma-index-${{ inputs.base_branch || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  update-index:
+    name: Refresh & validate BDPM × MeSH INN index
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base_branch || github.event.repository.default_branch }}
+
+      - name: Set up Python 3.12 (stdlib only)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Backup current BDPM-MeSH index snapshot
+        run: cp src/data/bdpm-mesh-inn-index.json /tmp/prev-bdpm-mesh-inn-index.json
+
+      - name: Rebuild index with dynamic MeSH year & circuit-breaker (±10% drift + Golden Set)
+        run: |
+          python scripts/pharma/build_bdpm_mesh_index.py \
+            --previous /tmp/prev-bdpm-mesh-inn-index.json \
+            --cache-dir /tmp/pharma-cache \
+            --refresh \
+            --audit-report
+
+      - name: Run exhaustive quality audit (fail on critical)
+        run: |
+          python scripts/pharma/audit_index.py \
+            --index src/data/bdpm-mesh-inn-index.json \
+            --cache-dir /tmp/pharma-cache \
+            --fail-on-critical
+
+      - name: Compute functional diff & publish step summary
+        id: diff
+        run: |
+          python scripts/pharma/diff_index.py \
+            --old /tmp/prev-bdpm-mesh-inn-index.json \
+            --new src/data/bdpm-mesh-inn-index.json \
+            --summary-out /tmp/pharma-diff-summary.md \
+            --github-output "$GITHUB_OUTPUT"
+          cat /tmp/pharma-diff-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore previous snapshot when no functional change is detected
+        if: steps.diff.outputs.has_changes == 'false'
+        run: |
+          cp /tmp/prev-bdpm-mesh-inn-index.json src/data/bdpm-mesh-inn-index.json
+          echo "No functional changes detected; restored previous snapshot and skipping PR creation."
+
+      - name: Set up Node.js 22
+        if: steps.diff.outputs.has_changes == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies and run full front-end validation
+        if: steps.diff.outputs.has_changes == 'true'
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Open or update Pull Request
+        if: steps.diff.outputs.has_changes == 'true' && inputs.dry_run != true
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/update-bdpm-pharma-index
+          base: ${{ inputs.base_branch || 'main' }}
+          delete-branch: true
+          add-paths: src/data/bdpm-mesh-inn-index.json
+          commit-message: 'chore(pharma): update ANSM/BDPM MeSH INN index'
+          title: 'chore(pharma): update ANSM/BDPM MeSH INN index'
+          body-path: /tmp/pharma-diff-summary.md

@@ -1,0 +1,2016 @@
+#!/usr/bin/env python3
+"""
+MeSHcraft Studio — Phase 1: Deterministic ANSM/BDPM × ANS SMT × NLM MeSH Index Builder.
+
+Generates a compact, auditable JSON artifact mapping official NLM MeSH drug class UIs (Dxxxxxx)
+to English WHO INN names of active substances currently marketed in France (ANSM/BDPM),
+with strict circuit-breaker validation (schema, ASCII/INN hygiene, ±10% drift guard, Golden Set).
+
+Official open-data sources (zero scraping, zero LLM, zero API key required):
+1. ANSM / BDPM: CIS_bdpm.txt, CIS_CIP_bdpm.txt, CIS_COMPO_bdpm.txt
+2. ANS SMT (Licence Ouverte / CC BY): terminologie-atc (WHO ATC FR↔EN), terminologie-sms (EMA SMS FR↔EN + Parent_Substance)
+3. NLM MeSH XML (Public Domain): pa{year}.xml (Pharmacological Actions), desc{year}.gz (Descriptors + Tree + Entry Terms), supp{year}.gz (SCRs + PA + HeadingMappedTo)
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import gzip
+import io
+import json
+import os
+import re
+import sys
+import unicodedata
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+USER_AGENT = "MeSHcraft-Studio-PharmaIndex/1.0 (+https://github.com/meshcraft-studio)"
+BDPM_BASE_URL = "https://base-donnees-publique.medicaments.gouv.fr/download/file"
+SMT_BASE_URL = "https://smt.esante.gouv.fr/wp-json/ans/terminologies"
+NLM_XML_BASE_URL = "https://nlmpubs.nlm.nih.gov/projects/mesh/MESH_FILES/xmlmesh"
+
+MAX_INN_PER_CLASS = 35
+MIN_INN_PER_CLASS = 1
+DEFAULT_MAX_DRIFT_RATIO = 0.10
+
+# Purely chemical/galenic salt words (never drug names) for residual hygiene checks
+CHEMICAL_SALT_WORDS = {
+    "hydrochloride", "dihydrochloride", "trihydrochloride", "hydrobromide",
+    "sodium", "disodium", "trisodium", "monosodium",
+    "potassium", "dipotassium", "calcium", "magnesium", "zinc", "aluminum", "aluminium",
+    "mesilate", "mesylate", "besilate", "besylate", "tosilate", "tosylate", "esylate",
+    "maleate", "fumarate", "hemifumarate", "tartrate", "bitartrate", "citrate",
+    "succinate", "acetate", "diacetate", "benzoate", "oxalate", "lactate", "gluconate",
+    "sulfate", "sulphate", "bisulfate", "phosphate", "diphosphate", "carbonate", "bicarbonate",
+    "nitrate", "chloride", "bromide", "iodide", "fluoride", "oxide", "hydroxide",
+    "hydrate", "monohydrate", "dihydrate", "trihydrate", "tetrahydrate", "pentahydrate",
+    "hexahydrate", "hemihydrate", "sesquihydrate", "anhydrous", "anhydre",
+    "trometamol", "tromethamine", "meglumine", "olamine", "ethanolamine", "diethanolamine",
+    "propionate", "dipropionate", "butyrate", "valerate", "furoate", "pivalate",
+    "palmitate", "stearate", "decanoate", "undecanoate", "enanthate", "cypionate",
+    "caproate", "laurate", "myristate", "oleate", "undecylenate",
+    "medoxomil", "cilexetil", "axetil", "proxetil", "pivoxil", "mofetil", "alafenamide",
+    "disoproxil", "fumarate", "etexilate", "estolate", "ethylsuccinate", "lactobionate",
+    "stearate", "tannate", "pamoate", "embonate", "xinafoate", "napadisilate",
+    "edisylate", "isethionate", "camsilate", "hyclate", "lysinate", "arginate",
+    "metilsulfate", "methylsulfate", "etilsulfate", "ethylsulfate", "valproate",
+}
+
+# Leading pharmaceutical counter-ion prefixes stripped when paired with an organic active moiety
+LEADING_COUNTERION_WORDS = {
+    "meglumine", "trometamol", "tromethamine", "olamine", "diethanolamine", "ethanolamine",
+}
+
+# Generic bare chemical elements / excipients / malformed polymer stubs never emitted as clinical INNs
+NON_CLINICAL_GENERIC_TOKENS = {
+    "poly", "sodium", "potassium", "calcium", "magnesium", "zinc", "iron", "copper",
+    "cobalt", "manganese", "bismuth", "aluminum", "aluminium", "water", "ethanol",
+    "alcohol", "meglumine", "vaseline", "povidone", "paraffin", "macrogol", "carbomer",
+    "carmellose", "hypromellose", "cellulose", "starch", "sucrose", "lactose", "talc",
+    "kaolin", "bentonite", "lanolin", "beeswax", "petrolatum", "glycerol", "glycerin",
+    "acid", "base", "salt", "oil", "extract", "solution", "powder",
+    "alpha", "beta", "gamma", "delta", "omega", "mono", "di", "tri", "tetra",
+}
+
+LATIN_BOTANICAL_OR_EXCIPIENT_RE = re.compile(
+    r"\b(?:aetheroleum|oleum|extractum|tinctura|radix|folium|flos|herba|cortex|semen|fructus|"
+    r"polysorbate|parahydroxybenzoate|paraben)\b",
+    re.IGNORECASE,
+)
+
+# Bare elemental cations (FR & EN) that MUST NEVER be produced by salt-prefix stripping
+# (prevents "succinate de lithium" -> "lithium", "chlorure de calcium" -> "calcium", etc.)
+BARE_ELEMENTAL_CATIONS = {
+    "lithium", "calcium", "magnesium", "potassium", "sodium",
+    "aluminium", "aluminum", "zinc", "fer", "iron", "cuivre", "copper",
+    "bismuth", "baryum", "barium", "strontium", "argent", "silver",
+    "cobalt", "manganese", "selenium", "iode", "iodine", "ammonium",
+}
+
+INORGANIC_ANION_WORDS = {
+    "sulfate", "sulphate", "bisulfate", "thiosulfate", "phosphate", "diphosphate",
+    "carbonate", "bicarbonate", "hydrogencarbonate", "chloride", "chlorohydrate",
+    "bromide", "iodide", "fluoride", "oxide", "hydroxide", "nitrate",
+    "citrate", "acetate", "benzoate", "gluconate", "lactate", "fumarate",
+    "succinate", "tartrate", "oxalate", "salicylate", "alginate", "hyaluronate",
+    "trisilicate", "molybdate", "ascorbate", "pentetate",
+}
+# Official WHO INN mechanistic suffixes used for intra-ATC4 sibling completion (e.g. C02KX -sentan)
+WHO_INN_MECHANISTIC_STEMS = (
+    "sentan", "gepant", "glitazone", "gliflozin", "gliptin", "glutide", "statin",
+    "sartan", "pril", "olol", "prazole", "triptan", "dipine", "xaban", "gatran",
+    "dronate", "lukast", "setron", "vaptan", "ciclib", "parib", "rafenib", "metinib",
+    "zomib", "coxib", "conazole", "oxacin", "cycline", "penem", "navir", "buvir",
+    "previr", "asvir", "tegravir", "grelor", "prost", "zosin", "sulosin", "pamide",
+    "tiapine", "zapine", "peridone", "piprazole", "oxetine", "triptyline", "pramine",
+    "racetam", "stigmine", "tropium", "terol", "sonide", "tinib", "nib", "cept", "mab",
+)
+
+# Purely grammatical French salt/ester prefixes & suffixes (used ONLY as fallback when exact BDPM->ATC/SMS fails)
+FR_SALT_PREFIX_RE = re.compile(
+    r"^(?:chlorhydrate|dichlorhydrate|trichlorhydrate|bromhydrate|sulfate|bisulfate|"
+    r"phosphate|mal[eé]ate|fumarate|h[eé]mifumarate|tartrate|bitartrate|citrate|"
+    r"succinate|ac[eé]tate|diac[eé]tate|benzoate|oxalate|lactate|gluconate|nitrate|"
+    r"carbonate|bicarbonate|m[eé]silate|m[eé]sylate|b[eé]silate|b[eé]sylate|tosilate|"
+    r"tosylate|pamoate|embonate|propionate|dipropionate|val[eé]rate|furoate|pivalate|"
+    r"palmitate|d[eé]canoate|und[eé]canoate|[eé]nanthate|xinafoate|napadisilate|"
+    r"m[eé]tilsulfate|iodure|bromure|chlorure|gluconate|st[eé]arate|lactobionate|"
+    r"estolate|[eé]thylsuccinate|hyclate|tannate|is[eé]thionate|camsilate)\s+(?:de\s+|d['’])",
+    re.IGNORECASE,
+)
+
+FR_SALT_SUFFIX_RE = re.compile(
+    r"\s+(?:base|sodique|disodique|monosodique|potassique|dipotassique|calcique|magn[eé]sien(?:ne)?|"
+    r"anhydre|monohydrat[eé]e?|dihydrat[eé]e?|trihydrat[eé]e?|t[eé]trahydrat[eé]e?|"
+    r"h[eé]mihydrat[eé]e?|sesquihydrat[eé]e?|hydrat[eé]e?|micronis[eé]e?|"
+    r"m[eé]doxomil|cil[eé]x[eé]til|ax[eé]til|prox[eé]til|pivoxil|mof[eé]til|"
+    r"alaf[eé]namide|disoproxil|[eé]t[eé]xilate|trom[eé]tamol|m[eé]glumine|olamine|"
+    r"di[eé]thylamine|[eé]thanolamine|lysinate|arginate|acide|"
+    r"(?:sel\s+)?de\s+(?:sodium|potassium|calcium|magn[eé]sium|lithium|zinc|fer|aluminium|strontium|argent|bismuth))$",
+    re.IGNORECASE,
+)
+
+FR_PARENS_SALT_RE = re.compile(
+    r"\s*\((?:(?:chlorhydrate|dichlorhydrate|bromhydrate|sulfate|phosphate|mal[eé]ate|fumarate|"
+    r"tartrate|citrate|succinate|ac[eé]tate|m[eé]silate|b[eé]silate|tosilate|pamoate|nitrate|"
+    r"chlorure|bromure|iodure|sel|ester|propionate|dipropionate|val[eé]rate|furoate|"
+    r"d[eé]canoate|palmitate|sodique|calcique|potassique|anhydre|monohydrat[eé]e?|dihydrat[eé]e?|"
+    r"trihydrat[eé]e?|h[eé]mihydrat[eé]e?|hydrat[eé]e?)[^)]*)\)",
+    re.IGNORECASE,
+)
+
+FR_INVERTED_ACID_RE = re.compile(r"^(.+?)\s*\(\s*acide\s*\)$", re.IGNORECASE)
+
+# Strictly scoped suffixes eligible for automatic short alias (e.g. "certolizumab pegol" -> "certolizumab")
+SAFE_SHORT_ALIAS_SUFFIXES = (
+    " pegol",
+    " pivoxil",
+    " medoxomil",
+    " cilexetil",
+    " axetil",
+    " proxetil",
+    " mofetil",
+    " etexilate",
+    " disoproxil",
+    " alafenamide",
+)
+
+# WHO INN recognized stems to guarantee we NEVER shorten generic words like "insulin glargine" or "interferon beta-1a"
+RECOGNIZED_INN_STEM_RE = re.compile(
+    r"(?:mab|cept|nib|tinib|statin|gliflozin|glutide|sartan|pril|prilat|olol|prazole|"
+    r"oxacin|cycline|mycin|cillin|cef\w+|conazole|zole|vir|navir|buvir|previr|asvir|"
+    r"tegravir|dronate|xaban|gatran|parin|lukast|triptan|dipine|setron|glitazone|"
+    r"gliptin|tidine|pamide|thiazide|vaptan|ciclib|parib|rafenib|metinib|zomib|limus|"
+    r"fibrate|afil|caine|stigmine|tropium|terol|sonide|fenac|profen|oxicam|coxib|"
+    r"etine|oxetine|triptyline|pramine|prazine|peridone|piprazole|zapine|tiapine|"
+    r"racetam|phent\w+|platin|rubicin|taxel|tecan|mustine|poside|vudine|citabine|"
+    r"fosfamide|poetin|grastim|plostim|feron|leukin|kinra|degib|sertib|sertib|"
+    r"vudine|fenin|grelor|grel|prost|prostol|prazosin|zosin|tamsulosin|sulosin)$",
+    re.IGNORECASE,
+)
+
+ASCII_INN_RE = re.compile(r"^[a-z0-9][a-z0-9\s\-/']*$")
+NON_ASCII_RE = re.compile(r"[^\x20-\x7E]")
+
+
+def fold_norm(text: str) -> str:
+    """Accent-insensitive lowercase alphanumeric normalization for exact dictionary joins."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKD", text)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.lower().replace("\u2019", "'").replace("\u2010", "-").replace("\u2013", "-")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def clean_english_inn(raw: str) -> str:
+    """Normalizes an English WHO INN candidate to clean lowercase ASCII without trailing salt noise."""
+    if not raw:
+        return ""
+    s = raw.strip().lower()
+    s = s.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-").replace("\u2019", "'")
+    # Strip ONLY whitespace-preceded parenthetical annotations like "(human)" or "(rDNA origin)",
+    # NEVER chop polymer/IUPAC attached parentheses like "poly(oxyethylene)" into "poly".
+    s = re.sub(r"\s+\([^)]*\)", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;.")
+    if not s or NON_ASCII_RE.search(s):
+        return ""
+    # Reject malformed or polymer/IUPAC parenthetical strings still containing '(' or ')'
+    if "(" in s or ")" in s:
+        return ""
+    if len(s) < 4:
+        return ""
+    if s in NON_CLINICAL_GENERIC_TOKENS or LATIN_BOTANICAL_OR_EXCIPIENT_RE.search(s):
+        return ""
+    return s
+
+
+INORGANIC_OR_ESTER_HEAD_WORDS = {
+    "sodium", "disodium", "trisodium", "monosodium",
+    "potassium", "dipotassium", "calcium", "magnesium", "zinc",
+    "aluminum", "aluminium", "iron", "ferric", "ferrous", "lithium",
+    "barium", "bismuth", "copper", "silver", "strontium", "lanthanum", "ammonium",
+    "benzyl", "dimethyl", "methyl", "ethyl", "propyl", "butyl", "diroximel",
+}
+
+
+def strip_english_salts(name: str) -> str:
+    """Strips pure trailing chemical salt/ester words & leading counter-ions while preserving the core INN."""
+    tokens = name.split()
+    if len(tokens) <= 1:
+        return name
+    # Strip leading pharmaceutical counter-ion (e.g. "meglumine amidotrizoate" -> "amidotrizoate")
+    while len(tokens) > 1 and tokens[0] in LEADING_COUNTERION_WORDS:
+        tokens.pop(0)
+    if len(tokens) <= 1:
+        return " ".join(tokens)
+    # Preserve valid multi-word drugs like "alendronic acid", "valproic acid", "folic acid", "ursodeoxycholic acid"
+    if tokens[-1] == "acid":
+        return " ".join(tokens)
+    # Preserve "certolizumab pegol" as full INN (short alias is generated separately)
+    if tokens[-1] == "pegol":
+        return " ".join(tokens)
+    # Reject 3-token hydrated inorganic metal salts (e.g. "nickel sulfate hexahydrate")
+    if len(tokens) >= 3 and tokens[-1].endswith("hydrate") and tokens[-2] in CHEMICAL_SALT_WORDS:
+        return ""
+    while len(tokens) > 1 and tokens[-1] in CHEMICAL_SALT_WORDS:
+        # Preserve genuine inorganic compounds & esters (e.g. "magnesium sulfate", "calcium carbonate",
+        # "dimethyl fumarate", "sodium tetradecyl sulfate")
+        if tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS and tokens[-1] in INORGANIC_ANION_WORDS:
+            break
+        if len(tokens) == 2 and tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS:
+            break
+        tokens.pop()
+    out = " ".join(tokens)
+    if len(out) < 4 or out in NON_CLINICAL_GENERIC_TOKENS or LATIN_BOTANICAL_OR_EXCIPIENT_RE.search(out):
+        return ""
+    return out
+
+
+def compute_safe_short_aliases(inn: str) -> list[str]:
+    """Generates strictly scoped short aliases (e.g. 'certolizumab pegol' -> ['certolizumab'])."""
+    aliases: list[str] = []
+    low = inn.strip().lower()
+    for suffix in SAFE_SHORT_ALIAS_SUFFIXES:
+        if low.endswith(suffix):
+            base = low[: -len(suffix)].strip()
+            if len(base) >= 7 and " " not in base and RECOGNIZED_INN_STEM_RE.search(base):
+                aliases.append(base)
+    return aliases
+
+
+def decode_bdpm_bytes(raw: bytes) -> str:
+    """BDPM mixes UTF-8 (CIS_CIP_bdpm.txt) and Windows-1252 (CIS_bdpm.txt, CIS_COMPO_bdpm.txt)."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def download_cached(url: str, cache_path: Path | None, refresh: bool = False, timeout: int = 90) -> bytes:
+    if cache_path and cache_path.exists() and not refresh:
+        return cache_path.read_bytes()
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read()
+    if cache_path:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_bytes(data)
+    return data
+
+
+def discover_latest_smt_version(terminology_id: str, cache_dir: Path | None, refresh: bool) -> tuple[str, str]:
+    url = f"{SMT_BASE_URL}/versions-details?terminologyId={urllib.parse.quote(terminology_id)}"
+    cache_path = (cache_dir / f"smt_{terminology_id}_versions.json") if cache_dir else None
+    raw = download_cached(url, cache_path, refresh=refresh, timeout=30)
+    versions = json.loads(raw.decode("utf-8"))
+    if not isinstance(versions, list) or not versions:
+        raise RuntimeError(f"ANS SMT returned empty version list for {terminology_id}")
+    latest = versions[0]
+    return str(latest["versionInfo"]), str(latest.get("publishedDate", ""))
+
+
+def _probe_nlm_year_available(year: int, timeout: int = 15) -> bool:
+    """Checks via HTTP HEAD that pa{year}.xml, desc{year}.gz and supp{year}.gz all exist on NLM."""
+    for fname in (f"pa{year}.xml", f"desc{year}.gz", f"supp{year}.gz"):
+        req = urllib.request.Request(
+            f"{NLM_XML_BASE_URL}/{fname}",
+            method="HEAD",
+            headers={"User-Agent": USER_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if getattr(resp, "status", 200) >= 400:
+                    return False
+        except Exception:
+            return False
+    return True
+
+
+def discover_nlm_mesh_year(preferred_year: int | None, cache_dir: Path | None, refresh: bool) -> int:
+    """
+    Dynamically discovers the latest complete NLM MeSH XML release across (year + 1, year, year - 1)
+    so the monthly CI survives MeSH annual rollovers (e.g. 2026 -> 2027) without manual intervention.
+    """
+    if preferred_year is not None:
+        return preferred_year
+
+    current_year = dt.date.today().year
+    candidate_years = [current_year + 1, current_year, current_year - 1]
+
+    # 1. Inspect official NLM xmlmesh directory listing (cached when not refreshing)
+    cache_path = (cache_dir / "nlm_xmlmesh_index.html") if cache_dir else None
+    try:
+        html = download_cached(f"{NLM_XML_BASE_URL}/", cache_path, refresh=refresh, timeout=30).decode("utf-8", "replace")
+        for y in candidate_years:
+            if (
+                f'href="pa{y}.xml"' in html
+                and f'href="desc{y}.gz"' in html
+                and f'href="supp{y}.gz"' in html
+            ):
+                return y
+        years = sorted({int(y) for y in re.findall(r'href="pa(\d{4})\.xml"', html)})
+        if years:
+            return years[-1]
+    except Exception:
+        pass
+
+    # 2. Fallback: local cache check (offline mode)
+    if cache_dir and not refresh:
+        for y in candidate_years:
+            if all((cache_dir / fn).exists() for fn in (f"pa{y}.xml", f"desc{y}.gz", f"supp{y}.gz")):
+                return y
+
+    # 3. Fallback: direct HTTP HEAD probe across (year + 1, year, year - 1)
+    for y in candidate_years:
+        if _probe_nlm_year_available(y):
+            return y
+
+    raise RuntimeError(
+        f"Could not discover complete NLM MeSH XML release (pa/desc/supp) for candidate years {candidate_years}"
+    )
+
+
+# ==============================================================================
+# STEP 1: Parse ANSM / BDPM (Active, commercialized specialties in France)
+# ==============================================================================
+def load_bdpm_active_substances(cache_dir: Path | None, refresh: bool) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    cis_raw = decode_bdpm_bytes(
+        download_cached(f"{BDPM_BASE_URL}/CIS_bdpm.txt", cache_dir / "CIS_bdpm.txt" if cache_dir else None, refresh)
+    )
+    cip_raw = decode_bdpm_bytes(
+        download_cached(f"{BDPM_BASE_URL}/CIS_CIP_bdpm.txt", cache_dir / "CIS_CIP_bdpm.txt" if cache_dir else None, refresh)
+    )
+    compo_raw = decode_bdpm_bytes(
+        download_cached(f"{BDPM_BASE_URL}/CIS_COMPO_bdpm.txt", cache_dir / "CIS_COMPO_bdpm.txt" if cache_dir else None, refresh)
+    )
+
+    # 1a. CIS_bdpm: Statut AMM == "Autorisation active" & Etat == "Commercialisée"
+    active_cis_meta: dict[str, dict[str, str]] = {}
+    total_cis = 0
+    for line in cis_raw.splitlines():
+        cols = line.split("\t")
+        if len(cols) < 7:
+            continue
+        total_cis += 1
+        cis = cols[0].strip()
+        denomination = cols[1].strip()
+        route = cols[3].strip()
+        statut_amm = cols[4].strip()
+        etat_comm = cols[6].strip()
+        if statut_amm == "Autorisation active" and etat_comm == "Commercialisée":
+            active_cis_meta[cis] = {"name": denomination, "route": route}
+
+    # 1b. CIS_CIP_bdpm: at least 1 presentation with "Présentation active" + "Déclaration de commercialisation"
+    cis_with_active_presentation: set[str] = set()
+    for line in cip_raw.splitlines():
+        cols = line.split("\t")
+        if len(cols) < 5:
+            continue
+        cis = cols[0].strip()
+        pres_status = cols[3].strip()
+        comm_status = cols[4].strip()
+        if pres_status == "Présentation active" and comm_status == "Déclaration de commercialisation":
+            cis_with_active_presentation.add(cis)
+
+    marketed_cis = set(active_cis_meta.keys()) & cis_with_active_presentation
+
+    # 1c. CIS_COMPO_bdpm: group by (CIS, NumeroLiaison), prefer FT over SA
+    # Columns: CIS, ElementPharmaceutique, CodeSubstance, DenominationSubstance, Dosage, ReferenceDosage, NatureComposant, NumeroLiaison
+    by_cis_liaison: dict[str, dict[str, dict[str, list[tuple[str, str]]]]] = defaultdict(
+        lambda: defaultdict(lambda: {"FT": [], "SA": []})
+    )
+    for line in compo_raw.splitlines():
+        cols = line.split("\t")
+        if len(cols) < 8:
+            continue
+        cis = cols[0].strip()
+        if cis not in marketed_cis:
+            continue
+        code_sub = cols[2].strip()
+        denom_sub = cols[3].strip()
+        nature = cols[6].strip().upper()
+        liaison = cols[7].strip() or f"nolink:{code_sub}"
+        if not denom_sub or "POUR PRÉPARATIONS HOMÉOPATHIQUES" in denom_sub.upper():
+            continue
+        if nature in ("FT", "SA"):
+            by_cis_liaison[cis][liaison][nature].append((code_sub, denom_sub))
+
+    # Resolve therapeutic moieties per CIS -> determine monotherapy vs combination_only
+    substances: dict[str, dict[str, Any]] = {}
+    for cis, liaisons in by_cis_liaison.items():
+        cis_moieties: dict[str, tuple[str, str, str]] = {}  # norm_fr -> (code_sub, raw_fr, nature_used)
+        for _liaison, buckets in liaisons.items():
+            chosen_nature = "FT" if buckets["FT"] else "SA"
+            for code_sub, denom_sub in buckets[chosen_nature]:
+                norm_fr = fold_norm(denom_sub)
+                if norm_fr and norm_fr not in cis_moieties:
+                    cis_moieties[norm_fr] = (code_sub, denom_sub, chosen_nature)
+
+        if not cis_moieties:
+            continue
+        is_monotherapy = len(cis_moieties) == 1
+        route = active_cis_meta[cis]["route"]
+        for norm_fr, (code_sub, raw_fr, nature_used) in cis_moieties.items():
+            entry = substances.get(norm_fr)
+            if entry is None:
+                entry = {
+                    "normFr": norm_fr,
+                    "rawFr": raw_fr,
+                    "bdpmCodes": set(),
+                    "natures": set(),
+                    "cisMonotherapy": set(),
+                    "cisCombination": set(),
+                    "routes": set(),
+                }
+                substances[norm_fr] = entry
+            entry["bdpmCodes"].add(code_sub)
+            entry["natures"].add(nature_used)
+            if route:
+                entry["routes"].add(route)
+            if is_monotherapy:
+                entry["cisMonotherapy"].add(cis)
+            else:
+                entry["cisCombination"].add(cis)
+
+    bdpm_stats = {
+        "totalCisRows": total_cis,
+        "activeCommercializedCis": len(active_cis_meta),
+        "marketedCisWithActivePresentation": len(marketed_cis),
+        "distinctFrSubstances": len(substances),
+        "monotherapyFrSubstances": sum(1 for s in substances.values() if len(s["cisMonotherapy"]) > 0),
+        "combinationOnlyFrSubstances": sum(1 for s in substances.values() if len(s["cisMonotherapy"]) == 0),
+    }
+    return substances, bdpm_stats
+
+
+# ==============================================================================
+# STEP 2: Parse ANS SMT Official Referentials (WHO ATC + EMA SMS)
+# ==============================================================================
+def load_smt_atc(version: str, cache_dir: Path | None, refresh: bool) -> dict[str, Any]:
+    params = urllib.parse.urlencode({
+        "terminologyId": "terminologie-atc",
+        "version": version,
+        "licenceConsent": "true",
+    })
+    url = f"{SMT_BASE_URL}/zip?{params}"
+    raw_zip = download_cached(url, cache_dir / f"smt_atc_{version}.zip" if cache_dir else None, refresh, timeout=60)
+
+    atc5_by_fr: dict[str, list[tuple[str, str]]] = defaultdict(list)  # norm_fr -> [(atc5, clean_en)]
+    atc5_by_en: dict[str, list[str]] = defaultdict(list)  # norm_en -> [atc5]
+    atc_labels: dict[str, dict[str, str]] = {}
+
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+        rdf_names = [n for n in zf.namelist() if n.lower().endswith(".rdf") and "metadata" not in n.lower()]
+        if not rdf_names:
+            raise RuntimeError("No ATC RDF file found inside ANS SMT terminologie-atc zip")
+        with zf.open(rdf_names[0]) as fh:
+            tree = ET.parse(fh)
+
+    root = tree.getroot()
+    ns_rdf = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+    ns_rdfs = "{http://www.w3.org/2000/01/rdf-schema#}"
+    ns_xml = "{http://www.w3.org/XML/1998/namespace}"
+
+    for desc in root.findall(f"{ns_rdf}Description"):
+        about = desc.attrib.get(f"{ns_rdf}about", "")
+        code = about.rsplit("/", 1)[-1].strip().upper()
+        if not re.match(r"^[A-Z]\d{2}(?:[A-Z]{1,2}(?:\d{2})?)?$", code):
+            continue
+        label_fr = ""
+        label_en = ""
+        for lbl in desc.findall(f"{ns_rdfs}label"):
+            lang = lbl.attrib.get(f"{ns_xml}lang", "").lower()
+            text = (lbl.text or "").strip()
+            if lang == "fr" and not label_fr:
+                label_fr = text
+            elif lang == "en" and not label_en:
+                label_en = text
+        if not (label_fr or label_en):
+            continue
+        atc_labels[code] = {"fr": label_fr, "en": label_en}
+
+        # Only single-agent ATC5 entries for clean INN mapping (exclude "X and Y", "combinations", "various")
+        if re.match(r"^[A-Z]\d{2}[A-Z]{2}\d{2}$", code) and label_en:
+            en_clean = clean_english_inn(label_en)
+            if (
+                en_clean
+                and " and " not in en_clean
+                and "combination" not in en_clean
+                and "," not in en_clean
+                and not en_clean.startswith("various ")
+            ):
+                if label_fr:
+                    norm_fr_atc = fold_norm(label_fr)
+                    atc5_by_fr[norm_fr_atc].append((code, en_clean))
+                    # Also index FR salt-prefix-stripped form (e.g. "bromure de tiotropium" -> "tiotropium")
+                    # so BDPM therapeutic moiety (FT) rows like TIOTROPIUM / IPRATROPIUM / UMECLIDINIUM resolve with exact ATC5.
+                    # NEVER collapse inorganic salts down to a bare elemental cation (e.g. "succinate de lithium" -> "lithium",
+                    # "chlorure de calcium" -> "calcium", "iodure de potassium" -> "potassium").
+                    stripped_fr_atc = fold_norm(FR_SALT_PREFIX_RE.sub("", label_fr).strip())
+                    if (
+                        stripped_fr_atc
+                        and stripped_fr_atc != norm_fr_atc
+                        and len(stripped_fr_atc) >= 4
+                        and stripped_fr_atc not in BARE_ELEMENTAL_CATIONS
+                    ):
+                        en_base = strip_english_salts(en_clean) or en_clean
+                        if en_base not in BARE_ELEMENTAL_CATIONS:
+                            atc5_by_fr[stripped_fr_atc].append((code, en_base))
+                atc5_by_en[en_clean].append(code)
+                en_base = strip_english_salts(en_clean)
+                if en_base and en_base != en_clean and en_base not in BARE_ELEMENTAL_CATIONS:
+                    atc5_by_en[en_base].append(code)
+
+    return {
+        "atc5ByFr": dict(atc5_by_fr),
+        "atc5ByEn": dict(atc5_by_en),
+        "atcLabels": atc_labels,
+    }
+
+
+def load_smt_sms(version: str, cache_dir: Path | None, refresh: bool) -> dict[str, Any]:
+    params = urllib.parse.urlencode({
+        "terminologyId": "terminologie-sms",
+        "version": version,
+        "licenceConsent": "true",
+    })
+    url = f"{SMT_BASE_URL}/zip?{params}"
+    raw_zip = download_cached(url, cache_dir / f"smt_sms_{version}.zip" if cache_dir else None, refresh, timeout=120)
+
+    # Columns: #SMS_ID,Substance_Name,Is_Preferred_Name,Language,Name_Source,Substance_Domain,Status,...,UNII,INN_Number,...,Parent_Substance,Replacement_Substance
+    by_sms_id: dict[str, dict[str, Any]] = {}
+    fr_to_sms_ids: dict[str, list[str]] = defaultdict(list)
+
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+        csv_names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
+        if not csv_names:
+            raise RuntimeError("No CSV file found inside ANS SMT terminologie-sms zip")
+        with zf.open(csv_names[0]) as fh:
+            text_stream = io.TextIOWrapper(fh, encoding="utf-8-sig", newline="")
+            reader = csv.DictReader(text_stream)
+            for row in reader:
+                sms_id = (row.get("#SMS_ID") or row.get("SMS_ID") or "").strip()
+                name = (row.get("Substance_Name") or "").strip()
+                if not sms_id or not name:
+                    continue
+                lang = (row.get("Language") or "").strip().lower()
+                is_pref = (row.get("Is_Preferred_Name") or "").strip().lower() == "true"
+                name_source = (row.get("Name_Source") or "").strip().upper()
+                status = (row.get("Status") or "").strip().lower()
+                domain = (row.get("Substance_Domain") or "").strip().lower()
+                parent_id = (row.get("Parent_Substance") or "").strip()
+                replacement_id = (row.get("Replacement_Substance") or "").strip()
+                inn_num = (row.get("INN_Number") or "").strip()
+                unii = (row.get("UNII") or "").strip()
+
+                rec = by_sms_id.get(sms_id)
+                if rec is None:
+                    rec = {
+                        "smsId": sms_id,
+                        "status": status,
+                        "domain": domain,
+                        "parentId": parent_id,
+                        "replacementId": replacement_id,
+                        "innNumber": inn_num,
+                        "unii": unii,
+                        "enCandidates": [],  # (priority_rank, clean_en)
+                    }
+                    by_sms_id[sms_id] = rec
+                else:
+                    if parent_id and not rec["parentId"]:
+                        rec["parentId"] = parent_id
+                    if replacement_id and not rec["replacementId"]:
+                        rec["replacementId"] = replacement_id
+                    if inn_num and not rec["innNumber"]:
+                        rec["innNumber"] = inn_num
+                    if unii and not rec["unii"]:
+                        rec["unii"] = unii
+
+                if lang == "english":
+                    en_clean = clean_english_inn(name)
+                    if en_clean:
+                        # Priority: INN preferred > PhEur preferred > any preferred > INN non-pref > other
+                        if is_pref and "INN" in name_source:
+                            rank = 0
+                        elif is_pref and "PHARMACOPOEIA" in name_source:
+                            rank = 1
+                        elif is_pref:
+                            rank = 2
+                        elif "INN" in name_source:
+                            rank = 3
+                        else:
+                            rank = 4
+                        rec["enCandidates"].append((rank, en_clean))
+                elif lang == "french":
+                    fr_norm = fold_norm(name)
+                    if fr_norm:
+                        fr_to_sms_ids[fr_norm].append(sms_id)
+
+    def resolve_sms_english_inn(sms_id: str, depth: int = 0) -> tuple[str, str, str]:
+        """Follows Replacement_Substance / Parent_Substance to get the salt-free base English INN."""
+        if depth > 3 or sms_id not in by_sms_id:
+            return "", "", ""
+        rec = by_sms_id[sms_id]
+        if rec["replacementId"] and rec["replacementId"] in by_sms_id and rec["replacementId"] != sms_id:
+            rep = resolve_sms_english_inn(rec["replacementId"], depth + 1)
+            if rep[0]:
+                return rep
+        if rec["parentId"] and rec["parentId"] in by_sms_id and rec["parentId"] != sms_id:
+            par = resolve_sms_english_inn(rec["parentId"], depth + 1)
+            if par[0]:
+                return par
+        if not rec["enCandidates"]:
+            return "", "", ""
+        rec["enCandidates"].sort(key=lambda x: (x[0], len(x[1])))
+        best_en = strip_english_salts(rec["enCandidates"][0][1])
+        return best_en, rec["innNumber"], rec["unii"]
+
+    fr_to_inn: dict[str, tuple[str, str, str, str]] = {}  # norm_fr -> (en_inn, sms_id, inn_num, unii)
+    for fr_norm, sms_ids in fr_to_sms_ids.items():
+        # Prefer Current + Human use + having INN_Number
+        scored: list[tuple[int, str, str, str, str]] = []
+        for sid in set(sms_ids):
+            rec = by_sms_id[sid]
+            en_inn, inn_num, unii = resolve_sms_english_inn(sid)
+            if not en_inn:
+                continue
+            score = 0
+            if rec["status"] == "current":
+                score -= 10
+            if "human" in rec["domain"]:
+                score -= 5
+            if inn_num:
+                score -= 3
+            scored.append((score, en_inn, sid, inn_num, unii))
+        if scored:
+            scored.sort(key=lambda x: (x[0], len(x[1])))
+            _, en_inn, sid, inn_num, unii = scored[0]
+            fr_to_inn[fr_norm] = (en_inn, sid, inn_num, unii)
+
+    return {"frToInn": fr_to_inn, "smsTotal": len(by_sms_id)}
+
+
+def resolve_bdpm_to_english_inn(
+    bdpm_substances: dict[str, dict[str, Any]],
+    atc_data: dict[str, Any],
+    sms_data: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    atc5_by_fr = atc_data["atc5ByFr"]
+    atc5_by_en = atc_data["atc5ByEn"]
+    sms_fr_to_inn = sms_data["frToInn"]
+
+    resolved_by_inn: dict[str, dict[str, Any]] = {}
+    unresolved_fr: list[str] = []
+    match_sources = defaultdict(int)
+
+    def lookup_fr_name(norm_fr: str) -> tuple[str, list[str], str]:
+        """Returns (clean_en_inn, atc5_codes, source_tag)."""
+        if norm_fr in atc5_by_fr:
+            hits = atc5_by_fr[norm_fr]
+            en_inn = strip_english_salts(hits[0][1])
+            codes = sorted({c for c, _ in hits} | set(atc5_by_en.get(en_inn, [])))
+            return en_inn, codes, "atc_exact"
+        if norm_fr in sms_fr_to_inn:
+            en_inn, _sid, _inn_num, _unii = sms_fr_to_inn[norm_fr]
+            en_inn = strip_english_salts(en_inn)
+            codes = sorted(set(atc5_by_en.get(en_inn, [])))
+            return en_inn, codes, "sms_exact"
+        return "", [], ""
+
+    for norm_fr, info in bdpm_substances.items():
+        en_inn, atc5_codes, src_tag = lookup_fr_name(norm_fr)
+
+        if not en_inn:
+            # Purely chemical/grammatical FR salt stripping fallback (zero hardcoded drug names)
+            stripped_fr = FR_PARENS_SALT_RE.sub("", info["rawFr"]).strip()
+            inv_acid = FR_INVERTED_ACID_RE.match(stripped_fr)
+            if inv_acid:
+                stripped_fr = f"acide {inv_acid.group(1).strip()}"
+            stripped_fr = FR_SALT_PREFIX_RE.sub("", stripped_fr).strip()
+            for _ in range(3):
+                next_fr = FR_SALT_SUFFIX_RE.sub("", stripped_fr).strip()
+                if next_fr == stripped_fr:
+                    break
+                stripped_fr = next_fr
+            stripped_norm = fold_norm(stripped_fr)
+            # Never collapse an inorganic salt down to a bare elemental cation (e.g. "ALUMINIUM (PHOSPHATE D')" -> "aluminium")
+            if stripped_norm and stripped_norm != norm_fr and stripped_norm not in BARE_ELEMENTAL_CATIONS:
+                en_inn, atc5_codes, sub_tag = lookup_fr_name(stripped_norm)
+                if en_inn:
+                    src_tag = f"{sub_tag}_salt_stripped"
+            # Generic French chemical conjugate rule: "<stem>ate" <-> "acide <stem>ique"
+            # (e.g. "clodronate" -> "acide clodronique", "pamidronate" -> "acide pamidronique")
+            if not en_inn and stripped_norm and " " not in stripped_norm and stripped_norm.endswith("ate") and len(stripped_norm) > 6:
+                acid_fr = f"acide {stripped_norm[:-3]}ique"
+                en_inn, atc5_codes, sub_tag = lookup_fr_name(acid_fr)
+                if en_inn:
+                    src_tag = f"{sub_tag}_fr_acid_conjugate"
+
+        if not en_inn or not ASCII_INN_RE.match(en_inn) or len(en_inn) < 3:
+            unresolved_fr.append(info["rawFr"])
+            continue
+
+        match_sources[src_tag] += 1
+        rec = resolved_by_inn.get(en_inn)
+        if rec is None:
+            rec = {
+                "inn": en_inn,
+                "atc5": set(),
+                "frNames": set(),
+                "cisMonotherapy": set(),
+                "cisCombination": set(),
+                "routes": set(),
+            }
+            resolved_by_inn[en_inn] = rec
+        rec["atc5"].update(atc5_codes)
+        rec["frNames"].add(info["rawFr"])
+        rec["cisMonotherapy"].update(info["cisMonotherapy"])
+        rec["cisCombination"].update(info["cisCombination"])
+        rec["routes"].update(info["routes"])
+
+    join_stats = {
+        "distinctEnglishInns": len(resolved_by_inn),
+        "unresolvedFrSubstancesCount": len(unresolved_fr),
+        "joinRatePercent": round(
+            100.0 * (len(bdpm_substances) - len(unresolved_fr)) / max(1, len(bdpm_substances)),
+            2,
+        ),
+        "matchBreakdown": dict(match_sources),
+        "sampleUnresolvedFr": sorted(unresolved_fr)[:25],
+    }
+    return resolved_by_inn, join_stats
+
+
+# ==============================================================================
+# STEP 3: Parse Official NLM MeSH XML (pa{year}.xml + desc{year}.gz + supp{year}.gz)
+# ==============================================================================
+def load_nlm_mesh_classes(
+    year: int,
+    cache_dir: Path | None,
+    refresh: bool,
+) -> dict[str, Any]:
+    pa_bytes = download_cached(
+        f"{NLM_XML_BASE_URL}/pa{year}.xml",
+        cache_dir / f"pa{year}.xml" if cache_dir else None,
+        refresh,
+        timeout=90,
+    )
+    desc_gz = download_cached(
+        f"{NLM_XML_BASE_URL}/desc{year}.gz",
+        cache_dir / f"desc{year}.gz" if cache_dir else None,
+        refresh,
+        timeout=120,
+    )
+    supp_gz = download_cached(
+        f"{NLM_XML_BASE_URL}/supp{year}.gz",
+        cache_dir / f"supp{year}.gz" if cache_dir else None,
+        refresh,
+        timeout=180,
+    )
+
+    # 3a. Parse pa{year}.xml: PA Class UI -> set of member RecordUIs (Dxxxxxx / Cxxxxxx)
+    pa_class_names: dict[str, str] = {}
+    pa_class_members: dict[str, set[str]] = defaultdict(set)
+    pa_root = ET.fromstring(pa_bytes)
+    for pa in pa_root.findall("PharmacologicalAction"):
+        desc_ref = pa.find("DescriptorReferredTo")
+        if desc_ref is None:
+            continue
+        ui = (desc_ref.findtext("DescriptorUI") or "").strip()
+        name = (desc_ref.findtext("DescriptorName/String") or "").strip()
+        if not ui or not name:
+            continue
+        pa_class_names[ui] = name
+        sub_list = pa.find("PharmacologicalActionSubstanceList")
+        if sub_list is not None:
+            for sub in sub_list.findall("Substance"):
+                rui = (sub.findtext("RecordUI") or "").strip()
+                if rui:
+                    pa_class_members[ui].add(rui)
+
+    # 3b. Stream-parse desc{year}.gz:
+    # - record_ui -> canonical English name, tree numbers, Entry Terms, ScopeNote
+    # - D-tree chemical classes (Tree starting with D) -> tree numbers & entry terms
+    desc_names: dict[str, str] = {}
+    desc_trees: dict[str, list[str]] = {}
+    desc_entry_terms: dict[str, set[str]] = defaultdict(set)
+    record_notes: dict[str, str] = {}
+    interleukin_ui_by_num: dict[str, str] = {}
+    term_to_record_uis: dict[str, set[str]] = defaultdict(set)
+    tree_to_desc_ui: dict[str, str] = {}
+
+    with gzip.GzipFile(fileobj=io.BytesIO(desc_gz)) as gz_fh:
+        for _event, elem in ET.iterparse(gz_fh, events=("end",)):
+            if elem.tag != "DescriptorRecord":
+                continue
+            ui = (elem.findtext("DescriptorUI") or "").strip()
+            name = (elem.findtext("DescriptorName/String") or "").strip()
+            trees = [t.text.strip() for t in elem.findall("TreeNumberList/TreeNumber") if t.text]
+            is_chemical_tree = any(t.startswith("D") for t in trees)
+
+            if ui and name:
+                desc_names[ui] = name
+                desc_trees[ui] = trees
+                for tn in trees:
+                    if tn.startswith("D"):
+                        tree_to_desc_ui[tn] = ui
+
+                # Dynamically index NLM official Interleukin-<N> target descriptors (Tree D12.644.276.374.465.*)
+                il_match = re.match(r"^Interleukin-(\d+)$", name)
+                if il_match and any(t.startswith("D12.644.276.374.465.") for t in trees):
+                    interleukin_ui_by_num[il_match.group(1)] = ui
+
+                # Index DescriptorName + all Concept/Term Entry Terms for chemical/drug records (Tree D)
+                if is_chemical_tree:
+                    scope = (elem.findtext("ConceptList/Concept/ScopeNote") or "").strip()
+                    if scope:
+                        record_notes[ui] = scope
+                    norm_name = clean_english_inn(name)
+                    if norm_name:
+                        term_to_record_uis[norm_name].add(ui)
+                        desc_entry_terms[ui].add(name)
+                    for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
+                        if term_str.text:
+                            raw_t = term_str.text.strip()
+                            desc_entry_terms[ui].add(raw_t)
+                            t_clean = clean_english_inn(raw_t)
+                            if t_clean and "," not in t_clean:
+                                term_to_record_uis[t_clean].add(ui)
+            elem.clear()
+
+    # 3c. Stream-parse supp{year}.gz (SCRs Cxxxxxx):
+    # - index SCR canonical name + Entry Terms -> Cxxxxxx
+    # - record HeadingMappedTo (Dxxxxxx) and official NLM <Note>
+    scr_to_headings: dict[str, set[str]] = defaultdict(set)
+    with gzip.GzipFile(fileobj=io.BytesIO(supp_gz)) as gz_fh:
+        for _event, elem in ET.iterparse(gz_fh, events=("end",)):
+            if elem.tag != "SupplementalRecord":
+                continue
+            # Only chemical/drug SCRs (SCRClass == "1")
+            if elem.attrib.get("SCRClass") == "1":
+                ui = (elem.findtext("SupplementalRecordUI") or "").strip()
+                name = (elem.findtext("SupplementalRecordName/String") or "").strip()
+                if ui and name:
+                    note = (elem.findtext("Note") or "").strip()
+                    if note:
+                        record_notes[ui] = note
+                    norm_name = clean_english_inn(name)
+                    if norm_name:
+                        term_to_record_uis[norm_name].add(ui)
+                    for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
+                        if term_str.text:
+                            t_clean = clean_english_inn(term_str.text)
+                            if t_clean and "," not in t_clean:
+                                term_to_record_uis[t_clean].add(ui)
+                    for hm in elem.findall(".//HeadingMappedToList/HeadingMappedTo/DescriptorReferredTo/DescriptorUI"):
+                        if hm.text:
+                            # HeadingMappedTo UI may start with '*' for major mapping
+                            clean_hm = hm.text.strip().lstrip("*")
+                            if clean_hm:
+                                scr_to_headings[ui].add(clean_hm)
+            elem.clear()
+
+    # 3d. Build D-tree descendant membership + D27.505 PA parent-child hierarchy
+    desc_ancestors_d: dict[str, set[str]] = defaultdict(set)
+    pa_children: dict[str, set[str]] = defaultdict(set)
+    for ui, trees in desc_trees.items():
+        for tn in trees:
+            if not tn.startswith("D"):
+                continue
+            parts = tn.split(".")
+            for depth in range(2, len(parts)):
+                ancestor_tn = ".".join(parts[:depth])
+                anc_ui = tree_to_desc_ui.get(ancestor_tn)
+                if anc_ui and anc_ui != ui:
+                    desc_ancestors_d[ui].add(anc_ui)
+                    # Record PA parent -> PA child hierarchy (excluding generic top D27.505 / D27.505.519 / D27.505.696 / D27.505.954)
+                    if tn.startswith("D27.505.") and depth >= 4 and anc_ui in pa_class_names and ui in pa_class_names:
+                        pa_children[anc_ui].add(ui)
+
+    return {
+        "paClassNames": pa_class_names,
+        "paClassMembers": pa_class_members,
+        "paChildren": dict(pa_children),
+        "descNames": desc_names,
+        "descTrees": desc_trees,
+        "descEntryTerms": dict(desc_entry_terms),
+        "recordNotes": record_notes,
+        "interleukinUiByNum": interleukin_ui_by_num,
+        "termToRecordUis": term_to_record_uis,
+        "scrToHeadings": scr_to_headings,
+        "descAncestorsD": desc_ancestors_d,
+    }
+
+
+def _roman_to_arabic(text: str) -> str:
+    text = re.sub(r"\biv\b", "4", text)
+    text = re.sub(r"\biii\b", "3", text)
+    text = re.sub(r"\bii\b", "2", text)
+    text = re.sub(r"\bi\b", "1", text)
+    return text
+
+
+def normalize_class_label_variants(label: str) -> tuple[set[str], set[str]]:
+    """
+    Produces purely lexical normalized English variants for matching official WHO ATC2/ATC3/ATC4
+    class names against NLM MeSH DescriptorName / Entry Terms (zero hardcoded drug names).
+    Returns (strict_variants, relaxed_variants).
+    """
+    if not label:
+        return set(), set()
+    raw = fold_norm(label)
+    # Strip trailing WHO ATC ", plain" qualifier and " excl. ..." exclusion clauses
+    raw = re.sub(r",\s*plain\b", "", raw).strip()
+    raw = re.sub(r"\bplain$", "", raw).strip()
+    raw = re.sub(r"\bexcl\.?\s+.*$", "", raw).strip()
+
+    strict: set[str] = set()
+    relaxed: set[str] = set()
+
+    def _clean(s: str) -> str:
+        s = s.replace("co-transporter", "transporter").replace("co transporter", "transporter")
+        s = s.replace("5-ht", "5ht").replace("5 ht", "5ht")
+        s = s.replace("antiinflammatory", "anti inflammatory")
+        s = s.replace("antiarrhythmics", "anti arrhythmia agents")
+        s = s.replace("antimycotics", "antifungals")
+        s = s.replace("phosphatidylinositol", "phosphoinositide")
+        s = re.sub(r"\bnon[-\s]?steroids?\b", "nonsteroidal", s)
+        s = re.sub(r"\bnon[-\s]?steroidal\b", "nonsteroidal", s)
+        s = re.sub(r"[-/,]+", " ", s)
+        s = _roman_to_arabic(s)
+        s = re.sub(r"\bblocking agents\b", "blockers", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        return s
+
+    no_parens = _clean(re.sub(r"\([^)]*\)", " ", raw))
+    with_parens = _clean(raw.replace("(", " ").replace(")", " "))
+    for v in (no_parens, with_parens):
+        if len(v) >= 4:
+            strict.add(v)
+            # Also handle "anti inflammatory agents nonsteroidal" <-> "nonsteroidal anti inflammatory agents"
+            if v.endswith(" nonsteroidal"):
+                strict.add(f"nonsteroidal {v[:-13].strip()}")
+
+    # Extract parenthetical acronym + trailing role noun, e.g.:
+    # "Tumor necrosis factor alpha (TNF-a) inhibitors" -> "tnf inhibitors"
+    # "Mammalian target of rapamycin (mTOR) kinase inhibitors" -> "mtor kinase inhibitors" + "mtor inhibitors"
+    # "Calcitonin gene-related peptide (CGRP) antagonists" -> "cgrp antagonists"
+    m = re.search(r"\(([^)]{2,14})\)\s*(.*)$", raw)
+    if m:
+        acro_raw = _clean(m.group(1))
+        tail = _clean(m.group(2))
+        acro_variants = {acro_raw}
+        if re.search(r"\s+[ab]$", acro_raw):
+            acro_variants.add(re.sub(r"\s+[ab]$", "", acro_raw).strip())
+        if " " in acro_raw:
+            acro_variants.add(acro_raw.replace(" ", ""))
+        for av in acro_variants:
+            if len(av) >= 3:
+                if tail:
+                    strict.add(f"{av} {tail}".strip())
+                    # Drop intermediate "kinase " / "receptor " in relaxed acronym variant
+                    short_tail = re.sub(r"^(?:kinase|receptor)\s+", "", tail).strip()
+                    if short_tail and short_tail != tail:
+                        relaxed.add(f"{av} {short_tail}".strip())
+                elif av.endswith("s") and len(av) >= 4:
+                    strict.add(av)
+
+    # Relaxed forms (used ONLY when real pharmacological overlap exists):
+    for v in list(strict):
+        r = re.sub(r"^(?:direct|selective|non selective)\s+", "", v).strip()
+        if r and r != v and len(r) >= 6:
+            relaxed.add(r)
+        # Strip WHO route/scope suffixes like "with mainly vascular effects", "for topical use", "for systemic use"
+        r2 = re.sub(r"\s+(?:with|for)\s+.*$", "", r).strip()
+        if r2 and r2 != r and len(r2) >= 8:
+            relaxed.add(r2)
+        # Strip optional subtype/target words ("type 1", "receptor", "kinase") for cross-terminology matching
+        # e.g. "angiotensin 2 type 1 receptor blockers" -> "angiotensin 2 receptor blockers"
+        # e.g. "calcitonin gene related peptide receptor antagonists" -> "calcitonin gene related peptide antagonists"
+        r3 = re.sub(r"\btype\s+\d+\s+", "", r).strip()
+        if r3 and r3 != r and len(r3) >= 10:
+            relaxed.add(r3)
+        r4 = re.sub(r"\breceptor\s+", "", r).strip()
+        if r4 and r4 != r and len(r4) >= 10:
+            relaxed.add(r4)
+        # "anti inflammatory preparations nonsteroidal" / "anti inflammatory and antirheumatic products nonsteroidal"
+        if "nonsteroidal" in r and "anti inflammatory" in r:
+            relaxed.add("nonsteroidal anti inflammatory agents")
+        # Generic WHO ATC <-> NLM MeSH pluralization: "antifungal agents" <-> "antifungals"
+        if r.startswith("anti") and r.endswith(" agents") and " " not in r[:-7]:
+            relaxed.add(f"{r[:-7]}s")
+
+    return strict, relaxed
+
+
+def _extract_who_inn_stem(inn: str) -> str:
+    """Returns the longest matching official WHO INN mechanistic stem suffix, or empty string."""
+    low = inn.strip().lower()
+    if " " in low or len(low) < 7:
+        return ""
+    for stem in WHO_INN_MECHANISTIC_STEMS:
+        if low.endswith(stem) and len(low) >= len(stem) + 2:
+            return stem
+    return ""
+
+
+def _is_therapeutic_pa_class(ui: str, desc_trees: dict[str, list[str]]) -> bool:
+    """
+    Restricts Pharmacological Action classes strictly to MeSH Tree D27.505.* (Pharmacological Actions),
+    excluding purely industrial/galenic/excipient/material branches (D27.720.*) and toxic-only branches (D27.888.*).
+    """
+    trees = desc_trees.get(ui, [])
+    return any(t.startswith("D27.505.") for t in trees)
+
+
+def build_index(
+    bdpm_inns: dict[str, dict[str, Any]],
+    atc_data: dict[str, Any],
+    nlm_data: dict[str, Any],
+    sources_meta: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    term_to_record_uis = nlm_data["termToRecordUis"]
+    pa_class_names = nlm_data["paClassNames"]
+    pa_class_members = nlm_data["paClassMembers"]
+    pa_children = nlm_data["paChildren"]
+    desc_names = nlm_data["descNames"]
+    desc_trees = nlm_data["descTrees"]
+    desc_entry_terms = nlm_data["descEntryTerms"]
+    record_notes = nlm_data["recordNotes"]
+    interleukin_ui_by_num = nlm_data["interleukinUiByNum"]
+    scr_to_headings = nlm_data["scrToHeadings"]
+    desc_ancestors_d = nlm_data["descAncestorsD"]
+    atc_labels = atc_data["atcLabels"]
+
+    # Map each BDPM English INN -> NLM MeSH RecordUIs (Dxxxxxx / Cxxxxxx)
+    inn_to_mesh_records: dict[str, set[str]] = {}
+    unmatched_inns: list[str] = []
+
+    for inn in sorted(bdpm_inns.keys()):
+        ruis = set(term_to_record_uis.get(inn, set()))
+        # Chemical ionic-form equivalence: "<stem>ic acid" <-> "<stem>ate" (e.g. alendronic acid <-> alendronate)
+        if not ruis and inn.endswith("ic acid") and len(inn) > 10:
+            ate_form = f"{inn[:-7]}ate"
+            ruis.update(term_to_record_uis.get(ate_form, set()))
+        # Also check safe short alias (e.g. certolizumab pegol vs certolizumab)
+        if not ruis:
+            for alias in compute_safe_short_aliases(inn):
+                ruis.update(term_to_record_uis.get(alias, set()))
+        if ruis:
+            inn_to_mesh_records[inn] = ruis
+        else:
+            unmatched_inns.append(inn)
+
+    # Deduplicate BAN/USAN/INN synonyms that resolve to the EXACT same single NLM MeSH RecordUI
+    # (e.g. "hyoscine" [BAN, no ATC5] and "scopolamine" [INN/USAN, ATC5] both -> D012601).
+    # GUARD: NEVER merge two molecules carrying non-empty DISJOINT WHO ATC5 sets
+    # (e.g. abatacept L04AA24 vs belatacept L04AA28 on D000069594, or pegfilgrastim L03AA13 vs lipegfilgrastim L03AA14 on C455861).
+    # Only merge when they share at least one ATC5 code OR at least one lacks an ATC5 code.
+    single_rui_to_inns: dict[str, list[str]] = defaultdict(list)
+    for inn, ruis in inn_to_mesh_records.items():
+        if len(ruis) == 1:
+            single_rui_to_inns[next(iter(ruis))].append(inn)
+
+    merged_ban_synonyms = 0
+    merged_dup_inns: set[str] = set()
+    for rui, group_inns in single_rui_to_inns.items():
+        if len(group_inns) < 2:
+            continue
+        nlm_canon = (desc_names.get(rui) or "").strip().lower()
+        ranked = sorted(
+            group_inns,
+            key=lambda x: (
+                0 if bdpm_inns[x]["atc5"] else 1,
+                0 if x == nlm_canon else 1,
+                -len(bdpm_inns[x]["cisMonotherapy"]),
+                len(x),
+                x,
+            ),
+        )
+        canonical_keepers: list[str] = [ranked[0]]
+        for cand_inn in ranked[1:]:
+            cand_atc5 = bdpm_inns[cand_inn]["atc5"]
+            target_keeper: str | None = None
+            for keeper in canonical_keepers:
+                keeper_atc5 = bdpm_inns[keeper]["atc5"]
+                if not cand_atc5 or not keeper_atc5 or bool(cand_atc5 & keeper_atc5):
+                    target_keeper = keeper
+                    break
+            if target_keeper is None:
+                # Distinct WHO ATC5 drug sharing an NLM RecordUI (e.g. belatacept L04AA28 vs abatacept L04AA24)
+                canonical_keepers.append(cand_inn)
+                continue
+            # Merge BDPM metadata into canonical INN and drop synonym duplicate
+            bdpm_inns[target_keeper]["atc5"].update(bdpm_inns[cand_inn]["atc5"])
+            bdpm_inns[target_keeper]["frNames"].update(bdpm_inns[cand_inn]["frNames"])
+            bdpm_inns[target_keeper]["cisMonotherapy"].update(bdpm_inns[cand_inn]["cisMonotherapy"])
+            bdpm_inns[target_keeper]["cisCombination"].update(bdpm_inns[cand_inn]["cisCombination"])
+            bdpm_inns[target_keeper]["routes"].update(bdpm_inns[cand_inn]["routes"])
+            inn_to_mesh_records.pop(cand_inn, None)
+            merged_dup_inns.add(cand_inn)
+            merged_ban_synonyms += 1
+
+    # Invert: NLM RecordUI -> set of PA Class UIs
+    record_to_pa_classes: dict[str, set[str]] = defaultdict(set)
+    for class_ui, member_ruis in pa_class_members.items():
+        for rui in member_ruis:
+            record_to_pa_classes[rui].add(class_ui)
+
+    class_to_inns: dict[str, set[str]] = defaultdict(set)
+    class_kind: dict[str, str] = {}
+
+    # --------------------------------------------------------------------------
+    # Stage A: Official NLM Pharmacological Action (strictly Tree D27.505.*) + Tree-D structural mapping
+    # Excludes purely industrial/galenic/excipient/toxic classes (D27.720.* / D27.888.*).
+    # --------------------------------------------------------------------------
+    therapeutic_pa_uis = {ui for ui in pa_class_names if _is_therapeutic_pa_class(ui, desc_trees)}
+
+    for inn, ruis in inn_to_mesh_records.items():
+        for rui in ruis:
+            for pa_ui in record_to_pa_classes.get(rui, set()):
+                if pa_ui not in therapeutic_pa_uis:
+                    continue
+                class_to_inns[pa_ui].add(inn)
+                class_kind[pa_ui] = "pharmacological_action"
+
+            if rui.startswith("D"):
+                for anc_ui in desc_ancestors_d.get(rui, set()):
+                    if anc_ui in pa_class_names:
+                        continue
+                    anc_trees = desc_trees.get(anc_ui, [])
+                    if any(t.startswith("D") and not t.startswith("D27.") and t.count(".") >= 2 for t in anc_trees):
+                        class_to_inns[anc_ui].add(inn)
+                        class_kind.setdefault(anc_ui, "chemical_tree")
+            elif rui.startswith("C"):
+                for mapped_d in scr_to_headings.get(rui, set()):
+                    if mapped_d in therapeutic_pa_uis:
+                        class_to_inns[mapped_d].add(inn)
+                        class_kind[mapped_d] = "pharmacological_action"
+                    elif mapped_d not in pa_class_names:
+                        d_trees = desc_trees.get(mapped_d, [])
+                        if any(t.startswith("D") and not t.startswith("D27.") and t.count(".") >= 2 for t in d_trees):
+                            class_to_inns[mapped_d].add(inn)
+                            class_kind.setdefault(mapped_d, "chemical_tree")
+                    for anc_ui in desc_ancestors_d.get(mapped_d, set()):
+                        if anc_ui in pa_class_names:
+                            continue
+                        anc_trees = desc_trees.get(anc_ui, [])
+                        if any(t.startswith("D") and not t.startswith("D27.") and t.count(".") >= 2 for t in anc_trees):
+                            class_to_inns[anc_ui].add(inn)
+                            class_kind.setdefault(anc_ui, "chemical_tree")
+
+    # Stage A2: NLM D27.505 PA parent-child hierarchy roll-up
+    # (e.g. "Angiotensin II Type 1 Receptor Blockers" -> "Angiotensin Receptor Antagonists")
+    for parent_ui, children in pa_children.items():
+        if parent_ui not in therapeutic_pa_uis:
+            continue
+        for child_ui in children:
+            if child_ui in class_to_inns:
+                class_to_inns[parent_ui].update(class_to_inns[child_ui])
+                class_kind[parent_ui] = "pharmacological_action"
+
+    # --------------------------------------------------------------------------
+    # Stage B: Algorithmic WHO ATC2/ATC3/ATC4 <-> NLM MeSH Alignment & Denoising
+    # Fixes documented NLM pa.xml omissions (e.g. etanercept, fluvastatin,
+    # baricitinib, filgotinib, nebivolol, CGRP antagonists, mTOR/PI3K inhibitors)
+    # and prunes biochemical off-target noise across therapeutic classes.
+    # --------------------------------------------------------------------------
+    atc_group_inns: dict[str, set[str]] = defaultdict(set)
+    atc_group_excluded_combo: set[str] = set()
+    for code, lbls in atc_labels.items():
+        if len(code) not in (3, 4, 5):
+            continue
+        en_low = fold_norm(lbls.get("en", ""))
+        if (
+            not en_low
+            or "combination" in en_low
+            or en_low.startswith("other ")
+            or "various" in en_low
+            or "all other" in en_low
+        ):
+            atc_group_excluded_combo.add(code)
+            continue
+        # Exclude multi-drug combination groups like "ACE inhibitors and diuretics" while keeping
+        # single-class compound headings like "Antiinflammatory and antirheumatic products, non-steroids"
+        if " and " in en_low and not any(
+            k in en_low for k in ("antirheumatic", "class i and iii", "analogues", "derivatives")
+        ):
+            atc_group_excluded_combo.add(code)
+
+    for inn, meta in bdpm_inns.items():
+        if inn in merged_dup_inns:
+            continue
+        for atc5 in meta["atc5"]:
+            atc4 = atc5[:5]
+            atc3 = atc5[:4]
+            atc2 = atc5[:3]
+            if atc4 not in atc_group_excluded_combo:
+                atc_group_inns[atc4].add(inn)
+            if atc3 not in atc_group_excluded_combo and atc4 not in atc_group_excluded_combo:
+                atc_group_inns[atc3].add(inn)
+            if atc2 not in atc_group_excluded_combo and atc3 not in atc_group_excluded_combo and atc4 not in atc_group_excluded_combo:
+                atc_group_inns[atc2].add(inn)
+
+    # Precompute normalized MeSH label/entry-term lookup for all candidate MeSH classes
+    mesh_strict_terms: dict[str, set[str]] = {}
+    mesh_relaxed_terms: dict[str, set[str]] = {}
+    candidate_class_uis = set(class_to_inns.keys()) | therapeutic_pa_uis
+    for ui in candidate_class_uis:
+        s_all: set[str] = set()
+        r_all: set[str] = set()
+        raw_terms = set(desc_entry_terms.get(ui, set()))
+        if ui in therapeutic_pa_uis:
+            raw_terms.add(pa_class_names[ui])
+        if ui in desc_names:
+            raw_terms.add(desc_names[ui])
+        for rt in raw_terms:
+            if "," in rt and not rt.lower().endswith(", plain"):
+                # Un-invert canonical NLM DescriptorNames like "Anti-Inflammatory Agents, Non-Steroidal"
+                parts = [p.strip() for p in rt.split(",", 1)]
+                if len(parts) == 2 and parts[0] and parts[1] and "," not in parts[1]:
+                    uninverted = f"{parts[1]} {parts[0]}"
+                    sv, rv = normalize_class_label_variants(uninverted)
+                    s_all.update(sv)
+                    r_all.update(rv)
+                continue
+            sv, rv = normalize_class_label_variants(rt)
+            s_all.update(sv)
+            r_all.update(rv)
+        mesh_strict_terms[ui] = s_all
+        mesh_relaxed_terms[ui] = r_all | s_all
+
+    # Match each single-agent ATC2/ATC3/ATC4 group to MeSH classes
+    strict_aligned_atcs: dict[str, set[str]] = defaultdict(set)
+    overlap_aligned_atcs: dict[str, set[str]] = defaultdict(set)
+    atc_alignment_count = 0
+
+    for atc_code, a_inns in atc_group_inns.items():
+        if len(a_inns) < 2:
+            continue
+        en_label = atc_labels.get(atc_code, {}).get("en", "")
+        a_strict, a_relaxed = normalize_class_label_variants(en_label)
+        if not a_strict:
+            continue
+
+        # 1. Exact/relaxed label match against MeSH DescriptorName or Entry Terms
+        for ui in candidate_class_uis:
+            m_inns = class_to_inns.get(ui, set())
+            # Never bind a narrow ATC group to an already huge MeSH super-class (> MAX_INN_PER_CLASS)
+            if len(m_inns) > MAX_INN_PER_CLASS:
+                continue
+            # Exact strict label match
+            if a_strict & mesh_strict_terms.get(ui, set()):
+                shared = len(a_inns & m_inns)
+                if (shared >= 1 and (len(m_inns) <= 6 or shared / len(m_inns) >= 0.20)) or (ui in therapeutic_pa_uis and len(m_inns) <= 2):
+                    strict_aligned_atcs[ui].add(atc_code)
+                    continue
+            # Relaxed label match (e.g. stripping "direct "/"selective "/"receptor "/"type 1"/"excl. ...")
+            # Allow shared >= 1 for sparse recent ATC4 classes (len(m_inns) <= 2, e.g. CGRP N02CD, PI3K L01EM, mTOR L01EG)
+            if (a_strict | a_relaxed) & mesh_relaxed_terms.get(ui, set()):
+                min_shared = 1 if (len(a_inns) == 2 or (len(atc_code) == 5 and len(m_inns) <= 2)) else 2
+                shared = len(a_inns & m_inns)
+                if shared >= min_shared and (len(m_inns) <= 6 or shared / len(m_inns) >= 0.10):
+                    strict_aligned_atcs[ui].add(atc_code)
+
+        # 2. High bidirectional set overlap for ATC4 naming variants (e.g. A10BJ GLP-1 analogues <-> D000097789)
+        if len(atc_code) == 5:
+            for ui in therapeutic_pa_uis:
+                if atc_code in strict_aligned_atcs.get(ui, set()):
+                    continue
+                m_inns = class_to_inns.get(ui, set())
+                if not m_inns or len(m_inns) > MAX_INN_PER_CLASS:
+                    continue
+                inter = a_inns & m_inns
+                if len(inter) >= 2 and (len(inter) / len(a_inns) >= 0.75) and (len(inter) / len(m_inns) >= 0.50):
+                    overlap_aligned_atcs[ui].add(atc_code)
+
+    # Apply ATC enrichment & targeted denoising
+    atc_aligned_class_uis: set[str] = set(strict_aligned_atcs.keys()) | set(overlap_aligned_atcs.keys())
+    denoised_removals: dict[str, list[str]] = {}
+
+    for ui in sorted(atc_aligned_class_uis):
+        s_codes = strict_aligned_atcs.get(ui, set())
+        o_codes = overlap_aligned_atcs.get(ui, set())
+        all_codes = s_codes | o_codes
+        union_atc_inns: set[str] = set()
+        for c in all_codes:
+            union_atc_inns.update(atc_group_inns[c])
+
+        if not union_atc_inns:
+            continue
+        atc_alignment_count += 1
+        existing_inns = set(class_to_inns.get(ui, set()))
+        coverage_ratio = (len(existing_inns & union_atc_inns) / len(existing_inns)) if existing_inns else 1.0
+
+        # Only apply strict denoising when aligned ATC covers >= 45% of existing MeSH PA members
+        # (or the existing class is sparse <= 6), OR unconditionally for structural `chemical_tree`
+        # classes (which are admitted ONLY via clinical WHO ATC alignment — e.g. D018942 Macrolides -> J01FA
+        # without ivermectin/tacrolimus/everolimus, D006846 Hydrocarbons, Halogenated -> N01AB without rosuvastatin).
+        is_chemical_tree_class = class_kind.get(ui) == "chemical_tree"
+        can_strict_denoise = bool(s_codes) and (is_chemical_tree_class or len(existing_inns) <= 6 or coverage_ratio >= 0.45)
+
+        if can_strict_denoise:
+            # Strict canonical ATC match: enrich missing members AND prune biochemical off-target noise
+            kept: set[str] = set(union_atc_inns)
+            removed: list[str] = []
+            aligned_prefixes = set(all_codes)
+            union_inn_names = set(union_atc_inns)
+            for inn in existing_inns - union_atc_inns:
+                inn_atc5 = bdpm_inns[inn]["atc5"]
+                if not inn_atc5:
+                    # Only keep uncoded drugs in small classes; drop uncoded noise (e.g. boldine) from large ATC-covered classes,
+                    # and on low-coverage structural chemical_tree classes (e.g. D006846 N01AB) require a shared WHO INN stem.
+                    if is_chemical_tree_class and coverage_ratio < 0.45:
+                        inn_stem = _extract_who_inn_stem(inn)
+                        union_stems = {_extract_who_inn_stem(u) for u in union_atc_inns} - {""}
+                        if inn_stem and inn_stem in union_stems:
+                            kept.add(inn)
+                        else:
+                            removed.append(inn)
+                    elif len(union_atc_inns) < 8:
+                        kept.add(inn)
+                    else:
+                        removed.append(inn)
+                    continue
+                # Keep if inn shares any aligned ATC2/ATC3/ATC4 prefix
+                if any((c[:5] in aligned_prefixes or c[:4] in aligned_prefixes or c[:3] in aligned_prefixes) for c in inn_atc5):
+                    kept.add(inn)
+                    continue
+                # Preserve genuine multi-organ target agents in non-mechanistic dermatology catch-all (D11AH),
+                # osmotic diuretics ("diuresis"), OR derivative subclasses named after a substance already in this class
+                # (e.g. N02BA "Salicylic acid and derivatives" -> acetylsalicylic acid alongside salicylic acid S01BC08 in D000894)
+                inn_atc4_labels = [fold_norm(atc_labels.get(c[:5], {}).get("en", "")) for c in inn_atc5]
+                is_dermatology_catchall = any("agents for dermatitis" in lbl for lbl in inn_atc4_labels)
+                is_osmotic_diuretic = (ui == "D004232") and any("diuresis" in lbl for lbl in inn_atc4_labels)
+                is_named_derivative_of_member = any(
+                    lbl.endswith(" and derivatives") and lbl[:-16].strip() in union_inn_names
+                    for lbl in inn_atc4_labels
+                )
+                if (is_dermatology_catchall and ui in therapeutic_pa_uis) or is_osmotic_diuretic or is_named_derivative_of_member:
+                    kept.add(inn)
+                else:
+                    removed.append(inn)
+            class_to_inns[ui] = kept
+            if removed:
+                denoised_removals[ui] = sorted(removed)
+        else:
+            class_to_inns[ui].update(union_atc_inns)
+
+        if ui in therapeutic_pa_uis:
+            class_kind[ui] = "pharmacological_action"
+
+    # Re-apply PA parent-child roll-up for multi-subtype parent classes (e.g. D006633 Histamine Antagonists
+    # uniting cleaned D006634 H1 + D006635 H2 so R06A H1 alignment never wipes out A02BA H2 cimetidine/famotidine).
+    for parent_ui, children in pa_children.items():
+        if parent_ui not in therapeutic_pa_uis:
+            continue
+        populated_children = [ch for ch in children if ch in class_to_inns and len(class_to_inns[ch]) > 0]
+        if len(populated_children) >= 2:
+            for ch in populated_children:
+                # Only roll up children that are genuine subtype specializations (not distinct mechanism like Factor Xa under Antithrombins)
+                if ch in strict_aligned_atcs and parent_ui in strict_aligned_atcs and (strict_aligned_atcs[ch] != strict_aligned_atcs[parent_ui]):
+                    class_to_inns[parent_ui].update(class_to_inns[ch])
+                elif ch in class_to_inns and parent_ui in strict_aligned_atcs and ch not in strict_aligned_atcs:
+                    class_to_inns[parent_ui].update(class_to_inns[ch])
+
+    # Precompute strict ATC prefix ownership map (used by both Stage B1b and Stage B2)
+    atc_prefix_strict_owners: dict[str, set[str]] = defaultdict(set)
+    for owner_ui, codes in strict_aligned_atcs.items():
+        for c in codes:
+            if len(c) in (3, 4, 5):
+                atc_prefix_strict_owners[c].add(owner_ui)
+
+    # --------------------------------------------------------------------------
+    # Stage B1b: Intra-ATC4 WHO INN Mechanistic Stem Completion for Sparse Recent Classes
+    # Example: D065128 (Endothelin Receptor Antagonists) has bosentan (C02KX01, stem "-sentan") ->
+    # recovers ambrisentan (C02KX02) from C02KX WITHOUT pulling riociguat/sotatercept!
+    # Guards:
+    #   - NEVER complete inside catch-all "Other ..." / *X buckets (e.g. N06AX -> prevents vortioxetine in SNRIs)
+    #   - NEVER complete from an ATC4/ATC3/ATC2 strictly owned by a DIFFERENT disjoint MeSH class
+    #     (e.g. J02AC Antifungals -> prevents triazole antifungals flooding D014344 Trypanocidal Agents)
+    # --------------------------------------------------------------------------
+    bdpm_by_atc4: dict[str, set[str]] = defaultdict(set)
+    for inn, meta in bdpm_inns.items():
+        if inn in merged_dup_inns:
+            continue
+        for c in meta["atc5"]:
+            bdpm_by_atc4[c[:5]].add(inn)
+
+    stem_completed_count = 0
+    for ui in list(class_to_inns.keys()):
+        if ui not in therapeutic_pa_uis:
+            continue
+        inns = class_to_inns[ui]
+        if not (1 <= len(inns) <= 3):
+            continue
+        additions: set[str] = set()
+        for inn in list(inns):
+            stem = _extract_who_inn_stem(inn)
+            if not stem or stem in ("mab", "cept", "nib"):
+                continue  # too broad across mechanisms (monoclonal antibodies / generic kinase inhibitors)
+            for c in bdpm_inns[inn]["atc5"]:
+                a4 = c[:5]
+                a4_label_low = fold_norm(atc_labels.get(a4, {}).get("en", ""))
+                # Guard 1: skip catch-all "Other ..." / *X heterogeneous buckets (e.g. N06AX Other antidepressants)
+                if a4_label_low.startswith("other ") or "various" in a4_label_low or (a4.endswith("X") and "other" in a4_label_low):
+                    continue
+                # Guard 2: skip ATC4 owned by a DIFFERENT disjoint pharmacological class (e.g. J02AC owned by Antifungals D000935)
+                disjoint_owners = (
+                    atc_prefix_strict_owners.get(c[:5], set())
+                    | atc_prefix_strict_owners.get(c[:4], set())
+                    | atc_prefix_strict_owners.get(c[:3], set())
+                ) - {ui}
+                if disjoint_owners:
+                    continue
+                for sibling in bdpm_by_atc4.get(a4, set()):
+                    if sibling not in inns and _extract_who_inn_stem(sibling) == stem:
+                        additions.add(sibling)
+        if additions:
+            class_to_inns[ui].update(additions)
+            stem_completed_count += 1
+
+    # --------------------------------------------------------------------------
+    # Stage B2: Generalized Pharmacological Polarity & ATC Coherence Denoising
+    # Runs across ALL therapeutic PA classes (zero hardcoded drug names).
+    # --------------------------------------------------------------------------
+    polarity_pruned = 0
+    coherence_pruned = 0
+    parent_outlier_drops: dict[str, set[str]] = defaultdict(set)
+
+    for ui in list(class_to_inns.keys()):
+        if ui not in therapeutic_pa_uis:
+            continue
+        inns = class_to_inns[ui]
+        if len(inns) > MAX_INN_PER_CLASS or not inns:
+            continue
+        label_low = (pa_class_names.get(ui) or desc_names.get(ui) or "").lower()
+        is_agonist_class = (
+            ("agonist" in label_low or "mimetic" in label_low)
+            and "antagonist" not in label_low
+            and "lytic" not in label_low
+        )
+        is_antagonist_class = any(w in label_low for w in ("antagonist", "blocker", "inhibitor")) and "agonist" not in label_low
+        is_bronchodilator_class = "bronchodilator" in label_low
+        is_steroid_allowed_class = any(
+            w in label_low for w in ("glucocorticoid", "corticosteroid", "steroid", "hormone", "anti-inflammatory", "immunosuppress", "anti-asthmatic")
+        )
+
+        # B2-1: Agonist <-> Antagonist polarity guard + Glucocorticoids excluded from Bronchodilators
+        to_drop: set[str] = set()
+        for inn in inns:
+            atc5_list = bdpm_inns[inn]["atc5"]
+            if not atc5_list:
+                continue
+            atc_desc_text = " | ".join(
+                fold_norm(atc_labels.get(c[:5], {}).get("en", "")) + " " + fold_norm(atc_labels.get(c[:4], {}).get("en", ""))
+                for c in atc5_list
+            )
+            if is_agonist_class and any(w in atc_desc_text for w in ("blocking agents", "blocker", "antagonist")) and "agonist" not in atc_desc_text:
+                to_drop.add(inn)
+                polarity_pruned += 1
+                continue
+            if is_antagonist_class and "agonist" in atc_desc_text and not any(w in atc_desc_text for w in ("antagonist", "blocker", "inhibitor")):
+                to_drop.add(inn)
+                polarity_pruned += 1
+                continue
+            if is_bronchodilator_class and not is_steroid_allowed_class:
+                atc4_lbls = [fold_norm(atc_labels.get(c[:5], {}).get("en", "")) for c in atc5_list]
+                if atc4_lbls and all("glucocorticoid" in lbl or "corticosteroid" in lbl for lbl in atc4_lbls):
+                    to_drop.add(inn)
+                    coherence_pruned += 1
+                    continue
+
+        if to_drop:
+            inns.difference_update(to_drop)
+            denoised_removals.setdefault(ui, []).extend(sorted(to_drop))
+
+        # B2-2: Dominant ATC1 chapter & cross-class singleton outlier pruning for non-strictly-aligned PA classes
+        if ui in strict_aligned_atcs:
+            continue
+        coded = [inn for inn in inns if bdpm_inns[inn]["atc5"]]
+        if len(coded) < 5:
+            continue
+
+        ch1_counts: dict[str, int] = defaultdict(int)
+        atc3_counts: dict[str, int] = defaultdict(int)
+        for inn in coded:
+            for ch1 in {c[:1] for c in bdpm_inns[inn]["atc5"]}:
+                ch1_counts[ch1] += 1
+            for ch3 in {c[:4] for c in bdpm_inns[inn]["atc5"]}:
+                atc3_counts[ch3] += 1
+
+        top_ch1, top_ch1_n = max(ch1_counts.items(), key=lambda x: x[1])
+        dom_ch1_ratio = top_ch1_n / len(coded)
+        # Topical/ophthalmic/gynecologic route-equivalent chapters allowed when systemic anti-infective/dermatologic/cardio/respiratory/MSK class is dominant
+        route_equiv_chapters: set[str] = {top_ch1}
+        if top_ch1 in ("J", "D"):
+            route_equiv_chapters.update({"J", "D", "A", "G", "S", "R"})
+        elif top_ch1 in ("M", "H", "R"):
+            route_equiv_chapters.update({"M", "H", "R", "D", "S", "A", "G"})
+        elif top_ch1 == "C":
+            route_equiv_chapters.update({"C", "S"})
+
+        # Identify well-represented ATC3 pharmacological subgroups (>= 2 members inside this class)
+        major_atc3s = {ch3 for ch3, cnt in atc3_counts.items() if cnt >= 2}
+        major_atc3_coverage = sum(1 for inn in coded if any(c[:4] in major_atc3s for c in bdpm_inns[inn]["atc5"])) / len(coded)
+
+        outlier_drop: set[str] = set()
+        for inn in list(inns):
+            codes = bdpm_inns[inn]["atc5"]
+            if not codes:
+                # Drop uncoded non-therapeutic/botanical outliers in high-coverage ATC classes (e.g. sodium thiosulfate in Antitubercular Agents)
+                if len(coded) / max(1, len(inns)) >= 0.80 and len(coded) >= 6:
+                    # Keep well-known uncoded co-drugs (carbidopa/benserazide in Anti-Dyskinesia) if their SCR/desc maps into the same NLM class directly
+                    # Only prune inorganic/salt/botanical outliers lacking ATC5
+                    if " " in inn:
+                        outlier_drop.add(inn)
+                continue
+
+            mol_ch1s = {c[:1] for c in codes}
+            # Rule 1: Off-chapter outlier when class has >= 72% dominance in a single ATC1 chapter.
+            # Keep only if molecule belongs directly to top_ch1 OR all of its chapters stay within route-equivalent chapters
+            # (prevents systemic immunosuppressants like ciclosporin [L04AD01, S01XA18] from sneaking into Antifungals via S01XA).
+            if dom_ch1_ratio >= 0.72 and top_ch1_n >= 4 and (top_ch1 not in mol_ch1s) and not (mol_ch1s <= route_equiv_chapters):
+                outlier_drop.add(inn)
+                continue
+
+            # Rule 2: Within-chapter cross-class singleton intruder (e.g. losartan C09CA, felodipine C08CA, cicletanine C03BX in Anti-Arrhythmia Agents)
+            if len(coded) >= 8 and major_atc3_coverage >= 0.65:
+                mol_atc3s = {c[:4] for c in codes}
+                if not (mol_atc3s & major_atc3s):
+                    # Check if molecule's ATC4/ATC3/ATC2 prefix is strictly owned by a DIFFERENT disjoint pharmacological class
+                    is_owned_elsewhere = any(
+                        bool(
+                            (atc_prefix_strict_owners.get(c[:5], set())
+                             | atc_prefix_strict_owners.get(c[:4], set())
+                             | atc_prefix_strict_owners.get(c[:3], set())) - {ui}
+                        )
+                        for c in codes
+                    )
+                    atc3_lbls = [fold_norm(atc_labels.get(c[:4], {}).get("en", "")) for c in codes]
+                    has_direct_cardiac_role = any("direct cardiac" in lbl for lbl in atc3_lbls)
+                    if is_owned_elsewhere and not has_direct_cardiac_role:
+                        outlier_drop.add(inn)
+
+        if outlier_drop:
+            inns.difference_update(outlier_drop)
+            parent_outlier_drops[ui].update(outlier_drop)
+            coherence_pruned += len(outlier_drop)
+            denoised_removals.setdefault(ui, []).extend(sorted(outlier_drop))
+
+    # Stage B2-3: Poly-hierarchy-safe parent -> child outlier propagation
+    # Because MeSH is a multi-parent DAG (e.g. PCSK9 Inhibitors D000091362 is under both Antimetabolites [L]
+    # and Anticholesteremic Agents [C]), propagate a parent's outlier drop ONLY when:
+    #   (1) parent and child share the SAME dominant ATC1 chapter (e.g. D000995 [J] -> D000904 [J]), AND
+    #   (2) the dropped molecule does NOT belong to the child's dominant ATC1 chapter (e.g. mycophenolic acid [L] != [J]).
+    def _dominant_atc1(inns_set: set[str], min_ratio: float = 0.60) -> str:
+        coded_items = [item for item in sorted(inns_set) if bdpm_inns[item]["atc5"]]
+        if not coded_items:
+            return ""
+        counts: dict[str, int] = defaultdict(int)
+        for item in coded_items:
+            for ch1 in {c[:1] for c in bdpm_inns[item]["atc5"]}:
+                counts[ch1] += 1
+        top_ch, top_cnt = max(counts.items(), key=lambda x: (x[1], x[0]))
+        return top_ch if (top_cnt / len(coded_items)) >= min_ratio else ""
+
+    for parent_ui, dropped_inns in parent_outlier_drops.items():
+        parent_dom_ch1 = _dominant_atc1(class_to_inns.get(parent_ui, set()))
+        if not parent_dom_ch1:
+            continue
+        for child_ui in pa_children.get(parent_ui, set()):
+            if child_ui not in class_to_inns:
+                continue
+            child_inns = class_to_inns[child_ui]
+            child_dom_ch1 = _dominant_atc1(child_inns)
+            if not child_dom_ch1 or child_dom_ch1 != parent_dom_ch1:
+                continue
+            child_removed = {
+                inn for inn in (child_inns & dropped_inns)
+                if child_dom_ch1 not in {c[:1] for c in bdpm_inns[inn]["atc5"]}
+            }
+            if child_removed and len(child_inns - child_removed) >= 1:
+                child_inns.difference_update(child_removed)
+                coherence_pruned += len(child_removed)
+                denoised_removals.setdefault(child_ui, []).extend(sorted(child_removed))
+
+    # Stage B2-4: Preserve cleaned direct receptor/subtype child roll-ups into parent PA classes
+    # Receptor antagonists span multiple organ systems/ATC1 chapters (e.g. D000317 Adrenergic alpha-Antagonists
+    # must retain D058668 G04CA urologic alpha-1 blockers; D012702 Serotonin Antagonists must retain D058831
+    # A04AA 5-HT3 antiemetics; D006633 Histamine Antagonists must retain D006634 H1 + D006635 H2).
+    # Restrict strictly to direct PA children whose label tokens subsume all parent label tokens (true subtype).
+    def _class_label_tokens(ui_code: str) -> set[str]:
+        raw_lbl = (pa_class_names.get(ui_code) or desc_names.get(ui_code) or "").lower()
+        return {tok for tok in re.findall(r"[a-z]+", raw_lbl) if tok not in {"agents", "receptor", "receptors"}}
+
+    for parent_ui, children in pa_children.items():
+        if parent_ui not in therapeutic_pa_uis or parent_ui not in class_to_inns:
+            continue
+        parent_tokens = _class_label_tokens(parent_ui)
+        if len(parent_tokens) < 2:
+            continue
+        for child_ui in children:
+            if child_ui not in therapeutic_pa_uis or child_ui not in class_to_inns:
+                continue
+            child_inns = class_to_inns[child_ui]
+            if not child_inns:
+                continue
+            child_tokens = _class_label_tokens(child_ui)
+            if parent_tokens <= child_tokens:
+                class_to_inns[parent_ui].update(child_inns)
+
+    # --------------------------------------------------------------------------
+    # Stage C: Cytokine Target Inhibitors (WHO ATC L04AC x NLM Note/ScopeNote -> Interleukin-<N>)
+    # Strictly restricted to WHO ATC L04AC (Interleukin inhibitors) — NEVER merges L03AC agonists (e.g. aldesleukin).
+    # --------------------------------------------------------------------------
+    il_note_re = re.compile(r"\b(?:interleukin|il)[-\s]?(\d+)(?![0-9])", re.IGNORECASE)
+    cytokine_inhibitor_inns: dict[str, set[str]] = defaultdict(set)
+    for inn, meta in bdpm_inns.items():
+        if not any(c.startswith("L04AC") for c in meta["atc5"]):
+            continue
+        ruis = inn_to_mesh_records.get(inn, set())
+        combined_notes = " ".join(record_notes.get(r, "") for r in ruis)
+        if not combined_notes:
+            continue
+        norm_notes = combined_notes.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-")
+        for il_num in set(il_note_re.findall(norm_notes)):
+            target_ui = interleukin_ui_by_num.get(il_num)
+            if target_ui:
+                cytokine_inhibitor_inns[target_ui].add(inn)
+
+    for target_ui, l04ac_members in cytokine_inhibitor_inns.items():
+        # Overwrite completely so recombinant cytokine agonists (L03AC) from Tree-D never leak in
+        class_to_inns[target_ui] = set(l04ac_members)
+        class_kind[target_ui] = "cytokine_target_inhibitors"
+
+    # --------------------------------------------------------------------------
+    # Stage D: Build compact final artifact (clinical hygiene filter & size cap)
+    # Keep:
+    #   - All official NLM Pharmacological Action classes (1..MAX_INN_PER_CLASS)
+    #   - All cytokine_target_inhibitors classes (e.g. Interleukin-17, Interleukin-23, Interleukin-6)
+    #   - Structural chemical_tree classes ONLY when aligned with a clinical WHO ATC3/ATC4 class
+    #     (eliminates non-clinical organic-chemistry ring skeletons like Azetidines/Pyrazoles/Thiophenes)
+    # --------------------------------------------------------------------------
+    classes_out: dict[str, dict[str, Any]] = {}
+    excluded_superclasses: list[tuple[str, str, int]] = []
+    filtered_non_clinical_tree = 0
+
+    for class_ui in sorted(class_to_inns.keys()):
+        inns = sorted(class_to_inns[class_ui])
+        label_en = pa_class_names.get(class_ui) or desc_names.get(class_ui) or ""
+        if not label_en:
+            continue
+        if len(inns) > MAX_INN_PER_CLASS:
+            excluded_superclasses.append((class_ui, label_en, len(inns)))
+            continue
+        if len(inns) < MIN_INN_PER_CLASS:
+            continue
+        ctype = class_kind.get(class_ui, "pharmacological_action")
+        if ctype == "chemical_tree":
+            # Exclude vaccine biological super-category (D20.215.894*, e.g. D014612 Vaccines with 2 isolated toxoids)
+            class_trees = desc_trees.get(class_ui, [])
+            is_vaccine_tree = any(t.startswith("D20.215.894") for t in class_trees)
+            if is_vaccine_tree or class_ui not in atc_aligned_class_uis or len(inns) < 2:
+                filtered_non_clinical_tree += 1
+                continue
+
+        molecules_payload: list[dict[str, Any]] = []
+        class_atc4: set[str] = set()
+        for inn in inns:
+            meta = bdpm_inns[inn]
+            is_mono = len(meta["cisMonotherapy"]) > 0
+            atc5_list = sorted(meta["atc5"])
+            for c in atc5_list:
+                class_atc4.add(c[:5])
+            aliases = compute_safe_short_aliases(inn)
+            mol_entry: dict[str, Any] = {
+                "inn": inn,
+                "status": "monotherapy" if is_mono else "combination_only",
+            }
+            if atc5_list:
+                mol_entry["atc5"] = atc5_list
+            if aliases:
+                mol_entry["aliases"] = aliases
+            molecules_payload.append(mol_entry)
+
+        classes_out[class_ui] = {
+            "meshUi": class_ui,
+            "meshLabel": label_en,
+            "classType": ctype,
+            "atc4": sorted(class_atc4),
+            "molecules": molecules_payload,
+        }
+
+    now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    artifact = {
+        "schemaVersion": 1,
+        "scope": "FR_ANSM_BDPM",
+        "generatedAt": now_iso,
+        "freshnessMonth": now_iso[:7],
+        "sources": sources_meta,
+        "limits": {
+            "maxInnPerClass": MAX_INN_PER_CLASS,
+            "minInnPerClass": MIN_INN_PER_CLASS,
+        },
+        "stats": {
+            "totalClasses": len(classes_out),
+            "paClasses": sum(1 for c in classes_out.values() if c["classType"] == "pharmacological_action"),
+            "chemicalTreeClasses": sum(1 for c in classes_out.values() if c["classType"] == "chemical_tree"),
+            "cytokineTargetClasses": sum(1 for c in classes_out.values() if c["classType"] == "cytokine_target_inhibitors"),
+            "excludedSuperclassesCount": len(excluded_superclasses),
+            "uniqueMarketedInnsCovered": len({m["inn"] for c in classes_out.values() for m in c["molecules"]}),
+        },
+        "classes": classes_out,
+    }
+
+    audit_meta = {
+        "bdpmInnsMatchedToMesh": len(inn_to_mesh_records),
+        "bdpmInnsUnmatchedToMesh": len(unmatched_inns),
+        "meshJoinRatePercent": round(
+            100.0 * len(inn_to_mesh_records) / max(1, len(bdpm_inns)),
+            2,
+        ),
+        "atcAlignedClassesCount": atc_alignment_count,
+        "stemCompletedClassesCount": stem_completed_count,
+        "polarityPrunedCount": polarity_pruned,
+        "coherencePrunedCount": coherence_pruned,
+        "denoisedClassesCount": len(denoised_removals),
+        "filteredNonClinicalTreeClasses": filtered_non_clinical_tree,
+        "sampleUnmatchedInns": unmatched_inns[:30],
+        "excludedSuperclassesTop20": sorted(excluded_superclasses, key=lambda x: -x[2])[:20],
+    }
+    return artifact, audit_meta
+
+
+# ==============================================================================
+# STEP 4: Circuit-Breaker Validation (Schema + ASCII/INN + ±10% Drift + Golden Set)
+# ==============================================================================
+def run_circuit_breaker(
+    artifact: dict[str, Any],
+    golden_set_path: Path,
+    previous_artifact_path: Path | None = None,
+    max_drift_ratio: float = DEFAULT_MAX_DRIFT_RATIO,
+) -> list[str]:
+    errors: list[str] = []
+
+    # 1. Schema & required fields
+    for key in ("schemaVersion", "scope", "generatedAt", "freshnessMonth", "sources", "stats", "classes"):
+        if key not in artifact:
+            errors.append(f"[SCHEMA] Missing top-level key: {key}")
+    classes = artifact.get("classes", {})
+    if not isinstance(classes, dict) or len(classes) < 50:
+        errors.append(f"[SCHEMA] Unexpected classes count: {len(classes) if isinstance(classes, dict) else type(classes)}")
+        return errors
+
+    # 2. Hygiene checks on EVERY class and EVERY molecule (ASCII, no salts, no super-classes)
+    for ui, entry in classes.items():
+        if not re.match(r"^D\d{6,}$", ui):
+            errors.append(f"[HYGIENE] Invalid MeSH UI key: {ui}")
+        mols = entry.get("molecules", [])
+        if not mols or len(mols) > MAX_INN_PER_CLASS:
+            errors.append(f"[HYGIENE] Class {ui} ({entry.get('meshLabel')}) violates size cap: {len(mols)}")
+        seen_inns: set[str] = set()
+        is_cytokine_inhib_class = entry.get("classType") == "cytokine_target_inhibitors"
+        for m in mols:
+            inn = m.get("inn", "")
+            if not inn or len(inn) < 4 or NON_ASCII_RE.search(inn) or not ASCII_INN_RE.match(inn):
+                errors.append(f"[HYGIENE] Non-ASCII, too short (<4) or invalid INN in {ui}: {inn!r}")
+            if inn in NON_CLINICAL_GENERIC_TOKENS or LATIN_BOTANICAL_OR_EXCIPIENT_RE.search(inn):
+                errors.append(f"[HYGIENE] Generic/truncated/botanical/excipient token in {ui}: {inn!r}")
+            if "(" in inn or ")" in inn:
+                errors.append(f"[HYGIENE] Parenthetical/polymer fragment in {ui}: {inn!r}")
+            if inn in seen_inns:
+                errors.append(f"[HYGIENE] Duplicate INN in {ui}: {inn!r}")
+            seen_inns.add(inn)
+            tokens = inn.split()
+            is_inorganic_or_ester = (
+                tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS
+                and (len(tokens) == 2 or tokens[-1] in INORGANIC_ANION_WORDS)
+            )
+            if len(tokens) > 1 and (
+                (tokens[-1] in CHEMICAL_SALT_WORDS and tokens[-1] != "acid" and not is_inorganic_or_ester)
+                or tokens[0] in LEADING_COUNTERION_WORDS
+                or tokens[-1].endswith("hydrate")
+            ):
+                errors.append(f"[HYGIENE] Residual chemical salt/hydrate/counter-ion in {ui}: {inn!r}")
+            if is_cytokine_inhib_class:
+                m_atc5 = m.get("atc5", [])
+                if not any(isinstance(c, str) and c.startswith("L04AC") for c in m_atc5):
+                    errors.append(f"[HYGIENE] Non-L04AC molecule {inn!r} (atc5={m_atc5}) in cytokine_target_inhibitors class {ui}")
+            if m.get("status") not in ("monotherapy", "combination_only"):
+                errors.append(f"[HYGIENE] Invalid status in {ui}/{inn}: {m.get('status')!r}")
+            for alias in m.get("aliases", []):
+                if NON_ASCII_RE.search(alias) or not ASCII_INN_RE.match(alias) or len(alias) < 6:
+                    errors.append(f"[HYGIENE] Invalid alias in {ui}/{inn}: {alias!r}")
+
+    # 3. Volumetric drift guard (±10% vs previous snapshot if present)
+    if previous_artifact_path and previous_artifact_path.exists():
+        prev = json.loads(previous_artifact_path.read_text(encoding="utf-8"))
+        prev_classes = len(prev.get("classes", {}))
+        curr_classes = len(classes)
+        if prev_classes > 0:
+            drift = abs(curr_classes - prev_classes) / prev_classes
+            if drift > max_drift_ratio:
+                errors.append(
+                    f"[DRIFT] Class count drifted by {drift:.1%} ({prev_classes} -> {curr_classes}, max {max_drift_ratio:.0%})"
+                )
+        prev_inns = int(prev.get("stats", {}).get("uniqueMarketedInnsCovered", 0))
+        curr_inns = int(artifact.get("stats", {}).get("uniqueMarketedInnsCovered", 0))
+        if prev_inns > 0:
+            inn_drift = abs(curr_inns - prev_inns) / prev_inns
+            if inn_drift > max_drift_ratio:
+                errors.append(
+                    f"[DRIFT] Covered INN count drifted by {inn_drift:.1%} ({prev_inns} -> {curr_inns}, max {max_drift_ratio:.0%})"
+                )
+
+    # 4. Golden Set sentinel classes
+    if golden_set_path.exists():
+        golden = json.loads(golden_set_path.read_text(encoding="utf-8"))
+        for rule in golden.get("sentinels", []):
+            ui = rule["meshUi"]
+            label = rule.get("name", ui)
+            entry = classes.get(ui)
+            if rule.get("mustBeExcludedAsSuperclass") or rule.get("mustBeExcluded"):
+                if entry is not None:
+                    reason = "super-class (> 35 INNs)" if rule.get("mustBeExcludedAsSuperclass") else "non-therapeutic / excluded class"
+                    errors.append(f"[GOLDEN] Class {ui} ({label}) should be excluded ({reason})")
+                continue
+            if entry is None:
+                errors.append(f"[GOLDEN] Missing sentinel class {ui} ({label})")
+                continue
+            inns = {m["inn"] for m in entry["molecules"]}
+            aliases_map = {m["inn"]: set(m.get("aliases", [])) for m in entry["molecules"]}
+            for req_inn in rule.get("mustInclude", []):
+                if req_inn not in inns:
+                    errors.append(f"[GOLDEN] {ui} ({label}) missing required INN: {req_inn!r} (got {sorted(inns)})")
+            for forb_inn in rule.get("mustExclude", []):
+                if forb_inn in inns:
+                    errors.append(f"[GOLDEN] {ui} ({label}) contains forbidden INN: {forb_inn!r}")
+            if "exactInns" in rule:
+                expected = set(rule["exactInns"])
+                if inns != expected:
+                    errors.append(
+                        f"[GOLDEN] {ui} ({label}) exact INN mismatch: expected {sorted(expected)}, got {sorted(inns)}"
+                    )
+            for inn_key, expected_aliases in rule.get("expectedAliases", {}).items():
+                actual_aliases = aliases_map.get(inn_key, set())
+                for ea in expected_aliases:
+                    if ea not in actual_aliases:
+                        errors.append(
+                            f"[GOLDEN] {ui} ({label}) missing expected alias {ea!r} on {inn_key!r} (got {sorted(actual_aliases)})"
+                        )
+            if "minCount" in rule and len(inns) < rule["minCount"]:
+                errors.append(f"[GOLDEN] {ui} ({label}) has {len(inns)} INNs (< minCount {rule['minCount']})")
+            if "maxCount" in rule and len(inns) > rule["maxCount"]:
+                errors.append(f"[GOLDEN] {ui} ({label}) has {len(inns)} INNs (> maxCount {rule['maxCount']})")
+
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build & audit ANSM/BDPM × NLM MeSH pharmacological INN index.")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("src/data/bdpm-mesh-inn-index.json"),
+        help="Output JSON path",
+    )
+    parser.add_argument(
+        "--golden-set",
+        type=Path,
+        default=Path("scripts/pharma/golden_set.json"),
+        help="Golden set JSON path",
+    )
+    parser.add_argument(
+        "--previous",
+        type=Path,
+        default=None,
+        help="Previous snapshot JSON for ±10%% volumetric drift check",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("scripts/pharma/.cache"),
+        help="Local cache directory for downloaded source files",
+    )
+    parser.add_argument("--no-cache", action="store_true", help="Disable local cache")
+    parser.add_argument("--refresh", action="store_true", help="Force re-download of all source files")
+    parser.add_argument("--mesh-year", type=int, default=None, help="Explicit NLM MeSH XML year (e.g. 2026)")
+    parser.add_argument("--skip-golden", action="store_true", help="Skip Golden Set assertions (for initial exploration)")
+    parser.add_argument("--audit-report", action="store_true", help="Print detailed coverage audit report")
+    args = parser.parse_args()
+
+    cache_dir = None if args.no_cache else args.cache_dir
+
+    print("[1/5] Discovering official source versions...", flush=True)
+    atc_ver, atc_date = discover_latest_smt_version("terminologie-atc", cache_dir, args.refresh)
+    sms_ver, sms_date = discover_latest_smt_version("terminologie-sms", cache_dir, args.refresh)
+    mesh_year = discover_nlm_mesh_year(args.mesh_year, cache_dir, args.refresh)
+    print(f"      ANS SMT ATC={atc_ver}, SMS={sms_ver}, NLM MeSH={mesh_year}", flush=True)
+
+    print("[2/5] Loading ANSM/BDPM active marketed specialties...", flush=True)
+    bdpm_substances, bdpm_stats = load_bdpm_active_substances(cache_dir, args.refresh)
+    print(
+        f"      BDPM: {bdpm_stats['marketedCisWithActivePresentation']} active marketed CIS -> "
+        f"{bdpm_stats['distinctFrSubstances']} distinct FR substances "
+        f"({bdpm_stats['monotherapyFrSubstances']} mono, {bdpm_stats['combinationOnlyFrSubstances']} combo-only)",
+        flush=True,
+    )
+
+    print("[3/5] Loading ANS SMT WHO ATC + EMA SMS (FR -> English WHO INN)...", flush=True)
+    atc_data = load_smt_atc(atc_ver, cache_dir, args.refresh)
+    sms_data = load_smt_sms(sms_ver, cache_dir, args.refresh)
+    bdpm_inns, join_stats = resolve_bdpm_to_english_inn(bdpm_substances, atc_data, sms_data)
+    print(
+        f"      Joined: {join_stats['distinctEnglishInns']} distinct English INNs "
+        f"({join_stats['joinRatePercent']}% of BDPM FR substances)",
+        flush=True,
+    )
+
+    print(f"[4/5] Loading NLM MeSH XML {mesh_year} (pa + desc + supp) & intersecting...", flush=True)
+    nlm_data = load_nlm_mesh_classes(mesh_year, cache_dir, args.refresh)
+    sources_meta = {
+        "bdpm": {
+            "url": BDPM_BASE_URL,
+            "files": ["CIS_bdpm.txt", "CIS_CIP_bdpm.txt", "CIS_COMPO_bdpm.txt"],
+        },
+        "ansSmtAtc": {"terminologyId": "terminologie-atc", "version": atc_ver, "publishedDate": atc_date},
+        "ansSmtSms": {"terminologyId": "terminologie-sms", "version": sms_ver, "publishedDate": sms_date},
+        "nlmMesh": {
+            "year": mesh_year,
+            "url": NLM_XML_BASE_URL,
+            "files": [f"pa{mesh_year}.xml", f"desc{mesh_year}.gz", f"supp{mesh_year}.gz"],
+        },
+    }
+    artifact, audit_meta = build_index(bdpm_inns, atc_data, nlm_data, sources_meta)
+
+    compact_json = json.dumps(artifact, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    gzipped_json = gzip.compress(compact_json, compresslevel=9)
+    print(
+        f"      Built: {artifact['stats']['totalClasses']} MeSH classes "
+        f"({artifact['stats']['paClasses']} PA, {artifact['stats']['chemicalTreeClasses']} tree, "
+        f"{artifact['stats']['cytokineTargetClasses']} cytokine), "
+        f"{artifact['stats']['uniqueMarketedInnsCovered']} covered INNs, "
+        f"raw={len(compact_json):,} B, gzip={len(gzipped_json):,} B",
+        flush=True,
+    )
+
+    print("[5/5] Running circuit-breaker validation...", flush=True)
+    golden_path = Path("__none__") if args.skip_golden else args.golden_set
+    errors = run_circuit_breaker(artifact, golden_path, args.previous)
+
+    if args.audit_report:
+        print("\n================ AUDIT SUMMARY ================")
+        print(json.dumps({
+            "bdpm": bdpm_stats,
+            "frToInnJoin": join_stats,
+            "meshIntersection": audit_meta,
+            "artifactStats": artifact["stats"],
+            "rawBytes": len(compact_json),
+            "gzipBytes": len(gzipped_json),
+        }, ensure_ascii=False, indent=2))
+
+    if errors:
+        print(f"\n[CIRCUIT-BREAKER FAILED] {len(errors)} error(s):", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_bytes(compact_json)
+    print(f"[OK] Circuit-breaker passed. Artifact written to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

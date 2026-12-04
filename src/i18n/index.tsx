@@ -135,8 +135,23 @@ export interface TranslationDictionary {
     readonly patchStabilizedBadge: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
+    readonly openOnPubMedBtn: string;
+    readonly pubmedUrlTooLongWarning: string;
     readonly saveBtn: string;
     readonly savedBtn: string;
+    readonly pharmaDrawerTitle: string;
+    readonly pharmaCytokineDrawerTitle: string;
+    readonly pharmaSelectedSummary: string;
+    readonly pharmaSelectAllBtn: string;
+    readonly pharmaClearAllBtn: string;
+    readonly pharmaCombinationOnlyBadge: string;
+    readonly pharmaAlreadyInAxisBadge: string;
+    readonly pharmaCustomBadge: string;
+    readonly pharmaCustomInputPlaceholder: string;
+    readonly pharmaCustomAddBtn: string;
+    readonly pharmaSnapshotTraceBadge: string;
+    readonly pharmaSnapshotStaleWarning: string;
+    readonly pharmaScopeHint: string;
     readonly applyEditedQueryBtn: string;
     readonly rerunAiAuditBtn: string;
     readonly rerunningAiAuditBtn: string;
@@ -635,8 +650,23 @@ export const frDictionary: TranslationDictionary = {
     patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
+    openOnPubMedBtn: 'Ouvrir sur PubMed',
+    pubmedUrlTooLongWarning: 'Équation trop longue pour un lien URL PubMed (> 3 800 car. encodés) : utilisez « Copier l\'équation » puis collez-la directement dans PubMed.',
     saveBtn: 'Sauvegarder',
     savedBtn: 'Sauvegardé',
+    pharmaDrawerTitle: 'DCI commercialisées en France (ANSM/BDPM)',
+    pharmaCytokineDrawerTitle: 'Inhibiteurs de cette cible (L04AC) commercialisés en France',
+    pharmaSelectedSummary: '{selected} / {total} sélectionnées',
+    pharmaSelectAllBtn: 'Tout sélectionner',
+    pharmaClearAllBtn: 'Tout décocher',
+    pharmaCombinationOnlyBadge: 'Association uniquement',
+    pharmaAlreadyInAxisBadge: 'Déjà dans l\'axe',
+    pharmaCustomBadge: 'Hors France',
+    pharmaCustomInputPlaceholder: 'Ajouter une DCI hors France (anglais, ex. edoxaban)...',
+    pharmaCustomAddBtn: '+ Ajouter',
+    pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
+    pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
     applyEditedQueryBtn: 'Recalculer le volume PubMed',
     rerunAiAuditBtn: 'Relancer l\'audit IA',
     rerunningAiAuditBtn: 'Audit IA en cours...',
@@ -1143,8 +1173,23 @@ export const enDictionary: TranslationDictionary = {
     patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
+    openOnPubMedBtn: 'Open in PubMed',
+    pubmedUrlTooLongWarning: 'Query too long for a direct PubMed URL (> 3,800 encoded chars): use "Copy Query" and paste it directly into PubMed.',
     saveBtn: 'Save',
     savedBtn: 'Saved',
+    pharmaDrawerTitle: 'INNs marketed in France (ANSM/BDPM)',
+    pharmaCytokineDrawerTitle: 'Inhibitors of this target (L04AC) marketed in France',
+    pharmaSelectedSummary: '{selected} / {total} selected',
+    pharmaSelectAllBtn: 'Select all',
+    pharmaClearAllBtn: 'Clear all',
+    pharmaCombinationOnlyBadge: 'Combination only',
+    pharmaAlreadyInAxisBadge: 'Already in axis',
+    pharmaCustomBadge: 'Outside France',
+    pharmaCustomInputPlaceholder: 'Add an INN outside France (English, e.g. edoxaban)...',
+    pharmaCustomAddBtn: '+ Add',
+    pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
+    pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
     applyEditedQueryBtn: 'Recalculate PubMed volume',
     rerunAiAuditBtn: 'Re-run AI audit',
     rerunningAiAuditBtn: 'Running AI audit...',

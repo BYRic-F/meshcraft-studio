@@ -6,7 +6,8 @@
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
 import type { StudyDesignType } from './localAiService';
-import type { PipelineSettings } from './multiAgentWorkflow';
+import type { MappedBlock, PipelineSettings } from './multiAgentWorkflow';
+import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
 import { isPecoExposureReview } from './prosperoService';
 
 export interface PrismaFlowData {
@@ -221,6 +222,103 @@ export function generatePrismaSummaryData(
   };
 }
 
+function buildPharmaExpansionMethodologyNote(
+  mappedBlocks?: readonly MappedBlock[],
+  locale: PrismaReportLocale = 'fr'
+): string {
+  if (!mappedBlocks || mappedBlocks.length === 0) {
+    return '';
+  }
+
+  const allExpandedInns: string[] = [];
+  const seenExpanded = new Set<string>();
+  const customTerms: string[] = [];
+  const seenCustom = new Set<string>();
+  const meshUis: string[] = [];
+  const seenUi = new Set<string>();
+  let snapshotDateRaw = '';
+
+  const collectTerms = (terms?: readonly string[]) => {
+    for (const t of terms ?? []) {
+      const clean = t.trim().toLowerCase();
+      if (clean && !seenExpanded.has(clean)) {
+        seenExpanded.add(clean);
+        allExpandedInns.push(clean);
+      }
+    }
+  };
+  const collectMeta = (meta?: {
+    readonly meshUi: string;
+    readonly scope: 'FR_BDPM';
+    readonly generatedAt: string;
+    readonly customTerms?: readonly string[];
+  }) => {
+    if (!meta) return;
+    if (meta.meshUi && !seenUi.has(meta.meshUi)) {
+      seenUi.add(meta.meshUi);
+      meshUis.push(meta.meshUi);
+    }
+    if (!snapshotDateRaw && meta.generatedAt) {
+      snapshotDateRaw = meta.generatedAt;
+    }
+    for (const ct of meta.customTerms ?? []) {
+      const clean = ct.trim().toLowerCase();
+      if (clean && !seenCustom.has(clean)) {
+        seenCustom.add(clean);
+        customTerms.push(clean);
+      }
+    }
+  };
+
+  for (const block of mappedBlocks) {
+    if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
+      for (const group of block.structuredAxis.groups) {
+        if (group.expandedInnTerms && group.expandedInnTerms.length > 0) {
+          collectTerms(group.expandedInnTerms);
+          collectMeta(group.innExpansionMeta);
+        }
+      }
+    }
+    if (block.expandedInnTerms && block.expandedInnTerms.length > 0) {
+      collectTerms(block.expandedInnTerms);
+      collectMeta(block.innExpansionMeta);
+    }
+  }
+
+  if (allExpandedInns.length === 0) {
+    return '';
+  }
+
+  const snapshotMonth = snapshotDateRaw
+    ? formatPharmaFreshnessMonth(snapshotDateRaw)
+    : locale === 'en'
+      ? 'undated snapshot'
+      : 'date non précisée';
+  const frInns = allExpandedInns.filter((t) => !seenCustom.has(t));
+
+  if (locale === 'en') {
+    const frPart =
+      frInns.length > 0
+        ? ` Pharmacological class expansion (ANSM/BDPM French marketed INN snapshot, ${snapshotMonth}${meshUis.length > 0 ? `, MeSH ${meshUis.join(', ')}` : ''}): exact free-text English INNs added inside the class OR block (${frInns.join(', ')}).`
+        : '';
+    const customPart =
+      customTerms.length > 0
+        ? ` Manual non-France INN additions: ${customTerms.join(', ')}.`
+        : '';
+    return `\n\nPharmacological class expansion (PRISMA-S transparency):${frPart}${customPart}`;
+  }
+
+  const frPart =
+    frInns.length > 0
+      ? ` En complément des descripteurs de classes pharmacologiques MeSH${meshUis.length > 0 ? ` (${meshUis.join(', ')})` : ''}, les dénominations communes internationales (DCI) en anglais correspondant aux spécialités commercialisées en France (référentiel officiel ANSM/BDPM, instantané ${snapshotMonth}) ont été ajoutées en texte libre exact ([tiab] / :ti,ab,kw, sans troncature) au sein du bloc OR de la classe : ${frInns.join(', ')}.`
+      : '';
+  const customPart =
+    customTerms.length > 0
+      ? ` Ajouts manuels complémentaires hors périmètre France : ${customTerms.join(', ')}.`
+      : '';
+  return `\n\nExpansion pharmacologique par DCI (traçabilité PRISMA-S) :${frPart}${customPart}`;
+}
+
 export function generateThesisMethodologyText(
   pico: { p: string; i: string; c: string; o: string; not?: string },
   pubmedQuery: string,
@@ -232,7 +330,8 @@ export function generateThesisMethodologyText(
   locale: PrismaReportLocale = 'fr',
   includedDesignCounts?: Partial<Record<StudyDesignType, number>>,
   prosperoId?: string,
-  settings?: PipelineSettings
+  settings?: PipelineSettings,
+  mappedBlocks?: readonly MappedBlock[]
 ): string {
   const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
@@ -443,6 +542,8 @@ export function generateThesisMethodologyText(
     robSectionLines.push('• Pour les revues systématiques : Grille AMSTAR 2.');
   }
 
+  const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
+
   return `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
 Protocole méthodologique : Standards PRISMA 2020 & Guide Cochrane
@@ -480,7 +581,7 @@ ${(exclusionCriteria && exclusionCriteria.length > 0)
 
 C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE
 ------------------------------------------------------------------------
-${databasesParagraph}
+${databasesParagraph}${pharmaExpansionNote}
 
 Équation de recherche PubMed :
 ${pubmedQuery}
@@ -551,6 +652,7 @@ export interface PrismaReportContextInput {
   readonly includedDesignCounts?: Partial<Record<StudyDesignType, number>>;
   readonly prosperoId?: string;
   readonly settings?: PipelineSettings;
+  readonly mappedBlocks?: readonly MappedBlock[];
 }
 
 export function generatePrismaReportText(
@@ -691,6 +793,7 @@ ${generateThesisMethodologyText(
     locale,
     context?.includedDesignCounts,
     cleanProsperoId || undefined,
-    context?.settings
+    context?.settings,
+    context?.mappedBlocks
   )}`;
 }
