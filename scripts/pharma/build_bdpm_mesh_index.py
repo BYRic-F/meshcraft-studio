@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -299,64 +300,232 @@ def discover_latest_smt_version(terminology_id: str, cache_dir: Path | None, ref
     return str(latest["versionInfo"]), str(latest.get("publishedDate", ""))
 
 
-def _probe_nlm_year_available(year: int, timeout: int = 15) -> bool:
-    """Checks via HTTP HEAD that pa{year}.xml, desc{year}.gz and supp{year}.gz all exist on NLM."""
-    for fname in (f"pa{year}.xml", f"desc{year}.gz", f"supp{year}.gz"):
-        req = urllib.request.Request(
-            f"{NLM_XML_BASE_URL}/{fname}",
-            method="HEAD",
-            headers={"User-Agent": USER_AGENT},
-        )
+GZIP_MAGIC = b"\x1f\x8b"
+HTML_PREFIXES = (b"<!doctype html", b"<html", b"<head", b"<body")
+
+NLM_PA_ROOTS = (b"<PharmacologicalActionSet",)
+NLM_DESC_ROOTS = (b"<DescriptorRecordSet",)
+NLM_SUPP_ROOTS = (b"<SupplementalRecordSet",)
+
+
+def _is_valid_xml_head(head: bytes, expected_roots: tuple[bytes, ...]) -> bool:
+    stripped = head.lstrip()
+    if not stripped:
+        return False
+    low = stripped[:64].lower()
+    if any(low.startswith(prefix) for prefix in HTML_PREFIXES):
+        return False
+    if stripped.startswith(b"<?xml"):
+        return True
+    return any(stripped.startswith(root) for root in expected_roots)
+
+
+def _classify_nlm_payload(
+    head: bytes,
+    *,
+    allow_gzip: bool,
+    expected_roots: tuple[bytes, ...],
+) -> str | None:
+    """
+    Validates the leading bytes of an NLM MeSH file.
+    Returns 'gzip' if valid gzip magic (when allow_gzip=True),
+    'xml' if valid uncompressed XML (<?xml or expected root, not HTML),
+    or None if invalid/HTML/empty.
+    """
+    if allow_gzip and head.startswith(GZIP_MAGIC):
+        return "gzip"
+    if _is_valid_xml_head(head, expected_roots):
+        return "xml"
+    return None
+
+
+def _probe_nlm_file(
+    url: str,
+    *,
+    allow_gzip: bool,
+    expected_roots: tuple[bytes, ...],
+    timeout: int = 20,
+) -> tuple[bool, str]:
+    """
+    Probes a single NLM MeSH URL by fetching its first 512 bytes (Range GET, closed immediately)
+    and verifying HTTP 200/206, non-HTML Content-Type, and valid gzip/XML magic bytes.
+    """
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Range": "bytes=0-511",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            content_type = str(resp.headers.get("Content-Type", ""))
+            head = resp.read(512)
+    except urllib.error.HTTPError as err:
+        content_type = str(err.headers.get("Content-Type", "")) if err.headers else ""
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                if getattr(resp, "status", 200) >= 400:
-                    return False
+            err_preview = err.read(120)
         except Exception:
+            err_preview = b""
+        return False, f"url={url} status={err.code} content_type={content_type!r} preview={err_preview!r}"
+    except Exception as err:
+        return False, f"url={url} error={type(err).__name__}: {err}"
+
+    if status not in (200, 206):
+        return False, f"url={url} status={status} content_type={content_type!r} preview={head[:120]!r}"
+    if "text/html" in content_type.lower():
+        return False, f"url={url} status={status} content_type={content_type!r} preview={head[:120]!r}"
+
+    kind = _classify_nlm_payload(head, allow_gzip=allow_gzip, expected_roots=expected_roots)
+    if kind is None:
+        return False, f"url={url} status={status} content_type={content_type!r} preview={head[:120]!r}"
+    return True, f"ok ({kind}, status={status})"
+
+
+def _probe_nlm_year_atomic(year: int, timeout: int = 20) -> tuple[bool, str]:
+    """
+    Atomically verifies that ALL 3 required NLM MeSH files for `year` (pa, desc, supp)
+    are HTTP 200/206 and carry valid XML/gzip leading bytes (not soft-404 HTML placeholders).
+    """
+    specs: list[tuple[str, bool, tuple[bytes, ...]]] = [
+        (f"pa{year}.xml", False, NLM_PA_ROOTS),
+        (f"desc{year}.gz", True, NLM_DESC_ROOTS),
+        (f"supp{year}.gz", True, NLM_SUPP_ROOTS),
+    ]
+    for fname, allow_gzip, expected_roots in specs:
+        ok, detail = _probe_nlm_file(
+            f"{NLM_XML_BASE_URL}/{fname}",
+            allow_gzip=allow_gzip,
+            expected_roots=expected_roots,
+            timeout=timeout,
+        )
+        if not ok:
+            return False, f"{fname}: {detail}"
+    return True, "ok"
+
+
+def _is_cached_nlm_year_valid(year: int, cache_dir: Path) -> bool:
+    specs: list[tuple[str, bool, tuple[bytes, ...]]] = [
+        (f"pa{year}.xml", False, NLM_PA_ROOTS),
+        (f"desc{year}.gz", True, NLM_DESC_ROOTS),
+        (f"supp{year}.gz", True, NLM_SUPP_ROOTS),
+    ]
+    for fname, allow_gzip, expected_roots in specs:
+        fpath = cache_dir / fname
+        if not fpath.exists():
+            return False
+        try:
+            with fpath.open("rb") as fh:
+                head = fh.read(512)
+        except OSError:
+            return False
+        if _classify_nlm_payload(head, allow_gzip=allow_gzip, expected_roots=expected_roots) is None:
             return False
     return True
 
 
+def download_nlm_validated(
+    url: str,
+    cache_path: Path | None,
+    *,
+    refresh: bool,
+    timeout: int,
+    allow_gzip: bool,
+    expected_roots: tuple[bytes, ...],
+) -> tuple[bytes, str]:
+    """
+    Downloads (or loads from cache) an NLM MeSH XML/gzip payload and validates its leading bytes.
+    If invalid (e.g. HTML error page or truncated placeholder), purges any cached file and raises
+    a descriptive RuntimeError with URL, Content-Type, and first-120-bytes preview.
+    """
+    if cache_path and cache_path.exists() and not refresh:
+        cached = cache_path.read_bytes()
+        kind = _classify_nlm_payload(cached[:512], allow_gzip=allow_gzip, expected_roots=expected_roots)
+        if kind is not None:
+            return cached, kind
+        print(
+            f"      [NLM cache] Purging invalid cached file {cache_path} (preview={cached[:120]!r})",
+            flush=True,
+        )
+        cache_path.unlink(missing_ok=True)
+
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = int(getattr(resp, "status", 200))
+        content_type = str(resp.headers.get("Content-Type", ""))
+        data = resp.read()
+
+    kind = _classify_nlm_payload(data[:512], allow_gzip=allow_gzip, expected_roots=expected_roots)
+    if status >= 400 or "text/html" in content_type.lower() or kind is None:
+        if cache_path and cache_path.exists():
+            cache_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Invalid NLM MeSH file from {url}: HTTP {status}, "
+            f"Content-Type={content_type!r}, preview={data[:120]!r}"
+        )
+
+    if cache_path:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_bytes(data)
+    return data, kind
+
+
+def open_nlm_xml_stream(
+    data: bytes,
+    *,
+    url: str,
+    cache_path: Path | None,
+    allow_gzip: bool,
+    expected_roots: tuple[bytes, ...],
+) -> io.BufferedIOBase | gzip.GzipFile:
+    """
+    Defensively opens an NLM MeSH XML stream: uses gzip if leading bytes are \\x1f\\x8b,
+    raw BytesIO if valid uncompressed XML, or purges cache and raises a descriptive error.
+    """
+    kind = _classify_nlm_payload(data[:512], allow_gzip=allow_gzip, expected_roots=expected_roots)
+    if kind == "gzip":
+        return gzip.GzipFile(fileobj=io.BytesIO(data))
+    if kind == "xml":
+        return io.BytesIO(data)
+    if cache_path and cache_path.exists():
+        cache_path.unlink(missing_ok=True)
+    raise RuntimeError(
+        f"Invalid NLM MeSH XML payload from {url} (not gzip and not valid XML): preview={data[:120]!r}"
+    )
+
+
 def discover_nlm_mesh_year(preferred_year: int | None, cache_dir: Path | None, refresh: bool) -> int:
     """
-    Dynamically discovers the latest complete NLM MeSH XML release across (year + 1, year, year - 1)
-    so the monthly CI survives MeSH annual rollovers (e.g. 2026 -> 2027) without manual intervention.
+    Dynamically and atomically discovers the latest complete NLM MeSH XML release across
+    (year + 1, year, year - 1) by verifying that ALL 3 files (pa, desc, supp) return HTTP 200/206
+    with valid XML/gzip magic bytes, so monthly CI survives incomplete annual rollovers (e.g. 2027).
     """
     if preferred_year is not None:
         return preferred_year
 
     current_year = dt.date.today().year
     candidate_years = [current_year + 1, current_year, current_year - 1]
+    probe_failures: list[str] = []
 
-    # 1. Inspect official NLM xmlmesh directory listing (cached when not refreshing)
-    cache_path = (cache_dir / "nlm_xmlmesh_index.html") if cache_dir else None
-    try:
-        html = download_cached(f"{NLM_XML_BASE_URL}/", cache_path, refresh=refresh, timeout=30).decode("utf-8", "replace")
-        for y in candidate_years:
-            if (
-                f'href="pa{y}.xml"' in html
-                and f'href="desc{y}.gz"' in html
-                and f'href="supp{y}.gz"' in html
-            ):
-                return y
-        years = sorted({int(y) for y in re.findall(r'href="pa(\d{4})\.xml"', html)})
-        if years:
-            return years[-1]
-    except Exception:
-        pass
+    # 1. Atomic live probe across (year + 1, year, year - 1): requires ALL 3 files to pass magic-byte check
+    for y in candidate_years:
+        ok, detail = _probe_nlm_year_atomic(y)
+        if ok:
+            return y
+        print(f"      [NLM probe] MeSH {y} incomplete/invalid ({detail}) -> trying older year", flush=True)
+        probe_failures.append(f"{y}: {detail}")
 
-    # 2. Fallback: local cache check (offline mode)
+    # 2. Offline fallback: accept a locally cached year ONLY when all 3 files pass magic-byte validation
     if cache_dir and not refresh:
         for y in candidate_years:
-            if all((cache_dir / fn).exists() for fn in (f"pa{y}.xml", f"desc{y}.gz", f"supp{y}.gz")):
+            if _is_cached_nlm_year_valid(y, cache_dir):
+                print(f"      [NLM cache] Using validated offline cache for MeSH {y}", flush=True)
                 return y
 
-    # 3. Fallback: direct HTTP HEAD probe across (year + 1, year, year - 1)
-    for y in candidate_years:
-        if _probe_nlm_year_available(y):
-            return y
-
     raise RuntimeError(
-        f"Could not discover complete NLM MeSH XML release (pa/desc/supp) for candidate years {candidate_years}"
+        f"Could not discover a complete valid NLM MeSH XML release (pa/desc/supp) across {candidate_years}. "
+        f"Probe details: {' | '.join(probe_failures)}"
     )
 
 
@@ -779,29 +948,49 @@ def load_nlm_mesh_classes(
     cache_dir: Path | None,
     refresh: bool,
 ) -> dict[str, Any]:
-    pa_bytes = download_cached(
-        f"{NLM_XML_BASE_URL}/pa{year}.xml",
-        cache_dir / f"pa{year}.xml" if cache_dir else None,
-        refresh,
+    pa_url = f"{NLM_XML_BASE_URL}/pa{year}.xml"
+    desc_url = f"{NLM_XML_BASE_URL}/desc{year}.gz"
+    supp_url = f"{NLM_XML_BASE_URL}/supp{year}.gz"
+    pa_cache = (cache_dir / f"pa{year}.xml") if cache_dir else None
+    desc_cache = (cache_dir / f"desc{year}.gz") if cache_dir else None
+    supp_cache = (cache_dir / f"supp{year}.gz") if cache_dir else None
+
+    pa_bytes, _ = download_nlm_validated(
+        pa_url,
+        pa_cache,
+        refresh=refresh,
         timeout=90,
+        allow_gzip=False,
+        expected_roots=NLM_PA_ROOTS,
     )
-    desc_gz = download_cached(
-        f"{NLM_XML_BASE_URL}/desc{year}.gz",
-        cache_dir / f"desc{year}.gz" if cache_dir else None,
-        refresh,
+    desc_raw, _ = download_nlm_validated(
+        desc_url,
+        desc_cache,
+        refresh=refresh,
         timeout=120,
+        allow_gzip=True,
+        expected_roots=NLM_DESC_ROOTS,
     )
-    supp_gz = download_cached(
-        f"{NLM_XML_BASE_URL}/supp{year}.gz",
-        cache_dir / f"supp{year}.gz" if cache_dir else None,
-        refresh,
+    supp_raw, _ = download_nlm_validated(
+        supp_url,
+        supp_cache,
+        refresh=refresh,
         timeout=180,
+        allow_gzip=True,
+        expected_roots=NLM_SUPP_ROOTS,
     )
 
     # 3a. Parse pa{year}.xml: PA Class UI -> set of member RecordUIs (Dxxxxxx / Cxxxxxx)
     pa_class_names: dict[str, str] = {}
     pa_class_members: dict[str, set[str]] = defaultdict(set)
-    pa_root = ET.fromstring(pa_bytes)
+    try:
+        pa_root = ET.fromstring(pa_bytes)
+    except ET.ParseError as err:
+        if pa_cache and pa_cache.exists():
+            pa_cache.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Malformed NLM PA XML from {pa_url}: {err} (preview={pa_bytes[:120]!r})"
+        ) from err
     for pa in pa_root.findall("PharmacologicalAction"):
         desc_ref = pa.find("DescriptorReferredTo")
         if desc_ref is None:
@@ -818,7 +1007,7 @@ def load_nlm_mesh_classes(
                 if rui:
                     pa_class_members[ui].add(rui)
 
-    # 3b. Stream-parse desc{year}.gz:
+    # 3b. Stream-parse desc{year}.gz (supports gzipped or raw XML transparently):
     # - record_ui -> canonical English name, tree numbers, Entry Terms, ScopeNote
     # - D-tree chemical classes (Tree starting with D) -> tree numbers & entry terms
     desc_names: dict[str, str] = {}
@@ -829,76 +1018,104 @@ def load_nlm_mesh_classes(
     term_to_record_uis: dict[str, set[str]] = defaultdict(set)
     tree_to_desc_ui: dict[str, str] = {}
 
-    with gzip.GzipFile(fileobj=io.BytesIO(desc_gz)) as gz_fh:
-        for _event, elem in ET.iterparse(gz_fh, events=("end",)):
-            if elem.tag != "DescriptorRecord":
-                continue
-            ui = (elem.findtext("DescriptorUI") or "").strip()
-            name = (elem.findtext("DescriptorName/String") or "").strip()
-            trees = [t.text.strip() for t in elem.findall("TreeNumberList/TreeNumber") if t.text]
-            is_chemical_tree = any(t.startswith("D") for t in trees)
+    try:
+        with open_nlm_xml_stream(
+            desc_raw,
+            url=desc_url,
+            cache_path=desc_cache,
+            allow_gzip=True,
+            expected_roots=NLM_DESC_ROOTS,
+        ) as desc_fh:
+            for _event, elem in ET.iterparse(desc_fh, events=("end",)):
+                if elem.tag != "DescriptorRecord":
+                    continue
+                ui = (elem.findtext("DescriptorUI") or "").strip()
+                name = (elem.findtext("DescriptorName/String") or "").strip()
+                trees = [t.text.strip() for t in elem.findall("TreeNumberList/TreeNumber") if t.text]
+                is_chemical_tree = any(t.startswith("D") for t in trees)
 
-            if ui and name:
-                desc_names[ui] = name
-                desc_trees[ui] = trees
-                for tn in trees:
-                    if tn.startswith("D"):
-                        tree_to_desc_ui[tn] = ui
+                if ui and name:
+                    desc_names[ui] = name
+                    desc_trees[ui] = trees
+                    for tn in trees:
+                        if tn.startswith("D"):
+                            tree_to_desc_ui[tn] = ui
 
-                # Dynamically index NLM official Interleukin-<N> target descriptors (Tree D12.644.276.374.465.*)
-                il_match = re.match(r"^Interleukin-(\d+)$", name)
-                if il_match and any(t.startswith("D12.644.276.374.465.") for t in trees):
-                    interleukin_ui_by_num[il_match.group(1)] = ui
+                    # Dynamically index NLM official Interleukin-<N> target descriptors (Tree D12.644.276.374.465.*)
+                    il_match = re.match(r"^Interleukin-(\d+)$", name)
+                    if il_match and any(t.startswith("D12.644.276.374.465.") for t in trees):
+                        interleukin_ui_by_num[il_match.group(1)] = ui
 
-                # Index DescriptorName + all Concept/Term Entry Terms for chemical/drug records (Tree D)
-                if is_chemical_tree:
-                    scope = (elem.findtext("ConceptList/Concept/ScopeNote") or "").strip()
-                    if scope:
-                        record_notes[ui] = scope
-                    norm_name = clean_english_inn(name)
-                    if norm_name:
-                        term_to_record_uis[norm_name].add(ui)
-                        desc_entry_terms[ui].add(name)
-                    for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
-                        if term_str.text:
-                            raw_t = term_str.text.strip()
-                            desc_entry_terms[ui].add(raw_t)
-                            t_clean = clean_english_inn(raw_t)
-                            if t_clean and "," not in t_clean:
-                                term_to_record_uis[t_clean].add(ui)
-            elem.clear()
+                    # Index DescriptorName + all Concept/Term Entry Terms for chemical/drug records (Tree D)
+                    if is_chemical_tree:
+                        scope = (elem.findtext("ConceptList/Concept/ScopeNote") or "").strip()
+                        if scope:
+                            record_notes[ui] = scope
+                        norm_name = clean_english_inn(name)
+                        if norm_name:
+                            term_to_record_uis[norm_name].add(ui)
+                            desc_entry_terms[ui].add(name)
+                        for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
+                            if term_str.text:
+                                raw_t = term_str.text.strip()
+                                desc_entry_terms[ui].add(raw_t)
+                                t_clean = clean_english_inn(raw_t)
+                                if t_clean and "," not in t_clean:
+                                    term_to_record_uis[t_clean].add(ui)
+                elem.clear()
+    except (gzip.BadGzipFile, EOFError, ET.ParseError) as err:
+        if desc_cache and desc_cache.exists():
+            desc_cache.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Failed parsing NLM descriptors from {desc_url}: {type(err).__name__}: {err} "
+            f"(preview={desc_raw[:120]!r})"
+        ) from err
 
-    # 3c. Stream-parse supp{year}.gz (SCRs Cxxxxxx):
+    # 3c. Stream-parse supp{year}.gz (SCRs Cxxxxxx, supports gzipped or raw XML transparently):
     # - index SCR canonical name + Entry Terms -> Cxxxxxx
     # - record HeadingMappedTo (Dxxxxxx) and official NLM <Note>
     scr_to_headings: dict[str, set[str]] = defaultdict(set)
-    with gzip.GzipFile(fileobj=io.BytesIO(supp_gz)) as gz_fh:
-        for _event, elem in ET.iterparse(gz_fh, events=("end",)):
-            if elem.tag != "SupplementalRecord":
-                continue
-            # Only chemical/drug SCRs (SCRClass == "1")
-            if elem.attrib.get("SCRClass") == "1":
-                ui = (elem.findtext("SupplementalRecordUI") or "").strip()
-                name = (elem.findtext("SupplementalRecordName/String") or "").strip()
-                if ui and name:
-                    note = (elem.findtext("Note") or "").strip()
-                    if note:
-                        record_notes[ui] = note
-                    norm_name = clean_english_inn(name)
-                    if norm_name:
-                        term_to_record_uis[norm_name].add(ui)
-                    for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
-                        if term_str.text:
-                            t_clean = clean_english_inn(term_str.text)
-                            if t_clean and "," not in t_clean:
-                                term_to_record_uis[t_clean].add(ui)
-                    for hm in elem.findall(".//HeadingMappedToList/HeadingMappedTo/DescriptorReferredTo/DescriptorUI"):
-                        if hm.text:
-                            # HeadingMappedTo UI may start with '*' for major mapping
-                            clean_hm = hm.text.strip().lstrip("*")
-                            if clean_hm:
-                                scr_to_headings[ui].add(clean_hm)
-            elem.clear()
+    try:
+        with open_nlm_xml_stream(
+            supp_raw,
+            url=supp_url,
+            cache_path=supp_cache,
+            allow_gzip=True,
+            expected_roots=NLM_SUPP_ROOTS,
+        ) as supp_fh:
+            for _event, elem in ET.iterparse(supp_fh, events=("end",)):
+                if elem.tag != "SupplementalRecord":
+                    continue
+                # Only chemical/drug SCRs (SCRClass == "1")
+                if elem.attrib.get("SCRClass") == "1":
+                    ui = (elem.findtext("SupplementalRecordUI") or "").strip()
+                    name = (elem.findtext("SupplementalRecordName/String") or "").strip()
+                    if ui and name:
+                        note = (elem.findtext("Note") or "").strip()
+                        if note:
+                            record_notes[ui] = note
+                        norm_name = clean_english_inn(name)
+                        if norm_name:
+                            term_to_record_uis[norm_name].add(ui)
+                        for term_str in elem.findall(".//ConceptList/Concept/TermList/Term/String"):
+                            if term_str.text:
+                                t_clean = clean_english_inn(term_str.text)
+                                if t_clean and "," not in t_clean:
+                                    term_to_record_uis[t_clean].add(ui)
+                        for hm in elem.findall(".//HeadingMappedToList/HeadingMappedTo/DescriptorReferredTo/DescriptorUI"):
+                            if hm.text:
+                                # HeadingMappedTo UI may start with '*' for major mapping
+                                clean_hm = hm.text.strip().lstrip("*")
+                                if clean_hm:
+                                    scr_to_headings[ui].add(clean_hm)
+                elem.clear()
+    except (gzip.BadGzipFile, EOFError, ET.ParseError) as err:
+        if supp_cache and supp_cache.exists():
+            supp_cache.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Failed parsing NLM supplemental records from {supp_url}: {type(err).__name__}: {err} "
+            f"(preview={supp_raw[:120]!r})"
+        ) from err
 
     # 3d. Build D-tree descendant membership + D27.505 PA parent-child hierarchy
     desc_ancestors_d: dict[str, set[str]] = defaultdict(set)
