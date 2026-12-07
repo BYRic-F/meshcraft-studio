@@ -189,7 +189,7 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     expect(report.screenedArticles[3].status).toBe('included');
   });
 
-  it('RoB 2 : exclut automatiquement les trial_registry (N/A) et évalue les IDs opaques via index court "1".."N"', async () => {
+  it('RoB 2 : exclut automatiquement les trial_registry et revues systématiques (N/A) et évalue les IDs opaques via index court "1".."N"', async () => {
     const reviews = parseRisContent(readFixture('citation-export.ris'), {
       fileName: 'citation-export.ris'
     });
@@ -204,18 +204,29 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     const registryWithRctTitle = central.records.find(
       (r) => r.identifiers.cochraneId === 'CN-01874495'
     )!;
-    const cochraneReview = reviews.records[0]; // id = doi:10.1002/14651858.cd004057.pub3
+    const cochraneReview = reviews.records[0]; // revue systématique Cochrane -> hors grille RoB 2 (AMSTAR 2, N/A)
     const embaseStudy = embase.records[0];     // id = pmid:42966026
+    const opaqueDoiRct = {
+      ...embaseStudy,
+      id: 'doi:10.1056/nejmoa2026001',
+      pmid: '',
+      title: 'Randomized double-blind trial of drug A versus placebo in elderly patients',
+      abstract: 'In this randomized controlled trial, 450 patients were randomly allocated to drug A or placebo.',
+      publicationTypes: ['Randomized Controlled Trial'],
+      identifiers: { doi: '10.1056/nejmoa2026001' }
+    };
 
     const scoped = [
       { ...registryWithRctTitle, status: 'included' as const },
       { ...cochraneReview, status: 'included' as const },
+      { ...opaqueDoiRct, status: 'included' as const },
       { ...embaseStudy, status: 'included' as const }
     ];
 
     const eligibleForRob = selectUnassessedRobBatch(scoped, {});
     expect(eligibleForRob).toHaveLength(2);
     expect(eligibleForRob.some((a) => a.id === registryWithRctTitle.id)).toBe(false);
+    expect(eligibleForRob.some((a) => a.id === cochraneReview.id)).toBe(false);
 
     vi.stubGlobal(
       'fetch',
@@ -228,13 +239,13 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
                   content: JSON.stringify([
                     {
                       pmid: '1',
-                      studyDesign: 'review',
+                      studyDesign: 'rct',
                       d1: 'low',
                       d2: 'low',
                       d3: 'moderate',
                       d4: 'low',
                       d5: 'low',
-                      justification: 'Revue systématique Cochrane avec méthode explicite.'
+                      justification: 'Essai contrôlé randomisé en double aveugle bien décrit.'
                     },
                     {
                       pmid: '2',
@@ -258,21 +269,22 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
 
     const robMap = await aiEvaluateBatchRoB2(eligibleForRob);
     expect(robMap.size).toBe(2);
-    expect(robMap.get(cochraneReview.id)?.overall).toBe('moderate');
-    expect(robMap.get(cochraneReview.id)?.recordId).toBe(cochraneReview.id);
+    expect(robMap.get(opaqueDoiRct.id)?.overall).toBe('moderate');
+    expect(robMap.get(opaqueDoiRct.id)?.recordId).toBe(opaqueDoiRct.id);
     expect(robMap.get(embaseStudy.id)?.studyDesign).toBe('observational');
 
-    // Vérifie la matrice de lecture : le trial_registry apparaît N/A sans jamais bloquer
+    // Vérifie la matrice de lecture : trial_registry et revue systématique (AMSTAR 2) apparaissent en N/A
     const robRecord: Record<string, (typeof robMap extends Map<string, infer V> ? V : never)> = {};
     for (const [k, v] of robMap.entries()) {
       robRecord[k] = v;
     }
     const matrix = buildReadingMatrixRows(scoped, robRecord);
-    expect(matrix).toHaveLength(3);
+    expect(matrix).toHaveLength(4);
     expect(matrix[0].riskOfBiasOverall).toBe('na');
     expect(matrix[0].identifierLabel).toBe('CENTRAL: CN-01874495');
-    expect(matrix[1].riskOfBiasOverall).toBe('moderate');
+    expect(matrix[1].riskOfBiasOverall).toBe('na');
     expect(matrix[1].sourcesLabel).toBe('Cochrane Reviews');
+    expect(matrix[2].riskOfBiasOverall).toBe('moderate');
   });
 
   it('Idempotence & fusion non destructive : réimporter records.ris est idempotent et PubMed fusionne sans écraser les RIS', () => {

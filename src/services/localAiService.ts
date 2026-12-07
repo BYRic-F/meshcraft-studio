@@ -3460,15 +3460,17 @@ export function stripInlineExclusionClauses(text: string): string {
 
 export type StudyDesignType = 'rct' | 'observational' | 'review' | 'trial_registry' | 'other';
 
+export type Rob2Judgment = 'low' | 'moderate' | 'high' | 'na';
+
 export interface Rob2ArticleEvaluation {
   recordId?: string;
   pmid: string;
-  d1: 'low' | 'moderate' | 'high';
-  d2: 'low' | 'moderate' | 'high';
-  d3: 'low' | 'moderate' | 'high';
-  d4: 'low' | 'moderate' | 'high';
-  d5: 'low' | 'moderate' | 'high';
-  overall: 'low' | 'moderate' | 'high';
+  d1: Rob2Judgment;
+  d2: Rob2Judgment;
+  d3: Rob2Judgment;
+  d4: Rob2Judgment;
+  d5: Rob2Judgment;
+  overall: Rob2Judgment;
   studyDesign?: StudyDesignType;
   justification?: string;
   evaluatedBy?: string;
@@ -3581,15 +3583,17 @@ export function inferStudyDesignFromText(
  * Applique l'algorithme officiel Cochrane RoB 2 pour calculer le jugement global à partir des 5 domaines
  */
 export function computeCochraneOverallRating(
-  d1: 'low' | 'moderate' | 'high',
-  d2: 'low' | 'moderate' | 'high',
-  d3: 'low' | 'moderate' | 'high',
-  d4: 'low' | 'moderate' | 'high',
-  d5: 'low' | 'moderate' | 'high'
-): 'low' | 'moderate' | 'high' {
-  const domains = [d1, d2, d3, d4, d5];
-  if (domains.includes('high')) return 'high';
-  if (domains.includes('moderate')) return 'moderate';
+  d1: Rob2Judgment,
+  d2: Rob2Judgment,
+  d3: Rob2Judgment,
+  d4: Rob2Judgment,
+  d5: Rob2Judgment
+): Rob2Judgment {
+  const domains: readonly Rob2Judgment[] = [d1, d2, d3, d4, d5];
+  const applicable = domains.filter((d): d is 'low' | 'moderate' | 'high' => d !== 'na');
+  if (applicable.length === 0) return 'na';
+  if (applicable.includes('high')) return 'high';
+  if (applicable.includes('moderate')) return 'moderate';
   return 'low';
 }
 
@@ -3624,7 +3628,7 @@ export function selectUnassessedRobBatch<
       art.recordKind,
       art
     );
-    return design !== 'other' && design !== 'trial_registry';
+    return design !== 'other' && design !== 'trial_registry' && design !== 'review';
   });
   if (typeof limit === 'number' && limit > 0) {
     return eligible.slice(0, limit);
@@ -4020,12 +4024,12 @@ export function buildDeterministicNonRob2Evaluation(
   return {
     recordId: recordKey,
     pmid,
-    d1: 'moderate',
-    d2: 'moderate',
-    d3: 'moderate',
-    d4: 'moderate',
-    d5: 'moderate',
-    overall: 'moderate',
+    d1: 'na',
+    d2: 'na',
+    d3: 'na',
+    d4: 'na',
+    d5: 'na',
+    overall: 'na',
     studyDesign: inferredDesign,
     justification,
     evaluatedBy: 'Garde-fou local (Hors grille RoB 2)'

@@ -867,7 +867,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
             const design =
               rob?.studyDesign ||
               inferStudyDesignFromText(a.title, a.abstract, a.publicationTypes, a.recordKind, a);
-            return design !== 'other' && design !== 'trial_registry';
+            return design !== 'other' && design !== 'trial_registry' && design !== 'review';
           })
         : [],
     [wizardMode, step4ScopedArticles, robEvaluations]
@@ -985,7 +985,13 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
   const handleCycleRobDomain = (art: ScreenedArticle, domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5') => {
     const effectiveDesign = resolveEffectiveRobDesign(art);
-    if (effectiveDesign === 'other' || effectiveDesign === 'trial_registry') return;
+    if (
+      effectiveDesign === 'other' ||
+      effectiveDesign === 'trial_registry' ||
+      effectiveDesign === 'review'
+    ) {
+      return;
+    }
 
     const artKey = getArticleKey(art);
     const existing = robEvaluations[artKey] || (art.pmid ? robEvaluations[art.pmid] : undefined) || {
@@ -1004,7 +1010,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
     const order: ReadonlyArray<'low' | 'moderate' | 'high'> = ['low', 'moderate', 'high'];
     const currentVal = existing[domainKey];
-    const nextVal = order[(order.indexOf(currentVal) + 1) % order.length];
+    const currentIdx = currentVal === 'na' ? -1 : order.indexOf(currentVal);
+    const nextVal = order[(currentIdx + 1) % order.length];
     const updated: Rob2ArticleEvaluation = {
       ...existing,
       recordId: artKey,
@@ -1081,9 +1088,12 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const readingMatrixRows = useMemo(
     () =>
       wizardMode === 'step4'
-        ? buildReadingMatrixRows(articles, robEvaluations, { includeMaybe: step4IncludeMaybe })
+        ? buildReadingMatrixRows(articles, robEvaluations, {
+            includeMaybe: step4IncludeMaybe,
+            locale
+          })
         : [],
-    [wizardMode, articles, robEvaluations, step4IncludeMaybe]
+    [wizardMode, articles, robEvaluations, step4IncludeMaybe, locale]
   );
 
   const includedDesignCounts = useMemo(() => {
@@ -1115,9 +1125,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const readingMatrixMarkdown = useMemo(
     () =>
       wizardMode === 'step4' && (step4Tab === 'matrix' || step4Tab === 'report')
-        ? exportReadingMatrixMarkdown(readingMatrixRows)
+        ? exportReadingMatrixMarkdown(readingMatrixRows, locale)
         : '',
-    [wizardMode, step4Tab, readingMatrixRows]
+    [wizardMode, step4Tab, readingMatrixRows, locale]
   );
 
   const methodsReportText = useMemo(() => {
@@ -2477,7 +2487,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                       const rob = robEvaluations[artKey] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
                       const design: StudyDesignType = resolveEffectiveRobDesign(art);
                       const isRegistry = design === 'trial_registry';
-                      const isOtherFormat = design === 'other' || isRegistry;
+                      const isReview = design === 'review';
+                      const isOtherFormat =
+                        design === 'other' || isRegistry || isReview || rob?.overall === 'na';
                       const designTag = design === 'trial_registry'
                         ? t.step4.designRegistryTag
                         : design === 'rct'
@@ -2564,7 +2576,11 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
                           {isOtherFormat ? (
                             <td colSpan={5} className="p-3 text-center text-[11px] text-slate-500 italic bg-slate-50/50">
-                              {isRegistry ? t.step4.robRegistryNaNote : t.step4.robNaNote}
+                              {isRegistry
+                                ? t.step4.robRegistryNaNote
+                                : isReview
+                                  ? t.step4.robReviewNaNote
+                                  : t.step4.robNaNote}
                             </td>
                           ) : (
                             <>
@@ -2615,12 +2631,15 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                   type="button"
                   disabled={readingMatrixRows.length === 0}
                   onClick={() => {
-                    const csv = exportReadingMatrixCsv(readingMatrixRows);
+                    const csv = exportReadingMatrixCsv(readingMatrixRows, locale);
                     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = 'matrice_de_synthese_these.csv';
+                    a.download =
+                      locale === 'en'
+                        ? 'reading_matrix_summary.csv'
+                        : 'matrice_de_synthese_these.csv';
                     a.click();
                     URL.revokeObjectURL(url);
                   }}

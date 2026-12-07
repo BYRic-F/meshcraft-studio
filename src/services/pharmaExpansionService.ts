@@ -117,6 +117,7 @@ export interface PharmaBlockResolutionInput {
   readonly entryTerms?: readonly string[];
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: { readonly meshUi: string };
+  readonly innExpansionsByClass?: Readonly<Record<string, { readonly meta: { readonly meshUi: string } }>>;
   readonly selectedQualifiers?: readonly string[];
   readonly structuredAxis?: {
     readonly groups: ReadonlyArray<{
@@ -129,6 +130,9 @@ export interface PharmaBlockResolutionInput {
       readonly freeTermsEn: readonly string[];
       readonly expandedInnTerms?: readonly string[];
       readonly innExpansionMeta?: { readonly meshUi: string };
+      readonly innExpansionsByClass?: Readonly<
+        Record<string, { readonly meta: { readonly meshUi: string } }>
+      >;
       readonly excludedByCochraneDefault?: boolean;
     }>;
   };
@@ -157,6 +161,42 @@ const DIRECT_THROMBIN_CLASS_SIGNAL_RE =
   /\b(?:inhibiteurs?\s+directs?\s+de\s+la\s+thrombine|direct\s+thrombin\s+inhibitors?|antithrombins?)\b/i;
 const CLASS_INTENT_TEXT_RE =
   /\b(?:inhibit\w*|antagonist\w*|agonist\w*|block\w*|bloc\w*|class[es]?|agents?|anticoagulants?|antiplatelets?|antiagr[eé]gants?|statin[es]?|aod|doac|noac|avk|vka|sglt2|dpp[-\s]?4|glp[-\s]?1|iec|ara2|arb|ppi|ipp|ssri|isrs|ains|nsaid)\b/i;
+
+/**
+ * Chapitres ATC3 strictement topiques, locaux ou solutions galéniques :
+ * inéligibles au matching secondaire par libellé nu (étape 3b) afin d'éviter
+ * qu'un concept systémique (ex. « Antibiotiques », « Bêtabloquants », « Myorelaxants »)
+ * n'ouvre un tiroir organe-spécifique (`A07AA`, `S01ED`, `C05AE`, `R02AB`, `S01AA`, etc.).
+ */
+const TOPICAL_OR_LOCAL_ATC3_PREFIXES = new Set<string>([
+  'A01',
+  'A07',
+  'B05',
+  'C05',
+  'D01',
+  'D02',
+  'D03',
+  'D04',
+  'D06',
+  'D07',
+  'D08',
+  'D09',
+  'D10',
+  'D11',
+  'G01',
+  'R01',
+  'R02',
+  'S01',
+  'S02',
+  'S03'
+]);
+
+function countMeaningfulLabelWords(foldedLabel: string): number {
+  return foldedLabel
+    .split(/\s+/)
+    .filter((token) => token.length >= 2)
+    .length;
+}
 
 export const PUBMED_GET_URL_MAX_ENCODED_LENGTH = 3800;
 export const PHARMA_SNAPSHOT_STALE_THRESHOLD_DAYS = 90;
@@ -468,6 +508,27 @@ export function lookupPharmaClassesForBlockSync(
     }
   }
 
+  // 1b. Identifier les super-classes volontairement exclues (> 35 DCI, ex. D000900 Anti-Bacterial Agents)
+  //     afin de ne jamais contourner leur exclusion via un repli ATC4 secondaire.
+  const excludedSuperclassMap = artifact.excludedSuperclasses;
+  const excludedSuperclassDescNames = new Set<string>();
+  let hasExcludedSuperclassDescriptor = false;
+  if (excludedSuperclassMap) {
+    for (const desc of block.descriptors || []) {
+      const normUi = normalizeMeshUiKey(desc.meshId);
+      if (normUi && excludedSuperclassMap[normUi]) {
+        hasExcludedSuperclassDescriptor = true;
+        if (desc.descriptor) {
+          excludedSuperclassDescNames.add(desc.descriptor.trim().toLowerCase());
+        }
+        const entryLabel = excludedSuperclassMap[normUi]?.meshLabel;
+        if (entryLabel) {
+          excludedSuperclassDescNames.add(entryLabel.trim().toLowerCase());
+        }
+      }
+    }
+  }
+
   const atc4Map = artifact.atc4Classes;
   if (!atc4Map) {
     return results;
@@ -482,44 +543,63 @@ export function lookupPharmaClassesForBlockSync(
   };
 
   addIfAvailable(normalizeAtc4Code(block.innExpansionMeta?.meshUi));
+  for (const key of Object.keys(block.innExpansionsByClass ?? {})) {
+    addIfAvailable(normalizeAtc4Code(key));
+  }
   for (const g of block.structuredAxis?.groups ?? []) {
     if (g.excludedByCochraneDefault) continue;
     addIfAvailable(normalizeAtc4Code(g.innExpansionMeta?.meshUi));
+    for (const key of Object.keys(g.innExpansionsByClass ?? {})) {
+      addIfAvailable(normalizeAtc4Code(key));
+    }
   }
 
   // 3. Résolution ATC4 lorsque le bloc comporte une classe sans MeSH dédié ou dont le MeSH parent a été retiré (I ∩ C)
   const activeGroups = (block.structuredAxis?.groups ?? []).filter((g) => !g.excludedByCochraneDefault);
+  const matchedDescNames = new Set(
+    (block.descriptors || [])
+      .filter((d) => {
+        const k = normalizeMeshUiKey(d.meshId);
+        return Boolean(k && seenKeys.has(k));
+      })
+      .map((d) => (d.descriptor || '').trim().toLowerCase())
+  );
+  const isGroupExcludedSuperclass = (g: { readonly meshDescriptors: readonly string[] }): boolean =>
+    g.meshDescriptors.some((md) => excludedSuperclassDescNames.has(md.trim().toLowerCase()));
+
   const hasDrugClassGroup = activeGroups.some((g) => g.kind === 'drug_class');
   const hasUnmatchedDrugClassGroup = activeGroups.some((g) => {
     if (g.kind !== 'drug_class') return false;
+    if (isGroupExcludedSuperclass(g)) return false;
     if (g.meshDescriptors.length === 0) return true;
-    const matchedDescNames = new Set(
-      (block.descriptors || [])
-        .filter((d) => {
-          const k = normalizeMeshUiKey(d.meshId);
-          return Boolean(k && seenKeys.has(k));
-        })
-        .map((d) => (d.descriptor || '').trim().toLowerCase())
-    );
     return !g.meshDescriptors.some((md) => matchedDescNames.has(md.trim().toLowerCase()));
   });
 
+  const nonExcludedGroups = activeGroups.filter((g) => !isGroupExcludedSuperclass(g));
   const textSegments: string[] = [];
-  if (block.originalText) textSegments.push(block.originalText);
-  if (block.descriptor) textSegments.push(block.descriptor);
-  for (const g of activeGroups) {
-    if (g.labelFr) textSegments.push(g.labelFr);
-    if (g.conceptEn) textSegments.push(g.conceptEn);
-    for (const ft of g.freeTermsEn) textSegments.push(ft);
-  }
-  for (const et of block.entryTerms ?? []) {
-    textSegments.push(et);
+  if (!hasExcludedSuperclassDescriptor || nonExcludedGroups.length > 0) {
+    if (block.originalText && !hasExcludedSuperclassDescriptor) textSegments.push(block.originalText);
+    if (block.descriptor && !hasExcludedSuperclassDescriptor) textSegments.push(block.descriptor);
+    for (const g of nonExcludedGroups) {
+      if (g.labelFr) textSegments.push(g.labelFr);
+      if (g.conceptEn) textSegments.push(g.conceptEn);
+      for (const ft of g.freeTermsEn) textSegments.push(ft);
+    }
+    if (!hasExcludedSuperclassDescriptor) {
+      for (const et of block.entryTerms ?? []) {
+        textSegments.push(et);
+      }
+    }
   }
   const combinedRawText = textSegments.join(' | ');
   const combinedFoldedText = foldPharmaText(combinedRawText);
 
   const shouldTrySecondaryAtc4 =
-    results.length === 0 || hasUnmatchedDrugClassGroup;
+    activeGroups.length > 0
+      ? hasDrugClassGroup
+        ? hasUnmatchedDrugClassGroup
+        : results.length === 0 && !hasExcludedSuperclassDescriptor
+      : results.length === 0 && !hasExcludedSuperclassDescriptor;
 
   if (shouldTrySecondaryAtc4 && combinedFoldedText) {
     // 3a. Signaux de classe antithrombotique majeurs sujets à collision D000925 (AOD / AVK / Anti-Xa / Anti-IIa)
@@ -537,15 +617,37 @@ export function lookupPharmaClassesForBlockSync(
       addIfAvailable('B01AE');
     }
 
-    // 3b. Correspondance exacte de libellé officiel OMS ATC4 (FR ou EN) dans le texte du bloc
+    // 3b. Correspondance exacte de libellé officiel OMS ATC4 (FR ou EN) dans le texte du bloc,
+    //     protégée algorithmiquement contre les libellés homonymes (≥ 2 codes ATC4),
+    //     les chapitres topiques/locaux et les libellés mono-mots trop génériques.
+    const enLabelFreq = new Map<string, number>();
+    const frLabelFreq = new Map<string, number>();
+    for (const entry of Object.values(atc4Map)) {
+      const enKey = foldPharmaText(entry.labelEn || '');
+      const frKey = foldPharmaText(entry.labelFr || '');
+      if (enKey) enLabelFreq.set(enKey, (enLabelFreq.get(enKey) ?? 0) + 1);
+      if (frKey) frLabelFreq.set(frKey, (frLabelFreq.get(frKey) ?? 0) + 1);
+    }
+
+    const paddedText = ` ${combinedFoldedText} `;
     for (const [code, entry] of Object.entries(atc4Map)) {
       if (coveredAtc4s.has(code) || candidateAtc4Codes.has(code)) continue;
+      if (TOPICAL_OR_LOCAL_ATC3_PREFIXES.has(code.slice(0, 3).toUpperCase())) continue;
+
       const enFold = foldPharmaText(entry.labelEn || '');
       const frFold = foldPharmaText(entry.labelFr || '');
-      const paddedText = ` ${combinedFoldedText} `;
+      const isUniqueSpecificEn =
+        enFold.length >= 8 &&
+        countMeaningfulLabelWords(enFold) >= 2 &&
+        (enLabelFreq.get(enFold) ?? 0) === 1;
+      const isUniqueSpecificFr =
+        frFold.length >= 8 &&
+        countMeaningfulLabelWords(frFold) >= 2 &&
+        (frLabelFreq.get(frFold) ?? 0) === 1;
+
       if (
-        (enFold.length >= 8 && paddedText.includes(` ${enFold} `)) ||
-        (frFold.length >= 8 && paddedText.includes(` ${frFold} `))
+        (isUniqueSpecificEn && paddedText.includes(` ${enFold} `)) ||
+        (isUniqueSpecificFr && paddedText.includes(` ${frFold} `))
       ) {
         addIfAvailable(code);
       }
@@ -560,9 +662,11 @@ export function lookupPharmaClassesForBlockSync(
         const clean = (rawTerm || '').trim().toLowerCase().replace(/\s+/g, ' ');
         if (clean.length >= 4) blockTermSet.add(clean);
       };
-      for (const et of block.entryTerms ?? []) collectTerm(et);
-      for (const exp of block.expandedInnTerms ?? []) collectTerm(exp);
-      for (const g of activeGroups) {
+      if (!hasExcludedSuperclassDescriptor) {
+        for (const et of block.entryTerms ?? []) collectTerm(et);
+        for (const exp of block.expandedInnTerms ?? []) collectTerm(exp);
+      }
+      for (const g of nonExcludedGroups) {
         collectTerm(g.conceptEn);
         for (const t of g.freeTermsEn) collectTerm(t);
         for (const t of g.scrTerms) collectTerm(t);

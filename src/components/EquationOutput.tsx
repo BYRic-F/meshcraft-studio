@@ -685,12 +685,32 @@ export default function EquationOutput({
                   : 'bg-slate-50 border-slate-200'
             }`}
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
               <span>{t.step2.pubmedHitsLabel}</span>
               {!pubmedError && isPubMedQueryModified && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
-                  {t.step2.pubmedCountStaleBadge}
-                </span>
+                <>
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                    {t.step2.pubmedCountStaleBadge}
+                  </span>
+                  {onUpdatePubMedQuery && (
+                    <button
+                      type="button"
+                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                      onClick={() => {
+                        void onUpdatePubMedQuery(customPubMedQuery, {
+                          mappedBlocks: editableBlocks,
+                          embaseQuery: customEmbaseQuery,
+                          cochraneQuery: customCochraneQuery,
+                          compiledInventory: resultData.compiledInventory
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 text-[10px] font-semibold cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className={`w-2.5 h-2.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
+                      <span>{t.step2.applyEditedQueryBtn}</span>
+                    </button>
+                  )}
+                </>
               )}
             </div>
             <div className={`text-lg font-bold font-mono ${pubmedError ? 'text-rose-700' : 'text-slate-900'}`}>
@@ -975,9 +995,12 @@ export default function EquationOutput({
                                 }
                                 className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                               >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <Pill className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                                  <span className="text-[11px] font-semibold text-slate-800 truncate">
+                                <div className="flex items-start gap-1.5 min-w-0">
+                                  <Pill className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
+                                  <span
+                                    title={drawerHeading}
+                                    className="text-[11px] font-semibold text-slate-800 leading-snug break-words"
+                                  >
                                     {drawerHeading}
                                   </span>
                                 </div>
@@ -1058,10 +1081,10 @@ export default function EquationOutput({
                                       </button>
                                     </div>
                                     <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-mono text-slate-600">
-                                      {t.step2.pharmaSnapshotTraceBadge.replace(
-                                        '{month}',
-                                        freshnessMonth
-                                      )}
+                                      {(hasInternationalScopeActive
+                                        ? t.step2.pharmaSnapshotTraceIntlBadge
+                                        : t.step2.pharmaSnapshotTraceBadge
+                                      ).replace('{month}', freshnessMonth)}
                                     </span>
                                   </div>
 
@@ -2248,8 +2271,18 @@ export default function EquationOutput({
             )}
             <button
               type="button"
-              disabled={Boolean(isPubMedQueryModified || isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-              title={isPubMedQueryModified ? t.step2.step3BlockedRecountHint : undefined}
+              disabled={Boolean(
+                effectiveIsPubMedCountStale ||
+                  isPubMedQueryModified ||
+                  isUpdatingQuery ||
+                  isRefiningAudit ||
+                  isRunningAiAudit
+              )}
+              title={
+                effectiveIsPubMedCountStale || isPubMedQueryModified
+                  ? t.step2.step3BlockedRecountHint
+                  : undefined
+              }
               onClick={onGoToStep3}
               className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-xs cursor-pointer"
             >

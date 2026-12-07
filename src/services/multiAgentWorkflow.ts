@@ -23,13 +23,16 @@ import {
   StructuredAxis,
   CompiledAxisInventory,
   ConceptGroup,
+  InnClassExpansionEntry,
   InnExpansionMeta,
   QueryPatchProposal,
-  PatchApplicationResult
+  PatchApplicationResult,
+  getNormalizedInnExpansionsByClass,
+  summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
 import {
   applyQueryPatchTransaction,
-  reconcileGroupFreeTermsWithPharmaClass,
+  reconcileGroupFreeTermsWithPharmaClasses,
   resolveDirtyGroupsIncrementalWithMetadata
 } from './queryPatchEngine';
 import {
@@ -112,6 +115,7 @@ export interface MappedBlock {
   entryTerms: string[];
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: InnExpansionMeta;
+  readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
   truncationTerms?: string[];
   selectedQualifiers?: string[];
   allowedSubheadings?: string[];
@@ -370,6 +374,45 @@ export function isPubMedCountStaleForResult(
   if (!currentQuery) return false;
   const countedQuery = (resultData?.lastCountedPubMedQuery || '').trim();
   return currentQuery !== countedQuery;
+}
+
+export interface WizardStepAccessState {
+  readonly hasResults: boolean;
+  readonly isGenerating: boolean;
+  readonly isPicoStale: boolean;
+  readonly isPubMedCountStale: boolean;
+  readonly isUpdatingQuery: boolean;
+  readonly isRefiningAudit?: boolean;
+  readonly currentStep?: 1 | 2 | 3 | 4;
+}
+
+/**
+ * Règle canonique d'accessibilité des 4 étapes du parcours :
+ * - Étape 1 : toujours accessible hors génération / affinage en cours.
+ * - Étape 2 : accessible dès que des résultats existent et que le PICO n'est pas périmé.
+ * - Étapes 3 et 4 : verrouillées tant que le volume PubMed est périmé (`isPubMedCountStale`)
+ *   ou qu'un recomptage est en cours (`isUpdatingQuery`), sans jamais déclencher de recomptage silencieux.
+ */
+export function canAccessWizardStep(
+  targetStep: 1 | 2 | 3 | 4,
+  state: WizardStepAccessState
+): boolean {
+  if (state.isGenerating) {
+    return targetStep === 1 && state.currentStep === 1;
+  }
+  if (state.isRefiningAudit) {
+    return false;
+  }
+  if (targetStep === 1) {
+    return true;
+  }
+  if (!state.hasResults || state.isPicoStale) {
+    return false;
+  }
+  if (targetStep === 2) {
+    return true;
+  }
+  return !state.isPubMedCountStale && !state.isUpdatingQuery;
 }
 
 /**
@@ -1018,10 +1061,21 @@ function buildUpdatedMappedBlocksFromAxes(
       descriptors[0]?.meshId ||
       (groupsForSummary.some((g) => g.scrTerms.length > 0) ? 'Concept-SCR' : 'Concept-Libre');
 
-    const aggregatedExpandedInns = Array.from(
-      new Set(groupsForSummary.flatMap((g) => g.expandedInnTerms ?? []))
-    );
-    const firstGroupExpansionMeta = groupsForSummary.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+    const mergedByClass: Record<string, InnClassExpansionEntry> = {};
+    for (const g of groupsForSummary) {
+      const groupEntries = getNormalizedInnExpansionsByClass(g);
+      for (const [ui, entry] of Object.entries(groupEntries)) {
+        mergedByClass[ui] = entry;
+      }
+    }
+    const groupExpansionSummary = summarizeInnExpansionsByClass(mergedByClass);
+    const existingExpansionSummary =
+      !groupExpansionSummary.expandedInnTerms && existingBlock
+        ? summarizeInnExpansionsByClass(getNormalizedInnExpansionsByClass(existingBlock))
+        : {};
+    const effectiveExpansionSummary = groupExpansionSummary.expandedInnTerms
+      ? groupExpansionSummary
+      : existingExpansionSummary;
 
     updatedBlocks.push({
       picoType: axis.picoType,
@@ -1030,16 +1084,15 @@ function buildUpdatedMappedBlocksFromAxes(
       meshId: primaryMeshId,
       descriptors,
       entryTerms,
-      ...(aggregatedExpandedInns.length > 0
-        ? { expandedInnTerms: aggregatedExpandedInns }
-        : existingBlock?.expandedInnTerms && existingBlock.expandedInnTerms.length > 0
-          ? { expandedInnTerms: [...existingBlock.expandedInnTerms] }
-          : {}),
-      ...(firstGroupExpansionMeta
-        ? { innExpansionMeta: firstGroupExpansionMeta }
-        : existingBlock?.innExpansionMeta
-          ? { innExpansionMeta: existingBlock.innExpansionMeta }
-          : {}),
+      ...(effectiveExpansionSummary.expandedInnTerms
+        ? { expandedInnTerms: effectiveExpansionSummary.expandedInnTerms }
+        : {}),
+      ...(effectiveExpansionSummary.innExpansionMeta
+        ? { innExpansionMeta: effectiveExpansionSummary.innExpansionMeta }
+        : {}),
+      ...(effectiveExpansionSummary.innExpansionsByClass
+        ? { innExpansionsByClass: effectiveExpansionSummary.innExpansionsByClass }
+        : {}),
       truncationTerms: existingBlock?.truncationTerms || [],
       selectedQualifiers: mergedQualifiers,
       allowedSubheadings: existingBlock?.allowedSubheadings || [],
@@ -1076,7 +1129,7 @@ export async function applyIncrementalPatchPipeline(
 
   onStepProgress?.(2, 'running', 'Application du patch atomique & résolution incrémentale NLM...');
 
-  const pharmaClassesByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(
+  const pharmaClassesByGroupId = await resolveAllPharmaClassesByGroupIdFromBlocks(
     currentResult.mappedBlocks,
     settings.approach
   );
@@ -1471,7 +1524,9 @@ function stripCollidingDescriptorsFromBlock(
     );
     const meshRemoved = filteredMesh.length !== g.meshDescriptors.length;
     const filteredFree = g.freeTermsEn.filter((t) => !isBareColliding(t));
-    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length) {
+    const broaderNorm = (g.broaderMeshRoot || '').trim().toLowerCase();
+    const broaderCollides = Boolean(broaderNorm && collidingNorms.has(broaderNorm));
+    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length && !broaderCollides) {
       return g;
     }
     const nextState: 'mesh' | 'supplementary_concept' | 'free_text' =
@@ -1480,12 +1535,17 @@ function stripCollidingDescriptorsFromBlock(
         : g.scrTerms.length > 0
           ? 'supplementary_concept'
           : 'free_text';
-    return {
+    const updatedGroup: ConceptGroup = {
       ...g,
       meshDescriptors: filteredMesh,
       freeTermsEn: filteredFree,
-      resolutionState: nextState
+      resolutionState: nextState,
+      ...(broaderCollides ? { broaderMeshRoot: undefined } : {})
     };
+    if (broaderCollides) {
+      delete (updatedGroup as { broaderMeshRoot?: string }).broaderMeshRoot;
+    }
+    return updatedGroup;
   });
 
   return {
@@ -1871,10 +1931,18 @@ export function updateBlockPharmaExpansion(
       : undefined;
 
   if (!block.structuredAxis || block.structuredAxis.groups.length === 0) {
+    const byClass = getNormalizedInnExpansionsByClass(block);
+    if (cleanTerms.length > 0 && nextMeta) {
+      byClass[normalizedUi] = { terms: cleanTerms, meta: nextMeta };
+    } else {
+      delete byClass[normalizedUi];
+    }
+    const summary = summarizeInnExpansionsByClass(byClass);
     const nextBlock: MappedBlock = {
       ...block,
-      ...(cleanTerms.length > 0 ? { expandedInnTerms: cleanTerms } : { expandedInnTerms: undefined }),
-      ...(nextMeta ? { innExpansionMeta: nextMeta } : { innExpansionMeta: undefined })
+      expandedInnTerms: summary.expandedInnTerms,
+      innExpansionMeta: summary.innExpansionMeta,
+      innExpansionsByClass: summary.innExpansionsByClass
     };
     return nextBlock;
   }
@@ -1901,7 +1969,7 @@ export function updateBlockPharmaExpansion(
 
   let targetIdx = block.structuredAxis.groups.findIndex(
     (g) =>
-      g.innExpansionMeta?.meshUi.trim().toUpperCase() === normalizedUi ||
+      Boolean(getNormalizedInnExpansionsByClass(g)[normalizedUi]) ||
       g.meshDescriptors.some((d) => matchingDescriptorNames.has(d.trim().toLowerCase()))
   );
   if (targetIdx < 0) {
@@ -1918,44 +1986,35 @@ export function updateBlockPharmaExpansion(
 
   const nextGroups = block.structuredAxis.groups.map((group, idx) => {
     if (idx !== targetIdx) return group;
+    const byClass = getNormalizedInnExpansionsByClass(group);
+    if (cleanTerms.length > 0 && nextMeta) {
+      byClass[normalizedUi] = { terms: cleanTerms, meta: nextMeta };
+    } else {
+      delete byClass[normalizedUi];
+    }
+    const summary = summarizeInnExpansionsByClass(byClass);
     const updatedGroup: ConceptGroup = {
       ...group,
-      ...(cleanTerms.length > 0
-        ? { expandedInnTerms: cleanTerms }
-        : { expandedInnTerms: undefined }),
-      ...(nextMeta ? { innExpansionMeta: nextMeta } : { innExpansionMeta: undefined })
+      expandedInnTerms: summary.expandedInnTerms,
+      innExpansionMeta: summary.innExpansionMeta,
+      innExpansionsByClass: summary.innExpansionsByClass
     };
     return updatedGroup;
   });
 
-  const aggregatedTerms = Array.from(
-    new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
-  );
-  const aggregatedInternational = Array.from(
-    new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.internationalTerms ?? []))
-  );
-  const aggregatedCustom = Array.from(
-    new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
-  );
-  const hasIntlScope = nextGroups.some((g) => g.innExpansionMeta?.scope === 'INTL_ATC_MESH');
-  const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+  const blockByClass: Record<string, InnClassExpansionEntry> = {};
+  for (const g of nextGroups) {
+    for (const [ui, entry] of Object.entries(getNormalizedInnExpansionsByClass(g))) {
+      blockByClass[ui] = entry;
+    }
+  }
+  const blockSummary = summarizeInnExpansionsByClass(blockByClass);
 
   return {
     ...block,
-    expandedInnTerms: aggregatedTerms.length > 0 ? aggregatedTerms : undefined,
-    innExpansionMeta: firstActiveMeta
-      ? {
-          ...firstActiveMeta,
-          scope:
-            hasIntlScope || aggregatedInternational.length > 0 || aggregatedCustom.length > 0
-              ? 'INTL_ATC_MESH'
-              : 'FR_BDPM',
-          ...(aggregatedInternational.length > 0
-            ? { internationalTerms: aggregatedInternational }
-            : {}),
-          ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
-        }
-      : undefined,
+    expandedInnTerms: blockSummary.expandedInnTerms,
+    innExpansionMeta: blockSummary.innExpansionMeta,
+    innExpansionsByClass: blockSummary.innExpansionsByClass,
     structuredAxis: {
       ...block.structuredAxis,
       groups: nextGroups
@@ -1965,7 +2024,7 @@ export function updateBlockPharmaExpansion(
 
 /**
  * Lit de façon pure les DCI d'expansion pharmacologique actives pour une classe MeSH ou ATC4 donnée
- * sur un `MappedBlock` (compatible blocs structurés et revues sauvegardées pré-Phase 2).
+ * sur un `MappedBlock` (compatible blocs multi-tiroirs, blocs structurés et revues sauvegardées pré-Lot 6).
  */
 export function getActivePharmaExpansionForClass(
   block: MappedBlock,
@@ -1978,31 +2037,45 @@ export function getActivePharmaExpansionForClass(
 } {
   const normUi = meshUi.trim().toUpperCase();
   if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
+    for (const group of block.structuredAxis.groups) {
+      const entry = getNormalizedInnExpansionsByClass(group)[normUi];
+      if (entry) {
+        return {
+          terms: entry.terms,
+          internationalTerms: entry.meta.internationalTerms ?? [],
+          customTerms: entry.meta.customTerms ?? [],
+          scope: entry.meta.scope
+        };
+      }
+    }
     const matchingDescNames = new Set(
       (block.descriptors || [])
         .filter((d) => d.meshId.trim().toUpperCase() === normUi)
         .map((d) => d.descriptor.trim().toLowerCase())
     );
-    const group = block.structuredAxis.groups.find(
+    const legacyUntaggedGroup = block.structuredAxis.groups.find(
       (g) =>
-        g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+        !g.innExpansionsByClass &&
+        !g.innExpansionMeta &&
+        (g.expandedInnTerms?.length ?? 0) > 0 &&
         g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase()))
     );
-    if (group) {
+    if (legacyUntaggedGroup) {
       return {
-        terms: group.expandedInnTerms ?? [],
-        internationalTerms: group.innExpansionMeta?.internationalTerms ?? [],
-        customTerms: group.innExpansionMeta?.customTerms ?? [],
-        scope: group.innExpansionMeta?.scope ?? 'FR_BDPM'
+        terms: legacyUntaggedGroup.expandedInnTerms ?? [],
+        internationalTerms: [],
+        customTerms: [],
+        scope: 'FR_BDPM'
       };
     }
   }
-  if (block.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi) {
+  const blockEntry = getNormalizedInnExpansionsByClass(block)[normUi];
+  if (blockEntry) {
     return {
-      terms: block.expandedInnTerms ?? [],
-      internationalTerms: block.innExpansionMeta.internationalTerms ?? [],
-      customTerms: block.innExpansionMeta.customTerms ?? [],
-      scope: block.innExpansionMeta.scope ?? 'FR_BDPM'
+      terms: blockEntry.terms,
+      internationalTerms: blockEntry.meta.internationalTerms ?? [],
+      customTerms: blockEntry.meta.customTerms ?? [],
+      scope: blockEntry.meta.scope
     };
   }
   return { terms: [], internationalTerms: [], customTerms: [], scope: 'FR_BDPM' };
@@ -2030,7 +2103,7 @@ export function getSiblingCoveredInnTermsForClass(
   );
   const ownerIdx = axis.groups.findIndex(
     (g) =>
-      g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+      Boolean(getNormalizedInnExpansionsByClass(g)[normUi]) ||
       g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase()))
   );
 
@@ -2057,20 +2130,33 @@ export function getSiblingCoveredInnTermsForClass(
 }
 
 /**
- * Construit la table `groupId -> PharmaClassLookupResult` pour les groupes `drug_class`
- * des axes `I`/`C` présents dans `blocks` (ne charge l'index BDPM que si un MeSH Dxxxxxx est présent).
+ * Construit la table multi-classes `groupId -> readonly PharmaClassLookupResult[]` pour les groupes
+ * `drug_class` des axes `I`/`C` (permet à un même groupe `AOD` de porter `ATC4:B01AE` ET `ATC4:B01AF`).
  */
-export async function resolvePharmaClassesByGroupIdFromBlocks(
+export async function resolveAllPharmaClassesByGroupIdFromBlocks(
   blocks: readonly MappedBlock[],
   approach?: 'pico' | 'peco'
-): Promise<ReadonlyMap<string, PharmaClassLookupResult>> {
-  const map = new Map<string, PharmaClassLookupResult>();
+): Promise<ReadonlyMap<string, readonly PharmaClassLookupResult[]>> {
+  const map = new Map<string, PharmaClassLookupResult[]>();
+  const appendClass = (groupId: string, cls: PharmaClassLookupResult) => {
+    const normUi = cls.meshUi.trim().toUpperCase();
+    const list = map.get(groupId) ?? [];
+    if (!list.some((item) => item.meshUi.trim().toUpperCase() === normUi)) {
+      list.push(cls);
+      map.set(groupId, list);
+    }
+  };
+
   for (const block of blocks) {
     if (block.picoType !== 'I' && block.picoType !== 'C') continue;
     const axis = block.structuredAxis;
     if (!axis || axis.groups.length === 0) continue;
-    const hasDrugClassGroup = axis.groups.some((g) => g.kind === 'drug_class');
-    if (!hasDrugClassGroup) continue;
+    const activeDrugClassGroups = axis.groups.filter(
+      (g) => !g.excludedByCochraneDefault && g.kind === 'drug_class'
+    );
+    if (activeDrugClassGroups.length === 0 && !axis.groups.some((g) => g.kind === 'drug_class')) {
+      continue;
+    }
 
     // Résout à la fois les descripteurs MeSH Dxxxxxx et les clés secondaires ATC4 (ex. B01AA / B01AE / B01AF
     // après retrait de D000925 par collision I ∩ C)
@@ -2111,18 +2197,21 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
       let targetGroup = axis.groups.find(
         (g) =>
           g.kind === 'drug_class' &&
-          (g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+          (Boolean(getNormalizedInnExpansionsByClass(g)[normUi]) ||
             g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase())))
       );
-      // Pour les classes secondaires ATC4 (ex. après collision I ∩ C ayant retiré D000925),
-      // associer au groupe `drug_class` non encore mappé sur ce bloc
+      // Pour les classes secondaires ATC4 (ex. B01AE + B01AF sur un seul groupe `i-aod`),
+      // associer au groupe `drug_class` correspondant (ou à l'unique groupe `drug_class` actif)
       if (!targetGroup && cls.classType === 'atc4_secondary') {
-        targetGroup = axis.groups.find(
-          (g) => !g.excludedByCochraneDefault && g.kind === 'drug_class' && !map.has(g.id)
-        );
+        if (activeDrugClassGroups.length === 1) {
+          targetGroup = activeDrugClassGroups[0];
+        } else {
+          targetGroup =
+            activeDrugClassGroups.find((g) => !map.has(g.id)) ?? activeDrugClassGroups[0];
+        }
       }
-      if (targetGroup && !map.has(targetGroup.id)) {
-        map.set(targetGroup.id, cls);
+      if (targetGroup) {
+        appendClass(targetGroup.id, cls);
       }
     }
   }
@@ -2130,15 +2219,33 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
 }
 
 /**
+ * Construit la table `groupId -> PharmaClassLookupResult` (1re classe par groupe, compatibilité ascendante).
+ * Utiliser `resolveAllPharmaClassesByGroupIdFromBlocks` pour la réconciliation multi-tiroirs (ex. AOD B01AE + B01AF).
+ */
+export async function resolvePharmaClassesByGroupIdFromBlocks(
+  blocks: readonly MappedBlock[],
+  approach?: 'pico' | 'peco'
+): Promise<ReadonlyMap<string, PharmaClassLookupResult>> {
+  const allByGroup = await resolveAllPharmaClassesByGroupIdFromBlocks(blocks, approach);
+  const singleMap = new Map<string, PharmaClassLookupResult>();
+  for (const [groupId, list] of allByGroup.entries()) {
+    if (list.length > 0) {
+      singleMap.set(groupId, list[0]);
+    }
+  }
+  return singleMap;
+}
+
+/**
  * Réconcilie les `MappedBlock` après un patch IA : tout terme libre ajouté sur un groupe `drug_class`
- * correspondant à une DCI (ou un alias) de la classe dans `bdpm-mesh-inn-index.json` est routé
- * automatiquement vers `expandedInnTerms` et retiré de `freeTermsEn` / `entryTerms`.
+ * correspondant à une DCI (ou un alias) de l'une de ses classes dans `bdpm-mesh-inn-index.json` est routé
+ * automatiquement vers `innExpansionsByClass` / `expandedInnTerms` et retiré de `freeTermsEn` / `entryTerms`.
  */
 export async function reconcileMappedBlocksWithPharmaIndex(
   blocks: readonly MappedBlock[],
   approach?: 'pico' | 'peco'
 ): Promise<MappedBlock[]> {
-  const pharmaByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(blocks, approach);
+  const pharmaByGroupId = await resolveAllPharmaClassesByGroupIdFromBlocks(blocks, approach);
   if (pharmaByGroupId.size === 0) {
     return [...blocks];
   }
@@ -2151,9 +2258,9 @@ export async function reconcileMappedBlocksWithPharmaIndex(
 
     let axisChanged = false;
     const nextGroups = axis.groups.map((group) => {
-      const cls = pharmaByGroupId.get(group.id);
-      if (!cls) return group;
-      const reconciled = reconcileGroupFreeTermsWithPharmaClass(group, cls);
+      const classes = pharmaByGroupId.get(group.id);
+      if (!classes || classes.length === 0) return group;
+      const reconciled = reconcileGroupFreeTermsWithPharmaClasses(group, classes);
       if (reconciled !== group) {
         axisChanged = true;
       }
@@ -2169,35 +2276,20 @@ export async function reconcileMappedBlocksWithPharmaIndex(
     const nextEntryTerms = Array.from(
       new Set(groupsForSummary.flatMap((g) => [...g.freeTermsEn, ...g.scrTerms]))
     );
-    const aggregatedTerms = Array.from(
-      new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
-    );
-    const aggregatedInternational = Array.from(
-      new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.internationalTerms ?? []))
-    );
-    const aggregatedCustom = Array.from(
-      new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
-    );
-    const hasIntlScope = nextGroups.some((g) => g.innExpansionMeta?.scope === 'INTL_ATC_MESH');
-    const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+    const blockByClass: Record<string, InnClassExpansionEntry> = {};
+    for (const g of nextGroups) {
+      for (const [ui, entry] of Object.entries(getNormalizedInnExpansionsByClass(g))) {
+        blockByClass[ui] = entry;
+      }
+    }
+    const blockSummary = summarizeInnExpansionsByClass(blockByClass);
 
     return {
       ...block,
       entryTerms: nextEntryTerms,
-      expandedInnTerms: aggregatedTerms.length > 0 ? aggregatedTerms : undefined,
-      innExpansionMeta: firstActiveMeta
-        ? {
-            ...firstActiveMeta,
-            scope:
-              hasIntlScope || aggregatedInternational.length > 0 || aggregatedCustom.length > 0
-                ? 'INTL_ATC_MESH'
-                : 'FR_BDPM',
-            ...(aggregatedInternational.length > 0
-              ? { internationalTerms: aggregatedInternational }
-              : {}),
-            ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
-          }
-        : undefined,
+      expandedInnTerms: blockSummary.expandedInnTerms,
+      innExpansionMeta: blockSummary.innExpansionMeta,
+      innExpansionsByClass: blockSummary.innExpansionsByClass,
       structuredAxis: {
         ...axis,
         groups: nextGroups

@@ -1,5 +1,6 @@
 import { Stethoscope, History, Settings, Check, Globe } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { canAccessWizardStep } from '../services/multiAgentWorkflow';
 
 export type WizardStepNumber = 1 | 2 | 3 | 4;
 
@@ -8,6 +9,8 @@ export interface HeaderProps {
   readonly onSelectWizardStep: (step: WizardStepNumber) => void;
   readonly hasResults: boolean;
   readonly isPicoStale?: boolean;
+  readonly isPubMedCountStale?: boolean;
+  readonly isUpdatingQuery?: boolean;
   readonly onOpenHistory: () => void;
   readonly onOpenPrerequisites?: () => void;
   readonly onOpenAiSettings?: () => void;
@@ -24,6 +27,8 @@ export default function Header({
   onSelectWizardStep,
   hasResults,
   isPicoStale = false,
+  isPubMedCountStale = false,
+  isUpdatingQuery = false,
   onOpenHistory,
   onOpenPrerequisites,
   onOpenAiSettings,
@@ -35,13 +40,28 @@ export default function Header({
 }: HeaderProps) {
   const { locale, setLocale, t } = useTranslation();
 
-  const canAccessDownstreamSteps = hasResults && !isGenerating && !isPicoStale;
+  const accessState = {
+    hasResults,
+    isGenerating,
+    isPicoStale,
+    isPubMedCountStale,
+    isUpdatingQuery,
+    currentStep: wizardStep
+  };
   const steps: ReadonlyArray<{ readonly num: WizardStepNumber; readonly label: string; readonly enabled: boolean }> = [
-    { num: 1, label: t.header.step1Short, enabled: !isGenerating || wizardStep === 1 },
-    { num: 2, label: t.header.step2Short, enabled: canAccessDownstreamSteps },
-    { num: 3, label: t.header.step3Short, enabled: canAccessDownstreamSteps },
-    { num: 4, label: t.header.step4Short, enabled: canAccessDownstreamSteps }
+    { num: 1, label: t.header.step1Short, enabled: canAccessWizardStep(1, accessState) },
+    { num: 2, label: t.header.step2Short, enabled: canAccessWizardStep(2, accessState) },
+    { num: 3, label: t.header.step3Short, enabled: canAccessWizardStep(3, accessState) },
+    { num: 4, label: t.header.step4Short, enabled: canAccessWizardStep(4, accessState) }
   ];
+
+  const getBlockedTitle = (stepNum: WizardStepNumber): string | undefined => {
+    if (isPicoStale && stepNum > 1) return t.header.picoStaleStepBlockedTitle;
+    if ((isPubMedCountStale || isUpdatingQuery) && stepNum >= 3) {
+      return t.step2.step3BlockedRecountHint;
+    }
+    return undefined;
+  };
 
   const isAllConnected = Boolean(isAiOnline && (hasNcbiKey || isHetopConnected));
 
@@ -78,7 +98,7 @@ export default function Header({
                 <button
                   type="button"
                   disabled={!s.enabled}
-                  title={isPicoStale && s.num > 1 ? t.header.picoStaleStepBlockedTitle : undefined}
+                  title={getBlockedTitle(s.num)}
                   onClick={() => s.enabled && onSelectWizardStep(s.num)}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                     isActive
@@ -160,6 +180,7 @@ export default function Header({
               key={s.num}
               type="button"
               disabled={!s.enabled}
+              title={getBlockedTitle(s.num)}
               onClick={() => s.enabled && onSelectWizardStep(s.num)}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
                 isActive

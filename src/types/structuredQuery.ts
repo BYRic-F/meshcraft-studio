@@ -21,6 +21,144 @@ export interface InnExpansionMeta {
   readonly customTerms?: readonly string[];
 }
 
+export interface InnClassExpansionEntry {
+  readonly terms: readonly string[];
+  readonly meta: InnExpansionMeta;
+}
+
+export interface InnExpansionCarrier {
+  readonly expandedInnTerms?: readonly string[];
+  readonly innExpansionMeta?: InnExpansionMeta;
+  readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
+}
+
+export function cloneInnExpansionMeta(meta: InnExpansionMeta): InnExpansionMeta {
+  return {
+    meshUi: meta.meshUi.trim().toUpperCase(),
+    scope: meta.scope,
+    generatedAt: meta.generatedAt,
+    ...(meta.internationalTerms && meta.internationalTerms.length > 0
+      ? { internationalTerms: [...meta.internationalTerms] }
+      : {}),
+    ...(meta.customTerms && meta.customTerms.length > 0
+      ? { customTerms: [...meta.customTerms] }
+      : {})
+  };
+}
+
+export function cloneInnExpansionsByClass(
+  byClass?: Readonly<Record<string, InnClassExpansionEntry>>
+): Record<string, InnClassExpansionEntry> | undefined {
+  if (!byClass) return undefined;
+  const result: Record<string, InnClassExpansionEntry> = {};
+  for (const [rawKey, entry] of Object.entries(byClass)) {
+    if (!entry || !entry.terms || entry.terms.length === 0) continue;
+    const key = (rawKey || entry.meta.meshUi || '').trim().toUpperCase();
+    if (!key) continue;
+    result[key] = {
+      terms: [...entry.terms],
+      meta: cloneInnExpansionMeta({ ...entry.meta, meshUi: key })
+    };
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/**
+ * Retourne une map normalisée `MESH_UI -> InnClassExpansionEntry` à partir d'un groupe ou d'un bloc,
+ * avec repli transparent sur le couple historique (`expandedInnTerms` + `innExpansionMeta`)
+ * pour une rétrocompatibilité à 100 % avec les revues sauvegardées avant le Lot 6.
+ */
+export function getNormalizedInnExpansionsByClass(
+  carrier?: InnExpansionCarrier
+): Record<string, InnClassExpansionEntry> {
+  if (!carrier) return {};
+  const cloned = cloneInnExpansionsByClass(carrier.innExpansionsByClass);
+  if (cloned) return cloned;
+  if (
+    carrier.innExpansionMeta &&
+    carrier.expandedInnTerms &&
+    carrier.expandedInnTerms.length > 0
+  ) {
+    const key = carrier.innExpansionMeta.meshUi.trim().toUpperCase();
+    if (key) {
+      return {
+        [key]: {
+          terms: [...carrier.expandedInnTerms],
+          meta: cloneInnExpansionMeta({ ...carrier.innExpansionMeta, meshUi: key })
+        }
+      };
+    }
+  }
+  return {};
+}
+
+/**
+ * Agrège une map multi-classes `innExpansionsByClass` en champs plats de compatibilité
+ * (`expandedInnTerms`, `innExpansionMeta` synthétique et `innExpansionsByClass` nettoyée).
+ */
+export function summarizeInnExpansionsByClass(
+  byClass: Readonly<Record<string, InnClassExpansionEntry>>
+): {
+  readonly expandedInnTerms?: readonly string[];
+  readonly innExpansionMeta?: InnExpansionMeta;
+  readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
+} {
+  const cleaned = cloneInnExpansionsByClass(byClass);
+  if (!cleaned) {
+    return {};
+  }
+  const entries = Object.values(cleaned);
+  const aggregatedTerms = Array.from(
+    new Set(
+      entries.flatMap((e) =>
+        e.terms
+          .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      )
+    )
+  );
+  if (aggregatedTerms.length === 0) {
+    return {};
+  }
+  const aggregatedInternational = Array.from(
+    new Set(
+      entries.flatMap((e) =>
+        (e.meta.internationalTerms ?? [])
+          .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      )
+    )
+  );
+  const aggregatedCustom = Array.from(
+    new Set(
+      entries.flatMap((e) =>
+        (e.meta.customTerms ?? [])
+          .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+          .filter(Boolean)
+      )
+    )
+  );
+  const hasIntlScope =
+    entries.some((e) => e.meta.scope === 'INTL_ATC_MESH') ||
+    aggregatedInternational.length > 0 ||
+    aggregatedCustom.length > 0;
+  const firstMeta = entries[0].meta;
+
+  return {
+    expandedInnTerms: aggregatedTerms,
+    innExpansionMeta: {
+      meshUi: firstMeta.meshUi,
+      scope: hasIntlScope ? 'INTL_ATC_MESH' : 'FR_BDPM',
+      generatedAt: firstMeta.generatedAt,
+      ...(aggregatedInternational.length > 0
+        ? { internationalTerms: aggregatedInternational }
+        : {}),
+      ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
+    },
+    innExpansionsByClass: cleaned
+  };
+}
+
 export interface ConceptGroup {
   readonly id: string;
   readonly labelFr: string;
@@ -32,6 +170,7 @@ export interface ConceptGroup {
   readonly freeTermsEn: string[];
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: InnExpansionMeta;
+  readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
   readonly resolutionState: 'mesh' | 'supplementary_concept' | 'free_text';
   readonly lockedByUser?: boolean;
   readonly excludedByCochraneDefault?: boolean;

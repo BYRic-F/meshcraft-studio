@@ -9,6 +9,7 @@ import type { StudyDesignType } from './localAiService';
 import type { MappedBlock, PipelineSettings } from './multiAgentWorkflow';
 import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
 import { isPecoExposureReview } from './prosperoService';
+import { getNormalizedInnExpansionsByClass } from '../types/structuredQuery';
 
 export interface PrismaFlowData {
   identification: {
@@ -284,15 +285,32 @@ function buildPharmaExpansionMethodologyNote(
   };
 
   for (const block of mappedBlocks) {
+    let collectedFromGroups = false;
     if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
       for (const group of block.structuredAxis.groups) {
-        if (group.expandedInnTerms && group.expandedInnTerms.length > 0) {
+        const byClass = getNormalizedInnExpansionsByClass(group);
+        const classEntries = Object.values(byClass);
+        if (classEntries.length > 0) {
+          collectedFromGroups = true;
+          for (const entry of classEntries) {
+            collectTerms(entry.terms);
+            collectMeta(entry.meta);
+          }
+        } else if (group.expandedInnTerms && group.expandedInnTerms.length > 0) {
+          collectedFromGroups = true;
           collectTerms(group.expandedInnTerms);
           collectMeta(group.innExpansionMeta);
         }
       }
     }
-    if (block.expandedInnTerms && block.expandedInnTerms.length > 0) {
+    const blockByClass = getNormalizedInnExpansionsByClass(block);
+    const blockClassEntries = Object.values(blockByClass);
+    if (blockClassEntries.length > 0) {
+      for (const entry of blockClassEntries) {
+        collectTerms(entry.terms);
+        collectMeta(entry.meta);
+      }
+    } else if (!collectedFromGroups && block.expandedInnTerms && block.expandedInnTerms.length > 0) {
       collectTerms(block.expandedInnTerms);
       collectMeta(block.innExpansionMeta);
     }

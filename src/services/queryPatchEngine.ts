@@ -3,7 +3,11 @@ import {
   PatchApplicationResult,
   QueryPatchOp,
   StructuredAxis,
-  isValidEnglishSearchTerm
+  cloneInnExpansionMeta,
+  cloneInnExpansionsByClass,
+  getNormalizedInnExpansionsByClass,
+  isValidEnglishSearchTerm,
+  summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
 import { resolveConceptGroupOfficial } from './meshDatabase';
 import { MeshDescriptorItem } from './rustEngineService';
@@ -18,14 +22,17 @@ import {
 export interface ApplyQueryPatchOptions {
   readonly initialComparatorActive?: boolean;
   readonly articleCount?: number;
-  readonly pharmaClassesByGroupId?: ReadonlyMap<string, PharmaClassLookupResult>;
+  readonly pharmaClassesByGroupId?: ReadonlyMap<
+    string,
+    PharmaClassLookupResult | readonly PharmaClassLookupResult[]
+  >;
 }
 
 /**
- * Réconcilie les termes libres (`freeTermsEn`) d'un groupe `drug_class` avec sa classe ANSM/BDPM :
- * tout terme correspondant à une DCI (ou un alias) de cette classe est routé vers `expandedInnTerms`
- * (avec tous ses termes de recherche associés) et retiré de `freeTermsEn` afin que la case se coche
- * automatiquement dans le tiroir et reste protégée de la troncature `*`.
+ * Réconcilie les termes libres (`freeTermsEn`) d'un groupe `drug_class` avec sa classe ANSM/BDPM ou ATC4 :
+ * tout terme correspondant à une DCI (ou un alias) de cette classe est routé vers `innExpansionsByClass[meshUi]`
+ * et `expandedInnTerms` (avec tous ses termes de recherche associés) et retiré de `freeTermsEn` afin que la case
+ * se coche automatiquement dans le tiroir correspondant sans écraser les autres tiroirs du même groupe.
  */
 export function reconcileGroupFreeTermsWithPharmaClass(
   group: ConceptGroup,
@@ -35,12 +42,18 @@ export function reconcileGroupFreeTermsWithPharmaClass(
     return group;
   }
 
+  const normalizedUi = cls.meshUi.trim().toUpperCase();
+  const existingByClass = getNormalizedInnExpansionsByClass(group);
+  const currentEntry = existingByClass[normalizedUi];
+
   const remainingFreeTerms: string[] = [];
-  const nextExpandedTerms = new Set<string>(
-    (group.expandedInnTerms ?? []).map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean)
+  const nextClassTerms = new Set<string>(
+    (currentEntry?.terms ?? [])
+      .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter(Boolean)
   );
   const nextInternationalTerms = new Set<string>(
-    (group.innExpansionMeta?.internationalTerms ?? [])
+    (currentEntry?.meta.internationalTerms ?? [])
       .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
       .filter(Boolean)
   );
@@ -51,14 +64,14 @@ export function reconcileGroupFreeTermsWithPharmaClass(
     if (matchedMol) {
       movedAny = true;
       for (const expanded of expandMoleculeSearchTerms(matchedMol)) {
-        nextExpandedTerms.add(expanded);
+        nextClassTerms.add(expanded);
       }
       continue;
     }
     const matchedIntl = matchTermToPharmaInternationalInn(cls, term);
     if (matchedIntl) {
       movedAny = true;
-      nextExpandedTerms.add(matchedIntl);
+      nextClassTerms.add(matchedIntl);
       nextInternationalTerms.add(matchedIntl);
       continue;
     }
@@ -69,27 +82,51 @@ export function reconcileGroupFreeTermsWithPharmaClass(
     return group;
   }
 
-  const existingCustom = group.innExpansionMeta?.customTerms;
+  const existingCustom = currentEntry?.meta.customTerms;
   const intlList = Array.from(nextInternationalTerms);
   const resolvedScope =
     intlList.length > 0 ||
     (existingCustom && existingCustom.length > 0) ||
-    group.innExpansionMeta?.scope === 'INTL_ATC_MESH'
+    currentEntry?.meta.scope === 'INTL_ATC_MESH'
       ? 'INTL_ATC_MESH'
       : 'FR_BDPM';
 
-  return {
-    ...group,
-    freeTermsEn: remainingFreeTerms,
-    expandedInnTerms: Array.from(nextExpandedTerms),
-    innExpansionMeta: {
-      meshUi: cls.meshUi.trim().toUpperCase(),
+  existingByClass[normalizedUi] = {
+    terms: Array.from(nextClassTerms),
+    meta: {
+      meshUi: normalizedUi,
       scope: resolvedScope,
-      generatedAt: cls.generatedAt || group.innExpansionMeta?.generatedAt || '',
+      generatedAt: cls.generatedAt || currentEntry?.meta.generatedAt || '',
       ...(intlList.length > 0 ? { internationalTerms: intlList } : {}),
       ...(existingCustom && existingCustom.length > 0 ? { customTerms: [...existingCustom] } : {})
     }
   };
+
+  const summary = summarizeInnExpansionsByClass(existingByClass);
+
+  return {
+    ...group,
+    freeTermsEn: remainingFreeTerms,
+    expandedInnTerms: summary.expandedInnTerms,
+    innExpansionMeta: summary.innExpansionMeta,
+    innExpansionsByClass: summary.innExpansionsByClass
+  };
+}
+
+/**
+ * Réconcilie les termes libres d'un groupe `drug_class` contre une ou plusieurs classes pharmacologiques
+ * (ex. `ATC4:B01AE` + `ATC4:B01AF` sur un même groupe `AOD`).
+ */
+export function reconcileGroupFreeTermsWithPharmaClasses(
+  group: ConceptGroup,
+  classes: PharmaClassLookupResult | readonly PharmaClassLookupResult[]
+): ConceptGroup {
+  const list = Array.isArray(classes) ? classes : [classes];
+  let current = group;
+  for (const cls of list) {
+    current = reconcileGroupFreeTermsWithPharmaClass(current, cls);
+  }
+  return current;
 }
 
 export interface IncrementalResolutionResult {
@@ -110,25 +147,15 @@ interface MutableAxis {
 }
 
 function cloneGroup(group: ConceptGroup): ConceptGroup {
+  const clonedByClass = cloneInnExpansionsByClass(group.innExpansionsByClass);
   return {
     ...group,
     meshDescriptors: [...group.meshDescriptors],
     scrTerms: [...group.scrTerms],
     freeTermsEn: [...group.freeTermsEn],
     ...(group.expandedInnTerms ? { expandedInnTerms: [...group.expandedInnTerms] } : {}),
-    ...(group.innExpansionMeta
-      ? {
-          innExpansionMeta: {
-            ...group.innExpansionMeta,
-            ...(group.innExpansionMeta.internationalTerms
-              ? { internationalTerms: [...group.innExpansionMeta.internationalTerms] }
-              : {}),
-            ...(group.innExpansionMeta.customTerms
-              ? { customTerms: [...group.innExpansionMeta.customTerms] }
-              : {})
-          }
-        }
-      : {})
+    ...(group.innExpansionMeta ? { innExpansionMeta: cloneInnExpansionMeta(group.innExpansionMeta) } : {}),
+    ...(clonedByClass ? { innExpansionsByClass: clonedByClass } : {})
   };
 }
 
@@ -336,9 +363,9 @@ export function applyQueryPatchTransaction(
         ...targetGroup,
         freeTermsEn: [...targetGroup.freeTermsEn, ...newTerms]
       };
-      const matchedPharmaClass = options?.pharmaClassesByGroupId?.get(targetGroup.id);
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClass
-        ? reconcileGroupFreeTermsWithPharmaClass(updatedRawGroup, matchedPharmaClass)
+      const matchedPharmaClasses = options?.pharmaClassesByGroupId?.get(targetGroup.id);
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClasses
+        ? reconcileGroupFreeTermsWithPharmaClasses(updatedRawGroup, matchedPharmaClasses)
         : updatedRawGroup;
       appliedOps.push({
         ...op,
@@ -717,6 +744,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
         ]);
         const preservedExpansionTerms = v1Group.expandedInnTerms ?? group.expandedInnTerms;
         const preservedExpansionMeta = v1Group.innExpansionMeta ?? group.innExpansionMeta;
+        const preservedByClass = cloneInnExpansionsByClass(
+          v1Group.innExpansionsByClass ?? group.innExpansionsByClass
+        );
         const rolledBackGroup: ConceptGroup = {
           ...candidateGroup,
           id: group.id,
@@ -725,18 +755,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
           ...(v1Group.broaderMeshRoot ? { broaderMeshRoot: v1Group.broaderMeshRoot } : {}),
           ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
           ...(preservedExpansionMeta
-            ? {
-                innExpansionMeta: {
-                  ...preservedExpansionMeta,
-                  ...(preservedExpansionMeta.internationalTerms
-                    ? { internationalTerms: [...preservedExpansionMeta.internationalTerms] }
-                    : {}),
-                  ...(preservedExpansionMeta.customTerms
-                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
-                    : {})
-                }
-              }
+            ? { innExpansionMeta: cloneInnExpansionMeta(preservedExpansionMeta) }
             : {}),
+          ...(preservedByClass ? { innExpansionsByClass: preservedByClass } : {}),
           resolutionState: v1Group.resolutionState,
           freeTermsEn: mergedFreeTerms
         };
@@ -748,23 +769,17 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       } else {
         const preservedExpansionTerms = group.expandedInnTerms ?? v1Group?.expandedInnTerms;
         const preservedExpansionMeta = group.innExpansionMeta ?? v1Group?.innExpansionMeta;
+        const preservedByClass = cloneInnExpansionsByClass(
+          group.innExpansionsByClass ?? v1Group?.innExpansionsByClass
+        );
         resolvedGroups.push({
           ...cloneGroup(candidateGroup),
           id: group.id,
           ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
           ...(preservedExpansionMeta
-            ? {
-                innExpansionMeta: {
-                  ...preservedExpansionMeta,
-                  ...(preservedExpansionMeta.internationalTerms
-                    ? { internationalTerms: [...preservedExpansionMeta.internationalTerms] }
-                    : {}),
-                  ...(preservedExpansionMeta.customTerms
-                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
-                    : {})
-                }
-              }
-            : {})
+            ? { innExpansionMeta: cloneInnExpansionMeta(preservedExpansionMeta) }
+            : {}),
+          ...(preservedByClass ? { innExpansionsByClass: preservedByClass } : {})
         });
       }
     }
@@ -893,7 +908,8 @@ export function formatStructuredAxisSummary(axis?: StructuredAxis): string {
 
 function formatTouchedGroupsDetailedSummary(
   axis: StructuredAxis | undefined,
-  touchedGroupIds: ReadonlySet<string>
+  touchedGroupIds: ReadonlySet<string>,
+  broaderRootUpdatedGroupIds: ReadonlySet<string> = new Set<string>()
 ): string {
   if (!axis || !axis.active || axis.groups.length === 0) {
     return '';
@@ -909,9 +925,21 @@ function formatTouchedGroupsDetailedSummary(
       const terms = [...(g.freeTermsEn || []), ...(g.expandedInnTerms || [])]
         .map((t) => t.trim())
         .filter(Boolean);
+      const compiledMesh = (g.meshDescriptors || [])
+        .map((d) => d.trim())
+        .filter(Boolean);
       const parts: string[] = [base];
-      if (g.broaderMeshRoot && g.broaderMeshRoot.trim()) {
-        parts.push(`[MeSH: ${g.broaderMeshRoot.trim()}]`);
+      if (compiledMesh.length > 0) {
+        parts.push(`[MeSH: ${compiledMesh.join(', ')}]`);
+      }
+      if (broaderRootUpdatedGroupIds.has(g.id) && g.broaderMeshRoot && g.broaderMeshRoot.trim()) {
+        const cleanRoot = g.broaderMeshRoot.trim();
+        const alreadyInMesh = compiledMesh.some(
+          (d) => d.toLowerCase() === cleanRoot.toLowerCase()
+        );
+        if (!alreadyInMesh) {
+          parts.push(`[Racine MeSH: ${cleanRoot}]`);
+        }
       }
       if (terms.length > 0) {
         parts.push(`(${terms.join(', ')})`);
@@ -941,6 +969,7 @@ export function buildAxisPatchDiffPreview(
   );
 
   const touchedGroupIdsByAxis = new Map<'P' | 'I' | 'C' | 'O' | 'NOT', Set<string>>();
+  const broaderRootUpdatedGroupIds = new Set<string>();
   for (const op of patchPreview.appliedOps) {
     if (
       op.op === 'add_synonyms' ||
@@ -948,6 +977,9 @@ export function buildAxisPatchDiffPreview(
       op.op === 'update_broader_root' ||
       op.op === 'remove_group'
     ) {
+      if (op.op === 'update_broader_root') {
+        broaderRootUpdatedGroupIds.add(op.groupId);
+      }
       const axis =
         findGroupLocationInAxes(currentAxes, op.groupId).axis ??
         findGroupLocationInAxes(patchPreview.nextAxes, op.groupId).axis;
@@ -974,8 +1006,16 @@ export function buildAxisPatchDiffPreview(
 
     if (beforeSummary === afterSummary && beforeActive === afterActive) {
       const touchedIds = touchedGroupIdsByAxis.get(meta.axis) ?? new Set<string>();
-      beforeSummary = formatTouchedGroupsDetailedSummary(beforeAxis, touchedIds);
-      afterSummary = formatTouchedGroupsDetailedSummary(afterAxis, touchedIds);
+      beforeSummary = formatTouchedGroupsDetailedSummary(
+        beforeAxis,
+        touchedIds,
+        broaderRootUpdatedGroupIds
+      );
+      afterSummary = formatTouchedGroupsDetailedSummary(
+        afterAxis,
+        touchedIds,
+        broaderRootUpdatedGroupIds
+      );
     }
 
     diffs.push({

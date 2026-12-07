@@ -16,7 +16,8 @@ import {
   computePicoGenerationFingerprint,
   computeRefinementStateFingerprint,
   isPubMedCountStaleForResult,
-  resolvePharmaClassesByGroupIdFromBlocks,
+  canAccessWizardStep,
+  resolveAllPharmaClassesByGroupIdFromBlocks,
   PicoInputs,
   PipelineSettings,
   MappedBlock,
@@ -286,7 +287,7 @@ function MeSHcraftStudioShell() {
       );
       if (pipelineEpochRef.current !== epoch) return null;
       const initialComparatorActive = Boolean(settings.activePico?.c && picoInputs.c?.trim());
-      const pharmaClassesByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(
+      const pharmaClassesByGroupId = await resolveAllPharmaClassesByGroupIdFromBlocks(
         resultData.mappedBlocks,
         settings.approach
       );
@@ -1218,7 +1219,7 @@ function MeSHcraftStudioShell() {
   );
   const isPubMedCountStale = isPubMedCountStaleForResult(resultData);
 
-  const handleSelectWizardStep = async (targetStep: WizardStepNumber): Promise<void> => {
+  const handleSelectWizardStep = (targetStep: WizardStepNumber): void => {
     if (isGenerating || isRefiningAudit) return;
     if (targetStep === 1) {
       setWizardStep(1);
@@ -1228,12 +1229,18 @@ function MeSHcraftStudioShell() {
       setWizardStep(1);
       return;
     }
-    if ((targetStep === 3 || targetStep === 4) && isPubMedCountStale) {
-      const recounted = await handleUpdatePubMedQuery(resultData.pubmedQuery);
-      if (!recounted) {
-        setErrorBanner((prev) => prev || t.step2.pubmedRecountRequiredForStep3);
-        return;
-      }
+    if (
+      !canAccessWizardStep(targetStep, {
+        hasResults: Boolean(resultData),
+        isGenerating,
+        isPicoStale,
+        isPubMedCountStale,
+        isUpdatingQuery,
+        isRefiningAudit,
+        currentStep: wizardStep
+      })
+    ) {
+      return;
     }
     setWizardStep(targetStep);
   };
@@ -1256,9 +1263,11 @@ function MeSHcraftStudioShell() {
         historyCount={savedReviews.length}
         isGenerating={isGenerating}
         wizardStep={wizardStep}
-        onSelectWizardStep={(step) => { void handleSelectWizardStep(step); }}
+        onSelectWizardStep={(step) => { handleSelectWizardStep(step); }}
         hasResults={Boolean(resultData)}
         isPicoStale={isPicoStale}
+        isPubMedCountStale={isPubMedCountStale}
+        isUpdatingQuery={isUpdatingQuery}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
@@ -1351,7 +1360,7 @@ function MeSHcraftStudioShell() {
               isRunningAiAudit={isRunningAiAudit}
               isAiAuditStale={isAiAuditStale}
               onBackToStep1={() => setWizardStep(1)}
-              onGoToStep3={() => { void handleSelectWizardStep(3); }}
+              onGoToStep3={() => { handleSelectWizardStep(3); }}
               reviewProgress={reviewProgress}
               prosperoDraft={prosperoDraft}
               onProsperoDraftChange={setProsperoDraft}
@@ -1383,9 +1392,9 @@ function MeSHcraftStudioShell() {
               onCorpusLoadedForQuery={setHydratedQuery}
               isActive={wizardStep === 3}
               wizardMode={wizardStep === 3 ? 'step3' : 'step4'}
-              onBackToStep2={() => { void handleSelectWizardStep(2); }}
-              onGoToStep4={() => { void handleSelectWizardStep(4); }}
-              onBackToStep3={() => { void handleSelectWizardStep(3); }}
+              onBackToStep2={() => { handleSelectWizardStep(2); }}
+              onGoToStep4={() => { handleSelectWizardStep(4); }}
+              onBackToStep3={() => { handleSelectWizardStep(3); }}
               prosperoId={prosperoId}
               onProsperoIdChange={setProsperoId}
               settings={settings}

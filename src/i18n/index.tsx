@@ -164,6 +164,7 @@ export interface TranslationDictionary {
     readonly pharmaCustomInputPlaceholder: string;
     readonly pharmaCustomAddBtn: string;
     readonly pharmaSnapshotTraceBadge: string;
+    readonly pharmaSnapshotTraceIntlBadge: string;
     readonly pharmaSnapshotStaleWarning: string;
     readonly pharmaScopeHint: string;
     readonly applyEditedQueryBtn: string;
@@ -345,6 +346,7 @@ export interface TranslationDictionary {
     readonly robLevelUnassessed: string;
     readonly robLevelNa: string;
     readonly robNaNote: string;
+    readonly robReviewNaNote: string;
     readonly robManualJustification: string;
     readonly robManualEvaluator: string;
     readonly designRctTag: string;
@@ -707,6 +709,7 @@ export const frDictionary: TranslationDictionary = {
     pharmaCustomInputPlaceholder: 'Ajouter une DCI hors France (anglais, ex. edoxaban)...',
     pharmaCustomAddBtn: '+ Ajouter',
     pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + OMS ATC · {month}',
     pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
     pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
     applyEditedQueryBtn: 'Recalculer le volume PubMed',
@@ -896,6 +899,7 @@ export const frDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Non évalué',
     robLevelNa: 'Hors grille (N/A)',
     robNaNote: 'Format hors grille d\'évaluation des biais (revue narrative, recommandation ou autre).',
+    robReviewNaNote: 'Revue systématique / méta-analyse : hors grille RoB 2 — évaluation requise via AMSTAR 2 sur texte intégral.',
     robManualJustification: 'Évaluation ajustée manuellement par le lecteur.',
     robManualEvaluator: 'Manuel',
     designRctTag: 'ECR (RoB 2)',
@@ -1258,6 +1262,7 @@ export const enDictionary: TranslationDictionary = {
     pharmaCustomInputPlaceholder: 'Add an INN outside France (English, e.g. edoxaban)...',
     pharmaCustomAddBtn: '+ Add',
     pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + WHO ATC · {month}',
     pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
     pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
     applyEditedQueryBtn: 'Recalculate PubMed volume',
@@ -1447,6 +1452,7 @@ export const enDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Unassessed',
     robLevelNa: 'Not applicable (N/A)',
     robNaNote: 'Format outside bias appraisal checklists (narrative review, guideline or other).',
+    robReviewNaNote: 'Systematic review / meta-analysis: outside RoB 2 checklist — appraisal required via AMSTAR 2 on full text.',
     robManualJustification: 'Appraisal manually adjusted by reviewer.',
     robManualEvaluator: 'Manual',
     designRctTag: 'RCT (RoB 2)',
