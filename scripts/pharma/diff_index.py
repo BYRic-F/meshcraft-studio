@@ -39,13 +39,55 @@ def _canonical_class(entry: dict[str, Any]) -> dict[str, Any]:
         (_canonical_molecule(m) for m in entry.get("molecules", [])),
         key=lambda m: m["inn"],
     )
-    return {
+    out: dict[str, Any] = {
         "meshUi": str(entry.get("meshUi", "")).strip().upper(),
         "meshLabel": str(entry.get("meshLabel", "")).strip(),
         "classType": str(entry.get("classType", "pharmacological_action")),
         "atc4": sorted({str(c).strip().upper() for c in entry.get("atc4", []) if str(c).strip()}),
         "molecules": mols,
     }
+    intl = sorted({str(x).strip().lower() for x in entry.get("internationalInns", []) if str(x).strip()})
+    if intl:
+        out["internationalInns"] = intl
+    return out
+
+
+def _canonical_excluded_superclasses(raw: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for ui, info in sorted(raw.items()):
+        if not isinstance(info, dict):
+            continue
+        norm_ui = str(ui).strip().upper()
+        if not norm_ui:
+            continue
+        out[norm_ui] = {
+            "meshLabel": str(info.get("meshLabel", "")).strip(),
+            "count": int(info.get("count", 0)),
+        }
+    return out
+
+
+def _canonical_atc4_class(code: str, entry: dict[str, Any]) -> dict[str, Any]:
+    mols = sorted(
+        (_canonical_molecule(m) for m in entry.get("molecules", [])),
+        key=lambda m: m["inn"],
+    )
+    out: dict[str, Any] = {
+        "atc4": str(entry.get("atc4", code)).strip().upper(),
+        "meshUi": str(entry.get("meshUi", f"ATC4:{code}")).strip().upper(),
+        "labelEn": str(entry.get("labelEn", "")).strip(),
+        "labelFr": str(entry.get("labelFr", "")).strip(),
+        "molecules": mols,
+    }
+    linked = str(entry.get("linkedMeshUi", "")).strip().upper()
+    if linked:
+        out["linkedMeshUi"] = linked
+    intl = sorted({str(x).strip().lower() for x in entry.get("internationalInns", []) if str(x).strip()})
+    if intl:
+        out["internationalInns"] = intl
+    return out
 
 
 def _functional_projection(payload: dict[str, Any]) -> dict[str, Any]:
@@ -55,11 +97,23 @@ def _functional_projection(payload: dict[str, Any]) -> dict[str, Any]:
         ui: _canonical_class(entry)
         for ui, entry in sorted(raw_classes.items())
     }
+    raw_atc4 = payload.get("atc4Classes", {})
+    atc4_norm = (
+        {
+            str(code).strip().upper(): _canonical_atc4_class(str(code).strip().upper(), entry)
+            for code, entry in sorted(raw_atc4.items())
+            if isinstance(entry, dict)
+        }
+        if isinstance(raw_atc4, dict)
+        else {}
+    )
     return {
         "freshnessMonth": payload.get("freshnessMonth", ""),
         "sources": payload.get("sources", {}),
         "stats": payload.get("stats", {}),
         "classes": classes_norm,
+        "excludedSuperclasses": _canonical_excluded_superclasses(payload.get("excludedSuperclasses")),
+        "atc4Classes": atc4_norm,
     }
 
 
@@ -136,15 +190,83 @@ def compute_diff(old_data: dict[str, Any], new_data: dict[str, Any]) -> dict[str
         if oc["classType"] != nc["classType"]:
             meta_changes.append(f"type `{oc['classType']}` -> `{nc['classType']}`")
 
+        old_intl = set(oc.get("internationalInns", []))
+        new_intl = set(nc.get("internationalInns", []))
+        added_intl_inns = sorted(new_intl - old_intl)
+        removed_intl_inns = sorted(old_intl - new_intl)
+
         modified_classes.append({
             "meshUi": ui,
             "meshLabel": nc["meshLabel"],
             "addedInns": added_inns,
             "removedInns": removed_inns,
+            "addedInternationalInns": added_intl_inns,
+            "removedInternationalInns": removed_intl_inns,
             "statusChanges": status_changes,
             "aliasChanges": alias_changes,
             "atcChanges": atc_changes,
             "metaChanges": meta_changes,
+        })
+
+    # Diff excludedSuperclasses
+    old_super: dict[str, dict[str, Any]] = old_proj["excludedSuperclasses"]
+    new_super: dict[str, dict[str, Any]] = new_proj["excludedSuperclasses"]
+    added_super = [
+        {"meshUi": ui, "meshLabel": new_super[ui]["meshLabel"], "count": new_super[ui]["count"]}
+        for ui in sorted(set(new_super.keys()) - set(old_super.keys()))
+    ]
+    removed_super = [
+        {"meshUi": ui, "meshLabel": old_super[ui]["meshLabel"], "count": old_super[ui]["count"]}
+        for ui in sorted(set(old_super.keys()) - set(new_super.keys()))
+    ]
+    changed_super = [
+        {
+            "meshUi": ui,
+            "meshLabel": new_super[ui]["meshLabel"],
+            "oldCount": old_super[ui]["count"],
+            "newCount": new_super[ui]["count"],
+        }
+        for ui in sorted(set(old_super.keys()) & set(new_super.keys()))
+        if old_super[ui] != new_super[ui]
+    ]
+
+    # Diff atc4Classes
+    old_atc4: dict[str, dict[str, Any]] = old_proj["atc4Classes"]
+    new_atc4: dict[str, dict[str, Any]] = new_proj["atc4Classes"]
+    added_atc4 = [
+        {
+            "atc4": code,
+            "labelEn": new_atc4[code]["labelEn"],
+            "inns": [m["inn"] for m in new_atc4[code]["molecules"]],
+            "internationalInns": new_atc4[code].get("internationalInns", []),
+        }
+        for code in sorted(set(new_atc4.keys()) - set(old_atc4.keys()))
+    ]
+    removed_atc4 = [
+        {
+            "atc4": code,
+            "labelEn": old_atc4[code]["labelEn"],
+            "inns": [m["inn"] for m in old_atc4[code]["molecules"]],
+        }
+        for code in sorted(set(old_atc4.keys()) - set(new_atc4.keys()))
+    ]
+    modified_atc4: list[dict[str, Any]] = []
+    for code in sorted(set(old_atc4.keys()) & set(new_atc4.keys())):
+        oa = old_atc4[code]
+        na = new_atc4[code]
+        if oa == na:
+            continue
+        oa_inns = {m["inn"] for m in oa["molecules"]}
+        na_inns = {m["inn"] for m in na["molecules"]}
+        oa_intl = set(oa.get("internationalInns", []))
+        na_intl = set(na.get("internationalInns", []))
+        modified_atc4.append({
+            "atc4": code,
+            "labelEn": na["labelEn"],
+            "addedInns": sorted(na_inns - oa_inns),
+            "removedInns": sorted(oa_inns - na_inns),
+            "addedInternationalInns": sorted(na_intl - oa_intl),
+            "removedInternationalInns": sorted(oa_intl - na_intl),
         })
 
     return {
@@ -161,6 +283,7 @@ def compute_diff(old_data: dict[str, Any], new_data: dict[str, Any]) -> dict[str
                 "meshLabel": new_classes[ui]["meshLabel"],
                 "classType": new_classes[ui]["classType"],
                 "inns": [m["inn"] for m in new_classes[ui]["molecules"]],
+                "internationalInns": new_classes[ui].get("internationalInns", []),
             }
             for ui in added_uis
         ],
@@ -174,6 +297,16 @@ def compute_diff(old_data: dict[str, Any], new_data: dict[str, Any]) -> dict[str
             for ui in removed_uis
         ],
         "modifiedClasses": modified_classes,
+        "excludedSuperclassesDiff": {
+            "added": added_super,
+            "removed": removed_super,
+            "changed": changed_super,
+        },
+        "atc4ClassesDiff": {
+            "added": added_atc4,
+            "removed": removed_atc4,
+            "modified": modified_atc4,
+        },
     }
 
 
@@ -212,6 +345,12 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
     new_total_cls = int(new_stats.get("totalClasses", 0))
     old_inns = int(old_stats.get("uniqueMarketedInnsCovered", 0))
     new_inns = int(new_stats.get("uniqueMarketedInnsCovered", 0))
+    old_intl_inns = int(old_stats.get("uniqueInternationalInnsCovered", 0))
+    new_intl_inns = int(new_stats.get("uniqueInternationalInnsCovered", 0))
+    old_super_cnt = int(old_stats.get("excludedSuperclassesCount", 0))
+    new_super_cnt = int(new_stats.get("excludedSuperclassesCount", 0))
+    old_atc4_cnt = int(old_stats.get("atc4ClassesCount", 0))
+    new_atc4_cnt = int(new_stats.get("atc4ClassesCount", 0))
 
     lines.extend([
         "### Synthèse des compteurs & référentiels officiels",
@@ -221,7 +360,10 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
         f"| Fraîcheur (`freshnessMonth`) | `{diff['oldFreshness']}` | `{diff['newFreshness']}` | "
         f"{'modifié' if diff['oldFreshness'] != diff['newFreshness'] else 'inchangé'} |",
         f"| Classes MeSH (`totalClasses`) | `{old_total_cls}` | `{new_total_cls}` | `{_format_delta(old_total_cls, new_total_cls)}` |",
-        f"| DCI uniques couvertes (`uniqueMarketedInnsCovered`) | `{old_inns}` | `{new_inns}` | `{_format_delta(old_inns, new_inns)}` |",
+        f"| DCI France couvertes (`uniqueMarketedInnsCovered`) | `{old_inns}` | `{new_inns}` | `{_format_delta(old_inns, new_inns)}` |",
+        f"| DCI internationales OMS ATC (`uniqueInternationalInnsCovered`) | `{old_intl_inns}` | `{new_intl_inns}` | `{_format_delta(old_intl_inns, new_intl_inns)}` |",
+        f"| Clés secondaires ATC4 (`atc4ClassesCount`) | `{old_atc4_cnt}` | `{new_atc4_cnt}` | `{_format_delta(old_atc4_cnt, new_atc4_cnt)}` |",
+        f"| Super-classes exclues > 35 DCI (`excludedSuperclassesCount`) | `{old_super_cnt}` | `{new_super_cnt}` | `{_format_delta(old_super_cnt, new_super_cnt)}` |",
         f"| ANS SMT OMS ATC (`ansSmtAtc`) | `{old_atc_ver}` | `{new_atc_ver}` | "
         f"{'mis à jour' if old_atc_ver != new_atc_ver else 'inchangé'} |",
         f"| ANS SMT EMA SMS (`ansSmtSms`) | `{old_sms_ver}` | `{new_sms_ver}` | "
@@ -264,9 +406,13 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
         for item in modified_classes[:MAX_CLASSES_DETAIL]:
             details: list[str] = []
             if item["addedInns"]:
-                details.append(f"+DCI : {_format_list(item['addedInns'])}")
+                details.append(f"+DCI FR : {_format_list(item['addedInns'])}")
             if item["removedInns"]:
-                details.append(f"-DCI : {_format_list(item['removedInns'])}")
+                details.append(f"-DCI FR : {_format_list(item['removedInns'])}")
+            if item.get("addedInternationalInns"):
+                details.append(f"+DCI intl : {_format_list(item['addedInternationalInns'])}")
+            if item.get("removedInternationalInns"):
+                details.append(f"-DCI intl : {_format_list(item['removedInternationalInns'])}")
             if item["statusChanges"]:
                 details.append(f"statut : {_format_list(item['statusChanges'])}")
             if item["aliasChanges"]:
@@ -280,7 +426,62 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
             lines.append(f"- *… (+{len(modified_classes) - MAX_CLASSES_DETAIL} autres classes modifiées)*")
         lines.append("")
 
-    if not added_classes and not removed_classes and not modified_classes:
+    super_diff = diff.get("excludedSuperclassesDiff", {})
+    super_added = super_diff.get("added", [])
+    super_removed = super_diff.get("removed", [])
+    super_changed = super_diff.get("changed", [])
+    if super_added or super_removed or super_changed:
+        lines.append(
+            f"### Super-classes exclues > 35 DCI (+{len(super_added)} / -{len(super_removed)} / ~{len(super_changed)})"
+        )
+        lines.append("")
+        for item in super_added[:15]:
+            lines.append(f"- + **`{item['meshUi']}`** {item['meshLabel']} ({item['count']} DCI)")
+        for item in super_removed[:15]:
+            lines.append(f"- - **`{item['meshUi']}`** {item['meshLabel']} ({item['count']} DCI)")
+        for item in super_changed[:15]:
+            lines.append(
+                f"- ~ **`{item['meshUi']}`** {item['meshLabel']} ({item['oldCount']} -> {item['newCount']} DCI)"
+            )
+        lines.append("")
+
+    atc4_diff = diff.get("atc4ClassesDiff", {})
+    atc4_added = atc4_diff.get("added", [])
+    atc4_removed = atc4_diff.get("removed", [])
+    atc4_modified = atc4_diff.get("modified", [])
+    if atc4_added or atc4_removed or atc4_modified:
+        lines.append(
+            f"### Clés secondaires ATC4 (+{len(atc4_added)} / -{len(atc4_removed)} / ~{len(atc4_modified)})"
+        )
+        lines.append("")
+        for item in atc4_added[:15]:
+            lines.append(
+                f"- + **`ATC4:{item['atc4']}`** {item['labelEn']} ({len(item['inns'])} DCI FR, {len(item.get('internationalInns', []))} intl)"
+            )
+        for item in atc4_removed[:15]:
+            lines.append(f"- - **`ATC4:{item['atc4']}`** {item['labelEn']}")
+        for item in atc4_modified[:15]:
+            parts_a4: list[str] = []
+            if item["addedInns"]:
+                parts_a4.append(f"+FR : {_format_list(item['addedInns'])}")
+            if item["removedInns"]:
+                parts_a4.append(f"-FR : {_format_list(item['removedInns'])}")
+            if item["addedInternationalInns"]:
+                parts_a4.append(f"+intl : {_format_list(item['addedInternationalInns'])}")
+            if item["removedInternationalInns"]:
+                parts_a4.append(f"-intl : {_format_list(item['removedInternationalInns'])}")
+            lines.append(
+                f"- ~ **`ATC4:{item['atc4']}`** {item['labelEn']} — {' · '.join(parts_a4) if parts_a4 else 'métadonnées mises à jour'}"
+            )
+        lines.append("")
+
+    if (
+        not added_classes
+        and not removed_classes
+        and not modified_classes
+        and not (super_added or super_removed or super_changed)
+        and not (atc4_added or atc4_removed or atc4_modified)
+    ):
         lines.extend([
             "### Détail des changements",
             "",
@@ -291,8 +492,9 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
     lines.extend([
         "### Contrôles automatiques validés",
         "",
+        "- [x] Tests unitaires Python hors-ligne (`python -m unittest discover -s scripts/pharma/tests`)",
         "- [x] Disjoncteur `build_bdpm_mesh_index.py` (dérive volumétrique ±10 % + Golden Set)",
-        "- [x] Audit exhaustif `audit_index.py --fail-on-critical` (`0` anomalie critique `[CRITIQUE-1..9]`)",
+        "- [x] Audit exhaustif `audit_index.py --fail-on-critical` (`0` anomalie critique `[CRITIQUE-1..10]`, cohérence ATC3/ATC4)",
         "- [x] Validation front-end (`npm run typecheck`, `npm run lint`, `npm test`, `npm run build`)",
         "",
     ])

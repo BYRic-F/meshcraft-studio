@@ -11,10 +11,13 @@ export type ConceptKind =
   | 'procedure'
   | 'outcome';
 
+export type PharmaExpansionScope = 'FR_BDPM' | 'INTL_ATC_MESH';
+
 export interface InnExpansionMeta {
   readonly meshUi: string;
-  readonly scope: 'FR_BDPM';
+  readonly scope: PharmaExpansionScope;
   readonly generatedAt: string;
+  readonly internationalTerms?: readonly string[];
   readonly customTerms?: readonly string[];
 }
 

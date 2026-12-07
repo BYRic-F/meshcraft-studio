@@ -42,6 +42,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Run offline Python pharma unit tests
+        run: python -m unittest discover -s scripts/pharma/tests -v
+
       - name: Backup current BDPM-MeSH index snapshot
         run: cp src/data/bdpm-mesh-inn-index.json /tmp/prev-bdpm-mesh-inn-index.json
 
@@ -53,7 +56,7 @@ jobs:
             --refresh \
             --audit-report
 
-      - name: Run exhaustive quality audit (fail on critical)
+      - name: Run exhaustive quality audit (ATC3 coherence + Golden Set, fail on critical)
         run: |
           python scripts/pharma/audit_index.py \
             --index src/data/bdpm-mesh-inn-index.json \
@@ -83,12 +86,13 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies and run full front-end validation
+      - name: Install dependencies and run front-end TypeScript & pharma Vitest validation
         if: steps.diff.outputs.has_changes == 'true'
         run: |
           npm ci
           npm run typecheck
           npm run lint
+          npx vitest run tests/unit/lot8-pharma-expansion.test.ts tests/unit/lot5-pharma-atc-intl.test.ts
           npm test
           npm run build
 

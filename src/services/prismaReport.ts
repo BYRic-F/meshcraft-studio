@@ -235,6 +235,8 @@ function buildPharmaExpansionMethodologyNote(
 
   const allExpandedInns: string[] = [];
   const seenExpanded = new Set<string>();
+  const internationalTerms: string[] = [];
+  const seenInternational = new Set<string>();
   const customTerms: string[] = [];
   const seenCustom = new Set<string>();
   const meshUis: string[] = [];
@@ -252,8 +254,9 @@ function buildPharmaExpansionMethodologyNote(
   };
   const collectMeta = (meta?: {
     readonly meshUi: string;
-    readonly scope: 'FR_BDPM';
+    readonly scope: 'FR_BDPM' | 'INTL_ATC_MESH';
     readonly generatedAt: string;
+    readonly internationalTerms?: readonly string[];
     readonly customTerms?: readonly string[];
   }) => {
     if (!meta) return;
@@ -263,6 +266,13 @@ function buildPharmaExpansionMethodologyNote(
     }
     if (!snapshotDateRaw && meta.generatedAt) {
       snapshotDateRaw = meta.generatedAt;
+    }
+    for (const it of meta.internationalTerms ?? []) {
+      const clean = it.trim().toLowerCase();
+      if (clean && !seenInternational.has(clean)) {
+        seenInternational.add(clean);
+        internationalTerms.push(clean);
+      }
     }
     for (const ct of meta.customTerms ?? []) {
       const clean = ct.trim().toLowerCase();
@@ -297,29 +307,37 @@ function buildPharmaExpansionMethodologyNote(
     : locale === 'en'
       ? 'undated snapshot'
       : 'date non précisée';
-  const frInns = allExpandedInns.filter((t) => !seenCustom.has(t));
+  const frInns = allExpandedInns.filter((t) => !seenCustom.has(t) && !seenInternational.has(t));
 
   if (locale === 'en') {
     const frPart =
       frInns.length > 0
-        ? ` Pharmacological class expansion (ANSM/BDPM French marketed INN snapshot, ${snapshotMonth}${meshUis.length > 0 ? `, MeSH ${meshUis.join(', ')}` : ''}): exact free-text English INNs added inside the class OR block (${frInns.join(', ')}).`
+        ? ` Pharmacological class expansion (ANSM/BDPM French marketed INN snapshot, ${snapshotMonth}${meshUis.length > 0 ? `, MeSH/ATC ${meshUis.join(', ')}` : ''}): exact free-text English INNs added inside the class OR block (${frInns.join(', ')}).`
+        : '';
+    const intlPart =
+      internationalTerms.length > 0
+        ? ` International WHO ATC INNs outside French market added: ${internationalTerms.join(', ')}.`
         : '';
     const customPart =
       customTerms.length > 0
         ? ` Manual non-France INN additions: ${customTerms.join(', ')}.`
         : '';
-    return `\n\nPharmacological class expansion (PRISMA-S transparency):${frPart}${customPart}`;
+    return `\n\nPharmacological class expansion (PRISMA-S transparency):${frPart}${intlPart}${customPart}`;
   }
 
   const frPart =
     frInns.length > 0
       ? ` En complément des descripteurs de classes pharmacologiques MeSH${meshUis.length > 0 ? ` (${meshUis.join(', ')})` : ''}, les dénominations communes internationales (DCI) en anglais correspondant aux spécialités commercialisées en France (référentiel officiel ANSM/BDPM, instantané ${snapshotMonth}) ont été ajoutées en texte libre exact ([tiab] / :ti,ab,kw, sans troncature) au sein du bloc OR de la classe : ${frInns.join(', ')}.`
       : '';
+  const intlPart =
+    internationalTerms.length > 0
+      ? ` DCI internationales hors marché France issues de la classification OMS ATC ajoutées : ${internationalTerms.join(', ')}.`
+      : '';
   const customPart =
     customTerms.length > 0
       ? ` Ajouts manuels complémentaires hors périmètre France : ${customTerms.join(', ')}.`
       : '';
-  return `\n\nExpansion pharmacologique par DCI (traçabilité PRISMA-S) :${frPart}${customPart}`;
+  return `\n\nExpansion pharmacologique par DCI (traçabilité PRISMA-S) :${frPart}${intlPart}${customPart}`;
 }
 
 export function generateThesisMethodologyText(

@@ -33,6 +33,7 @@ import {
   resolveDirtyGroupsIncrementalWithMetadata
 } from './queryPatchEngine';
 import {
+  lookupPharmaClassesForBlock,
   lookupPharmaClassesForDescriptors,
   shouldOfferPharmaExpansionForClass,
   type PharmaClassLookupResult
@@ -1834,6 +1835,15 @@ export function updateBlockPharmaExpansion(
         .filter((t) => t.length >= 2 && !t.includes(',') && !t.includes('*'))
     )
   );
+  const cleanInternational = meta?.internationalTerms
+    ? Array.from(
+        new Set(
+          meta.internationalTerms
+            .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+            .filter((t) => t.length >= 2 && !t.includes(',') && !t.includes('*'))
+        )
+      )
+    : [];
   const cleanCustom = meta?.customTerms
     ? Array.from(
         new Set(
@@ -1844,12 +1854,18 @@ export function updateBlockPharmaExpansion(
       )
     : [];
 
+  const resolvedScope =
+    meta?.scope === 'INTL_ATC_MESH' || cleanInternational.length > 0 || cleanCustom.length > 0
+      ? 'INTL_ATC_MESH'
+      : 'FR_BDPM';
+
   const nextMeta: InnExpansionMeta | undefined =
     cleanTerms.length > 0 && meta
       ? {
           meshUi: normalizedUi,
-          scope: 'FR_BDPM',
+          scope: resolvedScope,
           generatedAt: meta.generatedAt,
+          ...(cleanInternational.length > 0 ? { internationalTerms: cleanInternational } : {}),
           ...(cleanCustom.length > 0 ? { customTerms: cleanCustom } : {})
         }
       : undefined;
@@ -1915,9 +1931,13 @@ export function updateBlockPharmaExpansion(
   const aggregatedTerms = Array.from(
     new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
   );
+  const aggregatedInternational = Array.from(
+    new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.internationalTerms ?? []))
+  );
   const aggregatedCustom = Array.from(
     new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
   );
+  const hasIntlScope = nextGroups.some((g) => g.innExpansionMeta?.scope === 'INTL_ATC_MESH');
   const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
 
   return {
@@ -1926,6 +1946,13 @@ export function updateBlockPharmaExpansion(
     innExpansionMeta: firstActiveMeta
       ? {
           ...firstActiveMeta,
+          scope:
+            hasIntlScope || aggregatedInternational.length > 0 || aggregatedCustom.length > 0
+              ? 'INTL_ATC_MESH'
+              : 'FR_BDPM',
+          ...(aggregatedInternational.length > 0
+            ? { internationalTerms: aggregatedInternational }
+            : {}),
           ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
         }
       : undefined,
@@ -1937,13 +1964,18 @@ export function updateBlockPharmaExpansion(
 }
 
 /**
- * Lit de façon pure les DCI d'expansion pharmacologique actives pour une classe MeSH donnée
+ * Lit de façon pure les DCI d'expansion pharmacologique actives pour une classe MeSH ou ATC4 donnée
  * sur un `MappedBlock` (compatible blocs structurés et revues sauvegardées pré-Phase 2).
  */
 export function getActivePharmaExpansionForClass(
   block: MappedBlock,
   meshUi: string
-): { readonly terms: readonly string[]; readonly customTerms: readonly string[] } {
+): {
+  readonly terms: readonly string[];
+  readonly internationalTerms: readonly string[];
+  readonly customTerms: readonly string[];
+  readonly scope: 'FR_BDPM' | 'INTL_ATC_MESH';
+} {
   const normUi = meshUi.trim().toUpperCase();
   if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
     const matchingDescNames = new Set(
@@ -1959,17 +1991,21 @@ export function getActivePharmaExpansionForClass(
     if (group) {
       return {
         terms: group.expandedInnTerms ?? [],
-        customTerms: group.innExpansionMeta?.customTerms ?? []
+        internationalTerms: group.innExpansionMeta?.internationalTerms ?? [],
+        customTerms: group.innExpansionMeta?.customTerms ?? [],
+        scope: group.innExpansionMeta?.scope ?? 'FR_BDPM'
       };
     }
   }
   if (block.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi) {
     return {
       terms: block.expandedInnTerms ?? [],
-      customTerms: block.innExpansionMeta.customTerms ?? []
+      internationalTerms: block.innExpansionMeta.internationalTerms ?? [],
+      customTerms: block.innExpansionMeta.customTerms ?? [],
+      scope: block.innExpansionMeta.scope ?? 'FR_BDPM'
     };
   }
-  return { terms: [], customTerms: [] };
+  return { terms: [], internationalTerms: [], customTerms: [], scope: 'FR_BDPM' };
 }
 
 /**
@@ -2036,8 +2072,17 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
     const hasDrugClassGroup = axis.groups.some((g) => g.kind === 'drug_class');
     if (!hasDrugClassGroup) continue;
 
-    const rawMatches = await lookupPharmaClassesForDescriptors(block.descriptors || []);
-    if (rawMatches.length === 0) continue;
+    // Résout à la fois les descripteurs MeSH Dxxxxxx et les clés secondaires ATC4 (ex. B01AA / B01AE / B01AF
+    // après retrait de D000925 par collision I ∩ C)
+    const rawMatches = await lookupPharmaClassesForBlock(block, {
+      approach,
+      axisText: block.originalText || block.descriptor
+    });
+    if (rawMatches.length === 0) {
+      // Filet de sécurité : tenter un lookup direct sur les descripteurs si présent
+      const descMatches = await lookupPharmaClassesForDescriptors(block.descriptors || []);
+      if (descMatches.length === 0) continue;
+    }
 
     for (const cls of rawMatches) {
       const normUi = cls.meshUi.trim().toUpperCase();
@@ -2063,12 +2108,19 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
           .filter((d) => d.meshId.trim().toUpperCase() === normUi)
           .map((d) => d.descriptor.trim().toLowerCase())
       );
-      const targetGroup = axis.groups.find(
+      let targetGroup = axis.groups.find(
         (g) =>
           g.kind === 'drug_class' &&
           (g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
             g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase())))
       );
+      // Pour les classes secondaires ATC4 (ex. après collision I ∩ C ayant retiré D000925),
+      // associer au groupe `drug_class` non encore mappé sur ce bloc
+      if (!targetGroup && cls.classType === 'atc4_secondary') {
+        targetGroup = axis.groups.find(
+          (g) => !g.excludedByCochraneDefault && g.kind === 'drug_class' && !map.has(g.id)
+        );
+      }
       if (targetGroup && !map.has(targetGroup.id)) {
         map.set(targetGroup.id, cls);
       }
@@ -2120,9 +2172,13 @@ export async function reconcileMappedBlocksWithPharmaIndex(
     const aggregatedTerms = Array.from(
       new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
     );
+    const aggregatedInternational = Array.from(
+      new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.internationalTerms ?? []))
+    );
     const aggregatedCustom = Array.from(
       new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
     );
+    const hasIntlScope = nextGroups.some((g) => g.innExpansionMeta?.scope === 'INTL_ATC_MESH');
     const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
 
     return {
@@ -2132,6 +2188,13 @@ export async function reconcileMappedBlocksWithPharmaIndex(
       innExpansionMeta: firstActiveMeta
         ? {
             ...firstActiveMeta,
+            scope:
+              hasIntlScope || aggregatedInternational.length > 0 || aggregatedCustom.length > 0
+                ? 'INTL_ATC_MESH'
+                : 'FR_BDPM',
+            ...(aggregatedInternational.length > 0
+              ? { internationalTerms: aggregatedInternational }
+              : {}),
             ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
           }
         : undefined,

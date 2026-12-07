@@ -148,6 +148,13 @@ export interface TranslationDictionary {
     readonly savedBtn: string;
     readonly pharmaDrawerTitle: string;
     readonly pharmaCytokineDrawerTitle: string;
+    readonly pharmaAtc4DrawerTitle: string;
+    readonly pharmaFranceScopeBannerTitle: string;
+    readonly pharmaFranceScopeBannerHint: string;
+    readonly pharmaIntlScopeBannerTitle: string;
+    readonly pharmaIncludeInternationalToggle: string;
+    readonly pharmaOutsideFranceBadge: string;
+    readonly pharmaExcludedSuperclassNotice: string;
     readonly pharmaSelectedSummary: string;
     readonly pharmaSelectAllBtn: string;
     readonly pharmaClearAllBtn: string;
@@ -684,6 +691,13 @@ export const frDictionary: TranslationDictionary = {
     savedBtn: 'Sauvegardé',
     pharmaDrawerTitle: 'DCI commercialisées en France (ANSM/BDPM)',
     pharmaCytokineDrawerTitle: 'Inhibiteurs de cette cible (L04AC) commercialisés en France',
+    pharmaAtc4DrawerTitle: 'DCI de la sous-classe {label} ({atc4})',
+    pharmaFranceScopeBannerTitle: 'Périmètre France uniquement (ANSM / BDPM)',
+    pharmaFranceScopeBannerHint: 'Pour une revue internationale, activez les DCI hors France (OMS ATC) ci-dessous ou vérifiez les molécules absentes du marché français.',
+    pharmaIntlScopeBannerTitle: 'Périmètre étendu : France (ANSM/BDPM) + International (OMS ATC)',
+    pharmaIncludeInternationalToggle: 'Inclure DCI hors France (OMS ATC) ({count})',
+    pharmaOutsideFranceBadge: 'Hors marché FR',
+    pharmaExcludedSuperclassNotice: 'Classe trop large ({label}, > 35 DCI — {count} DCI recensées) : affinez en sous-classe thérapeutique pour l\'expansion DCI.',
     pharmaSelectedSummary: '{selected} / {total} sélectionnées',
     pharmaSelectAllBtn: 'Tout sélectionner',
     pharmaClearAllBtn: 'Tout décocher',
@@ -1228,6 +1242,13 @@ export const enDictionary: TranslationDictionary = {
     savedBtn: 'Saved',
     pharmaDrawerTitle: 'INNs marketed in France (ANSM/BDPM)',
     pharmaCytokineDrawerTitle: 'Inhibitors of this target (L04AC) marketed in France',
+    pharmaAtc4DrawerTitle: 'INNs in subclass {label} ({atc4})',
+    pharmaFranceScopeBannerTitle: 'France market scope only (ANSM / BDPM)',
+    pharmaFranceScopeBannerHint: 'For an international review, enable non-France INNs (WHO ATC) below or check molecules not marketed in France.',
+    pharmaIntlScopeBannerTitle: 'Extended scope: France (ANSM/BDPM) + International (WHO ATC)',
+    pharmaIncludeInternationalToggle: 'Include non-France INNs (WHO ATC) ({count})',
+    pharmaOutsideFranceBadge: 'Outside FR market',
+    pharmaExcludedSuperclassNotice: 'Class too broad ({label}, > 35 INNs — {count} INNs found): narrow to a therapeutic subclass to enable INN expansion.',
     pharmaSelectedSummary: '{selected} / {total} selected',
     pharmaSelectAllBtn: 'Select all',
     pharmaClearAllBtn: 'Clear all',

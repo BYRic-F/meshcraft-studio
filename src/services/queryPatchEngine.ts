@@ -11,6 +11,7 @@ import { isPassiveComparatorConcept } from './localAiService';
 import {
   expandMoleculeSearchTerms,
   matchTermToPharmaClassMolecule,
+  matchTermToPharmaInternationalInn,
   type PharmaClassLookupResult
 } from './pharmaExpansionService';
 
@@ -38,6 +39,11 @@ export function reconcileGroupFreeTermsWithPharmaClass(
   const nextExpandedTerms = new Set<string>(
     (group.expandedInnTerms ?? []).map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean)
   );
+  const nextInternationalTerms = new Set<string>(
+    (group.innExpansionMeta?.internationalTerms ?? [])
+      .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter(Boolean)
+  );
   let movedAny = false;
 
   for (const term of group.freeTermsEn) {
@@ -47,9 +53,16 @@ export function reconcileGroupFreeTermsWithPharmaClass(
       for (const expanded of expandMoleculeSearchTerms(matchedMol)) {
         nextExpandedTerms.add(expanded);
       }
-    } else {
-      remainingFreeTerms.push(term);
+      continue;
     }
+    const matchedIntl = matchTermToPharmaInternationalInn(cls, term);
+    if (matchedIntl) {
+      movedAny = true;
+      nextExpandedTerms.add(matchedIntl);
+      nextInternationalTerms.add(matchedIntl);
+      continue;
+    }
+    remainingFreeTerms.push(term);
   }
 
   if (!movedAny) {
@@ -57,14 +70,23 @@ export function reconcileGroupFreeTermsWithPharmaClass(
   }
 
   const existingCustom = group.innExpansionMeta?.customTerms;
+  const intlList = Array.from(nextInternationalTerms);
+  const resolvedScope =
+    intlList.length > 0 ||
+    (existingCustom && existingCustom.length > 0) ||
+    group.innExpansionMeta?.scope === 'INTL_ATC_MESH'
+      ? 'INTL_ATC_MESH'
+      : 'FR_BDPM';
+
   return {
     ...group,
     freeTermsEn: remainingFreeTerms,
     expandedInnTerms: Array.from(nextExpandedTerms),
     innExpansionMeta: {
       meshUi: cls.meshUi.trim().toUpperCase(),
-      scope: 'FR_BDPM',
+      scope: resolvedScope,
       generatedAt: cls.generatedAt || group.innExpansionMeta?.generatedAt || '',
+      ...(intlList.length > 0 ? { internationalTerms: intlList } : {}),
       ...(existingCustom && existingCustom.length > 0 ? { customTerms: [...existingCustom] } : {})
     }
   };
@@ -98,6 +120,9 @@ function cloneGroup(group: ConceptGroup): ConceptGroup {
       ? {
           innExpansionMeta: {
             ...group.innExpansionMeta,
+            ...(group.innExpansionMeta.internationalTerms
+              ? { internationalTerms: [...group.innExpansionMeta.internationalTerms] }
+              : {}),
             ...(group.innExpansionMeta.customTerms
               ? { customTerms: [...group.innExpansionMeta.customTerms] }
               : {})
@@ -703,6 +728,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
             ? {
                 innExpansionMeta: {
                   ...preservedExpansionMeta,
+                  ...(preservedExpansionMeta.internationalTerms
+                    ? { internationalTerms: [...preservedExpansionMeta.internationalTerms] }
+                    : {}),
                   ...(preservedExpansionMeta.customTerms
                     ? { customTerms: [...preservedExpansionMeta.customTerms] }
                     : {})
@@ -728,6 +756,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
             ? {
                 innExpansionMeta: {
                   ...preservedExpansionMeta,
+                  ...(preservedExpansionMeta.internationalTerms
+                    ? { internationalTerms: [...preservedExpansionMeta.internationalTerms] }
+                    : {}),
                   ...(preservedExpansionMeta.customTerms
                     ? { customTerms: [...preservedExpansionMeta.customTerms] }
                     : {})

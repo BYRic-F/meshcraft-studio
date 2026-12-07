@@ -50,8 +50,9 @@ import {
   formatPharmaFreshnessMonth,
   isPharmaSnapshotStale,
   isPubMedGetUrlTooLong,
-  lookupPharmaClassesForDescriptors,
-  shouldOfferPharmaExpansionForClass,
+  lookupExcludedSuperclassesForDescriptors,
+  lookupPharmaClassesForBlock,
+  type ExcludedPharmaSuperclassInfo,
   type PharmaClassLookupResult
 } from '../services/pharmaExpansionService';
 import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
@@ -180,7 +181,13 @@ export default function EquationOutput({
   const [pharmaMatchesByBlock, setPharmaMatchesByBlock] = useState<
     Record<number, readonly PharmaClassLookupResult[]>
   >({});
+  const [excludedSuperclassesByBlock, setExcludedSuperclassesByBlock] = useState<
+    Record<number, readonly ExcludedPharmaSuperclassInfo[]>
+  >({});
   const [openPharmaDrawers, setOpenPharmaDrawers] = useState<Record<string, boolean>>({});
+  const [showInternationalByDrawer, setShowInternationalByDrawer] = useState<
+    Record<string, boolean>
+  >({});
   const [customInnInputs, setCustomInnInputs] = useState<Record<string, string>>({});
 
   if (resultData !== syncedResultData) {
@@ -212,15 +219,14 @@ export default function EquationOutput({
     }
   }
 
-  // Chargement paresseux des classes pharmacologiques ANSM/BDPM uniquement si un axe I/C comporte un MeSH Dxxxxxx
-  const hasCandidatePharmaMeshOnIc = editableBlocks.some(
-    (block) =>
-      (block.picoType === 'I' || block.picoType === 'C') &&
-      (block.descriptors || []).some((d) => /^D\d{6,}$/i.test((d.meshId || '').trim()))
+  // Chargement paresseux des classes pharmacologiques (MeSH Dxxxxxx + clés secondaires ATC4 + super-classes > 35 DCI)
+  // dès qu'au moins un axe I ou C est présent
+  const hasIcBlocks = editableBlocks.some(
+    (block) => block.picoType === 'I' || block.picoType === 'C'
   );
 
   useEffect(() => {
-    if (!hasCandidatePharmaMeshOnIc) {
+    if (!hasIcBlocks) {
       return;
     }
     let cancelled = false;
@@ -230,37 +236,35 @@ export default function EquationOutput({
 
     void (async () => {
       const nextMatches: Record<number, readonly PharmaClassLookupResult[]> = {};
+      const nextExcludedSuperclasses: Record<number, readonly ExcludedPharmaSuperclassInfo[]> = {};
       for (const { block, index } of icBlocks) {
-        const rawMatches = await lookupPharmaClassesForDescriptors(block.descriptors || []);
-        const eligible = rawMatches.filter((entry) => {
-          const matchingDesc = (block.descriptors || []).find(
-            (d) => d.meshId.trim().toUpperCase() === entry.meshUi.toUpperCase()
-          );
-          const qualifiers = [
-            ...(matchingDesc?.qualifiers ?? []),
-            ...(block.selectedQualifiers ?? [])
-          ];
-          return shouldOfferPharmaExpansionForClass(entry, {
-            approach: settings?.approach,
-            axisText: block.originalText || block.descriptor,
-            descriptorQualifiers: qualifiers
-          });
+        const eligible = await lookupPharmaClassesForBlock(block, {
+          approach: settings?.approach,
+          axisText: block.originalText || block.descriptor
         });
         if (eligible.length > 0) {
           nextMatches[index] = eligible;
         }
+        const excludedSupers = await lookupExcludedSuperclassesForDescriptors(
+          block.descriptors || []
+        );
+        if (excludedSupers.length > 0) {
+          nextExcludedSuperclasses[index] = excludedSupers;
+        }
       }
       if (!cancelled) {
         setPharmaMatchesByBlock(nextMatches);
+        setExcludedSuperclassesByBlock(nextExcludedSuperclasses);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [editableBlocks, hasCandidatePharmaMeshOnIc, settings?.approach]);
+  }, [editableBlocks, hasIcBlocks, settings?.approach]);
 
-  const effectivePharmaMatchesByBlock = hasCandidatePharmaMeshOnIc ? pharmaMatchesByBlock : {};
+  const effectivePharmaMatchesByBlock = hasIcBlocks ? pharmaMatchesByBlock : {};
+  const effectiveExcludedSuperclassesByBlock = hasIcBlocks ? excludedSuperclassesByBlock : {};
 
   const effectiveIsPubMedCountStale =
     isPubMedCountStale ?? isPubMedCountStaleForResult(resultData);
@@ -345,21 +349,33 @@ export default function EquationOutput({
   const getActiveExpansionForClass = (
     block: MappedBlock,
     meshUi: string
-  ): { readonly terms: readonly string[]; readonly customTerms: readonly string[] } =>
-    getActivePharmaExpansionForClass(block, meshUi);
+  ): {
+    readonly terms: readonly string[];
+    readonly internationalTerms: readonly string[];
+    readonly customTerms: readonly string[];
+    readonly scope: 'FR_BDPM' | 'INTL_ATC_MESH';
+  } => getActivePharmaExpansionForClass(block, meshUi);
 
   const applyPharmaExpansionUpdate = (
     blockIdx: number,
     cls: PharmaClassLookupResult,
     nextTerms: readonly string[],
+    nextInternationalTerms: readonly string[],
     nextCustomTerms: readonly string[]
   ) => {
+    const scope: InnExpansionMeta['scope'] =
+      nextInternationalTerms.length > 0 || nextCustomTerms.length > 0
+        ? 'INTL_ATC_MESH'
+        : 'FR_BDPM';
     const meta: InnExpansionMeta | undefined =
       nextTerms.length > 0
         ? {
             meshUi: cls.meshUi,
-            scope: 'FR_BDPM',
+            scope,
             generatedAt: cls.generatedAt,
+            ...(nextInternationalTerms.length > 0
+              ? { internationalTerms: nextInternationalTerms }
+              : {}),
             ...(nextCustomTerms.length > 0 ? { customTerms: nextCustomTerms } : {})
           }
         : undefined;
@@ -379,7 +395,7 @@ export default function EquationOutput({
     const mol = cls.molecules[molIdx];
     if (!block || !mol) return;
 
-    const { terms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
+    const { terms, internationalTerms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
     const currentSet = new Set(terms.map((item) => item.trim().toLowerCase()));
     const molTerms = expandMoleculeSearchTerms(mol);
     const isCurrentlySelected = currentSet.has(mol.inn);
@@ -393,24 +409,77 @@ export default function EquationOutput({
         currentSet.add(term);
       }
     }
-    applyPharmaExpansionUpdate(blockIdx, cls, Array.from(currentSet), customTerms);
+    applyPharmaExpansionUpdate(
+      blockIdx,
+      cls,
+      Array.from(currentSet),
+      internationalTerms,
+      customTerms
+    );
   };
 
-  const handleSelectAllPharmaClass = (blockIdx: number, cls: PharmaClassLookupResult) => {
+  const handleToggleInternationalPharmaInn = (
+    blockIdx: number,
+    cls: PharmaClassLookupResult,
+    intlInn: string
+  ) => {
     const block = editableBlocks[blockIdx];
     if (!block) return;
-    const { customTerms } = getActiveExpansionForClass(block, cls.meshUi);
-    const allTerms = new Set<string>(customTerms);
+    const norm = intlInn.trim().toLowerCase();
+    if (!norm) return;
+
+    const { terms, internationalTerms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
+    const currentTermsSet = new Set(terms.map((item) => item.trim().toLowerCase()));
+    const currentIntlSet = new Set(internationalTerms.map((item) => item.trim().toLowerCase()));
+
+    if (currentTermsSet.has(norm)) {
+      currentTermsSet.delete(norm);
+      currentIntlSet.delete(norm);
+    } else {
+      currentTermsSet.add(norm);
+      currentIntlSet.add(norm);
+    }
+    applyPharmaExpansionUpdate(
+      blockIdx,
+      cls,
+      Array.from(currentTermsSet),
+      Array.from(currentIntlSet),
+      customTerms
+    );
+  };
+
+  const handleSelectAllPharmaClass = (
+    blockIdx: number,
+    cls: PharmaClassLookupResult,
+    includeInternational: boolean
+  ) => {
+    const block = editableBlocks[blockIdx];
+    if (!block) return;
+    const { internationalTerms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
+    const allTerms = new Set<string>([...internationalTerms, ...customTerms]);
+    const nextIntlSet = new Set<string>(internationalTerms);
     for (const mol of cls.molecules) {
       for (const term of expandMoleculeSearchTerms(mol)) {
         allTerms.add(term);
       }
     }
-    applyPharmaExpansionUpdate(blockIdx, cls, Array.from(allTerms), customTerms);
+    if (includeInternational) {
+      for (const intlInn of cls.internationalInns) {
+        allTerms.add(intlInn);
+        nextIntlSet.add(intlInn);
+      }
+    }
+    applyPharmaExpansionUpdate(
+      blockIdx,
+      cls,
+      Array.from(allTerms),
+      Array.from(nextIntlSet),
+      customTerms
+    );
   };
 
   const handleClearAllPharmaClass = (blockIdx: number, cls: PharmaClassLookupResult) => {
-    applyPharmaExpansionUpdate(blockIdx, cls, [], []);
+    applyPharmaExpansionUpdate(blockIdx, cls, [], [], []);
   };
 
   const handleAddCustomPharmaInn = (blockIdx: number, cls: PharmaClassLookupResult) => {
@@ -420,10 +489,10 @@ export default function EquationOutput({
 
     const block = editableBlocks[blockIdx];
     if (!block) return;
-    const { terms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
+    const { terms, internationalTerms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
     const nextTerms = Array.from(new Set([...terms, raw]));
     const nextCustom = Array.from(new Set([...customTerms, raw]));
-    applyPharmaExpansionUpdate(blockIdx, cls, nextTerms, nextCustom);
+    applyPharmaExpansionUpdate(blockIdx, cls, nextTerms, internationalTerms, nextCustom);
     setCustomInnInputs((prev) => ({ ...prev, [drawerKey]: '' }));
   };
 
@@ -435,10 +504,11 @@ export default function EquationOutput({
     const block = editableBlocks[blockIdx];
     if (!block) return;
     const norm = termToRemove.trim().toLowerCase();
-    const { terms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
+    const { terms, internationalTerms, customTerms } = getActiveExpansionForClass(block, cls.meshUi);
     const nextTerms = terms.filter((item) => item.trim().toLowerCase() !== norm);
+    const nextIntl = internationalTerms.filter((item) => item.trim().toLowerCase() !== norm);
     const nextCustom = customTerms.filter((item) => item.trim().toLowerCase() !== norm);
-    applyPharmaExpansionUpdate(blockIdx, cls, nextTerms, nextCustom);
+    applyPharmaExpansionUpdate(blockIdx, cls, nextTerms, nextIntl, nextCustom);
   };
 
   const handleToggleDemographicExclusion = async (blockIdx: number) => {
@@ -816,17 +886,38 @@ export default function EquationOutput({
                     })}
                   </div>
 
-                  {/* Tiroir discret d'expansion pharmacologique par DCI (axes I et C uniquement, décoché & replié par défaut) */}
+                  {/* Note pédagogique si un descripteur correspond à une super-classe pharmacologique exclue (> 35 DCI) */}
+                  {(block.picoType === 'I' || block.picoType === 'C') &&
+                    (effectiveExcludedSuperclassesByBlock[bIdx] || []).length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        {(effectiveExcludedSuperclassesByBlock[bIdx] || []).map((superCls) => (
+                          <div
+                            key={superCls.meshUi}
+                            className="p-2 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-1.5"
+                          >
+                            <Info className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                            <span>
+                              {t.step2.pharmaExcludedSuperclassNotice
+                                .replace('{label}', superCls.meshLabel)
+                                .replace('{count}', String(superCls.count))}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {/* Tiroir d'expansion pharmacologique par DCI (axes I et C uniquement : ANSM/BDPM + mode optionnel International OMS ATC) */}
                   {(block.picoType === 'I' || block.picoType === 'C') &&
                     (effectivePharmaMatchesByBlock[bIdx] || []).length > 0 && (
                       <div className="space-y-2 pt-1">
                         {(effectivePharmaMatchesByBlock[bIdx] || []).map((cls) => {
                           const drawerKey = `${bIdx}-${cls.meshUi}`;
                           const isDrawerOpen = openPharmaDrawers[drawerKey] ?? true;
-                          const { terms: selectedTerms, customTerms } = getActiveExpansionForClass(
-                            block,
-                            cls.meshUi
-                          );
+                          const {
+                            terms: selectedTerms,
+                            internationalTerms,
+                            customTerms
+                          } = getActiveExpansionForClass(block, cls.meshUi);
                           const siblingCoveredTerms = getSiblingCoveredInnTermsForClass(
                             block,
                             cls.meshUi
@@ -837,9 +928,24 @@ export default function EquationOutput({
                           const selectedFrCount = cls.molecules.filter((m) =>
                             selectedSet.has(m.inn)
                           ).length;
-                          const totalSelectedMolecules = selectedFrCount + customTerms.length;
-                          const allFrSelected =
-                            cls.molecules.length > 0 && selectedFrCount === cls.molecules.length;
+                          const selectedIntlCount = cls.internationalInns.filter((inn) =>
+                            selectedSet.has(inn)
+                          ).length;
+                          const showInternational =
+                            showInternationalByDrawer[drawerKey] ??
+                            (selectedIntlCount > 0 || internationalTerms.length > 0);
+                          const hasInternationalScopeActive =
+                            showInternational || selectedIntlCount > 0 || customTerms.length > 0;
+                          const totalSelectedMolecules =
+                            selectedFrCount + selectedIntlCount + customTerms.length;
+                          const totalSelectablePool = showInternational
+                            ? cls.molecules.length + cls.internationalInns.length
+                            : cls.molecules.length;
+                          const allSelectableSelected =
+                            totalSelectablePool > 0 &&
+                            selectedFrCount === cls.molecules.length &&
+                            (!showInternational ||
+                              selectedIntlCount === cls.internationalInns.length);
                           const nothingSelected = totalSelectedMolecules === 0;
                           const freshnessMonth = formatPharmaFreshnessMonth(
                             cls.generatedAt,
@@ -848,7 +954,11 @@ export default function EquationOutput({
                           const isStale = isPharmaSnapshotStale(cls.generatedAt);
                           const drawerHeading = cls.isCytokineTarget
                             ? t.step2.pharmaCytokineDrawerTitle
-                            : t.step2.pharmaDrawerTitle;
+                            : cls.classType === 'atc4_secondary' && cls.atc4Key
+                              ? t.step2.pharmaAtc4DrawerTitle
+                                  .replace('{label}', cls.labelFr || cls.meshLabel)
+                                  .replace('{atc4}', cls.atc4Key)
+                              : t.step2.pharmaDrawerTitle;
 
                           return (
                             <div
@@ -881,7 +991,7 @@ export default function EquationOutput({
                                   >
                                     {t.step2.pharmaSelectedSummary
                                       .replace('{selected}', String(totalSelectedMolecules))
-                                      .replace('{total}', String(cls.molecules.length))}
+                                      .replace('{total}', String(totalSelectablePool))}
                                   </span>
                                   {isDrawerOpen ? (
                                     <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
@@ -893,12 +1003,47 @@ export default function EquationOutput({
 
                               {isDrawerOpen && (
                                 <div className="px-2.5 pb-2.5 pt-2 border-t border-slate-100 space-y-2 bg-slate-50/40">
+                                  {/* Bandeau très visible de périmètre (France uniquement vs International OMS ATC) */}
+                                  <div
+                                    className={`p-2 rounded-md border text-[10px] leading-snug ${
+                                      hasInternationalScopeActive
+                                        ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                                        : 'bg-amber-50/70 border-amber-200 text-amber-950'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1.5 font-semibold">
+                                      <Info
+                                        className={`w-3 h-3 shrink-0 ${
+                                          hasInternationalScopeActive
+                                            ? 'text-indigo-600'
+                                            : 'text-amber-600'
+                                        }`}
+                                      />
+                                      <span>
+                                        {hasInternationalScopeActive
+                                          ? t.step2.pharmaIntlScopeBannerTitle
+                                          : t.step2.pharmaFranceScopeBannerTitle}
+                                      </span>
+                                    </div>
+                                    {!hasInternationalScopeActive && (
+                                      <p className="mt-0.5 text-amber-900/90">
+                                        {t.step2.pharmaFranceScopeBannerHint}
+                                      </p>
+                                    )}
+                                  </div>
+
                                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                                     <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
-                                        disabled={allFrSelected}
-                                        onClick={() => handleSelectAllPharmaClass(bIdx, cls)}
+                                        disabled={allSelectableSelected}
+                                        onClick={() =>
+                                          handleSelectAllPharmaClass(
+                                            bIdx,
+                                            cls,
+                                            showInternational
+                                          )
+                                        }
                                         className="px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:bg-slate-50 disabled:cursor-not-allowed"
                                       >
                                         {t.step2.pharmaSelectAllBtn}
@@ -920,6 +1065,28 @@ export default function EquationOutput({
                                     </span>
                                   </div>
 
+                                  {cls.internationalInns.length > 0 && (
+                                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-900 cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={showInternational}
+                                        onChange={(e) =>
+                                          setShowInternationalByDrawer((prev) => ({
+                                            ...prev,
+                                            [drawerKey]: e.target.checked
+                                          }))
+                                        }
+                                        className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                      />
+                                      <span>
+                                        {t.step2.pharmaIncludeInternationalToggle.replace(
+                                          '{count}',
+                                          String(cls.internationalInns.length)
+                                        )}
+                                      </span>
+                                    </label>
+                                  )}
+
                                   <p className="text-[10px] text-slate-500 leading-snug">
                                     {t.step2.pharmaScopeHint}
                                   </p>
@@ -936,7 +1103,7 @@ export default function EquationOutput({
                                     </div>
                                   )}
 
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-48 overflow-y-auto pr-0.5">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-56 overflow-y-auto pr-0.5">
                                     {cls.molecules.map((mol, molIdx) => {
                                       const checked = selectedSet.has(mol.inn);
                                       const isAlreadyInAxis = expandMoleculeSearchTerms(mol).some(
@@ -984,6 +1151,48 @@ export default function EquationOutput({
                                         </label>
                                       );
                                     })}
+
+                                    {showInternational &&
+                                      cls.internationalInns.map((intlInn) => {
+                                        const checked = selectedSet.has(intlInn);
+                                        const isAlreadyInAxis = siblingCoveredTerms.has(intlInn);
+                                        return (
+                                          <label
+                                            key={`intl-${intlInn}`}
+                                            className={`flex items-start gap-1.5 px-2 py-1 rounded-md border text-[11px] cursor-pointer transition-colors ${
+                                              checked
+                                                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                                                : 'bg-indigo-50/30 border-indigo-200/80 text-slate-700 hover:bg-indigo-50/60'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={checked}
+                                              onChange={() =>
+                                                handleToggleInternationalPharmaInn(
+                                                  bIdx,
+                                                  cls,
+                                                  intlInn
+                                                )
+                                              }
+                                              className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                            />
+                                            <span className="min-w-0 leading-tight">
+                                              <span className="font-mono font-medium break-words">
+                                                {intlInn}
+                                              </span>
+                                              <span className="inline-block ml-1 px-1 py-0.2 rounded bg-amber-50 border border-amber-200 text-[9px] font-semibold text-amber-800">
+                                                {t.step2.pharmaOutsideFranceBadge}
+                                              </span>
+                                              {isAlreadyInAxis && (
+                                                <span className="inline-block ml-1 px-1 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-[9px] font-semibold text-indigo-700">
+                                                  {t.step2.pharmaAlreadyInAxisBadge}
+                                                </span>
+                                              )}
+                                            </span>
+                                          </label>
+                                        );
+                                      })}
                                   </div>
 
                                   {customTerms.length > 0 && (
