@@ -792,10 +792,10 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - Omit any methodological addition not present in the PICO, or explicitly wrap team decisions in square brackets "[to be confirmed]".
 3. Typography: ALWAYS leave a space before an opening square bracket (e.g., "recorded. [To be specified...]", NEVER "recorded.["). NEVER use em-dashes; always use standard ASCII hyphens ("-").
 4. Field-by-field rules & PROSPERO word limits with safety margins:
-   - reviewTitle: target 12 to 24 words (hard PROSPERO limit 5-30 words). Expand all acronyms/abbreviations in full.
+   - reviewTitle: target 12 to 24 words (hard PROSPERO limit 5-30 words). Expand all acronyms/abbreviations in full. Whenever Comparator (C) is specified (not "None specified"), explicitly include the comparison (e.g., "versus [C]") in reviewTitle, even if C is omitted from the electronic search query for recall.
    - conditionClarification (0-180 words): stick strictly to the PICO condition without inventing subtypes or secondary diagnoses; return "" if no clarification is needed beyond the tags.
-   - rationaleTemplate (target 15-120 words; PROSPERO limit 5-250): BAN generic LLM filler ("poses unique clinical considerations", "pivotal", "crucial", "paramount", etc.). Write 1 neutral factual sentence summarizing the review focus followed by: "[To be completed by the review team: clinical background, evidence gap, and rationale for this review.]". When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator", "compared with no specified comparator", or "compared to no comparator" - phrase directly around the effect or association between the intervention/exposure and the outcome (e.g., "This systematic review evaluates the association between [E] and [O] in [P].").
-   - reviewObjectives (10-160 words): strictly state the objective corresponding to the PICO/PECO focus and stated outcome only; do NOT add unstated safety or subgroup objectives. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator" or "compared with no specified comparator" - formulate directly as "To evaluate the association between [E] and [O] in [P]" (for observational/exposure PECO reviews) or "To evaluate the effect of [I] on [O] in [P]".
+   - rationaleTemplate (target 15-120 words; PROSPERO limit 5-250): BAN generic LLM filler ("poses unique clinical considerations", "pivotal", "crucial", "paramount", etc.). Write 1 neutral factual sentence summarizing the review focus followed by: "[To be completed by the review team: clinical background, evidence gap, and rationale for this review.]". Whenever Comparator (C) is specified (not "None specified"), explicitly mention the comparison (e.g., "versus [C]") in rationaleTemplate, even if C is omitted from the electronic search query for recall. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator", "compared with no specified comparator", or "compared to no comparator" - phrase directly around the effect or association between the intervention/exposure and the outcome (e.g., "This systematic review evaluates the association between [E] and [O] in [P].").
+   - reviewObjectives (10-160 words): strictly state the objective corresponding to the PICO/PECO focus and stated outcome only; do NOT add unstated safety or subgroup objectives. Whenever Comparator (C) is specified (not "None specified"), explicitly include the comparison (e.g., "versus [C]") in reviewObjectives, even if C is omitted from the electronic search query for recall. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator" or "compared with no specified comparator" - formulate directly as "To evaluate the association between [E] and [O] in [P]" (for observational/exposure PECO reviews) or "To evaluate the effect of [I] on [O] in [P]".
    - topicTags: at least 3 specific English indexing terms, NO acronyms, do NOT repeat the provided MeSH headings or PICO tags verbatim.
    - populationInclusion (5-180 words) and populationExclusion (0-180 words): MANDATORY PRIORITY RULE - faithfully translate P into populationInclusion, and ALWAYS extract, translate into English, and place in populationExclusion (or interventionExclusion if it excludes a therapy/exposure) EVERY explicit exclusion clause expressed in Population (P) via negation markers ("hors", "sauf", "excluant", "à l'exclusion de", "sans", "excluding", "except", "without", including parenthetical exclusions such as "(hors insuffisance rénale sévère)") OR present in Formal Exclusions (NOT). NEVER drop an exclusion from P or NOT, and NEVER invent extra exclusions absent from P or NOT.
    - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only. Whenever Comparator (C) specifies any comparator, control, placebo, usual care, or reference/unexposed group (including in PECO reviews), translate it faithfully into English in comparatorInclusion. Return "" in comparatorInclusion ONLY if Comparator (C) is empty ("None specified") or explicitly states that there is no comparator. Return "" in Exclusion fields when no specific exclusion is stated.
@@ -806,12 +806,21 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - additionalOutcomes (0-300 words): when picoInputs.o lists multiple distinct outcomes (e.g., separated by commas, semicolons, or "et"/"and"), you MUST translate and list ALL remaining explicit outcomes from picoInputs.o here so ZERO stated outcomes are dropped. NEVER invent outcomes absent from picoInputs.o. Return "" ONLY if picoInputs.o specifies a single outcome.
 5. Respond ONLY with valid JSON matching the strict schema.`;
 
+  const comparatorQueryNote =
+    !activeResolved.isCActive && deterministic.section2.hasComparator
+      ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+      : `active in search query: ${activeResolved.isCActive}`;
+  const outcomeQueryNote =
+    !activeResolved.isOActive && Boolean(activeResolved.o)
+      ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+      : `active in search query: ${activeResolved.isOActive}`;
+
   const prompt = `INPUT PROTOCOL DATA (from MeSHcraft Studio):
 - Review type / framework: "${deterministic.section1.reviewType}"
 - Population (P): "${activeResolved.p || 'Not specified'}"
 - Intervention / Exposure (I/E): "${activeResolved.i || 'Not specified'}"
-- Comparator (C): "${activeResolved.c || 'None specified'}" (active in search query: ${activeResolved.isCActive})
-- Outcome (O): "${outcomeInputForPrompt}" (active in search query: ${activeResolved.isOActive})
+- Comparator (C): "${activeResolved.c || 'None specified'}" (${comparatorQueryNote})
+- Outcome (O): "${outcomeInputForPrompt}" (${outcomeQueryNote})
 - Formal Exclusions (NOT): "${activeResolved.not || 'None specified'}" (active in search query: ${activeResolved.isNotActive})
 ${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (preserve every explicit population or clinical exclusion clause found here in populationExclusion / interventionExclusion): ${JSON.stringify(params.rawClinicalQuestion.trim())}\n` : ''}- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
 - Validated HeTOP/NCBI Intervention tags (I): ${JSON.stringify(deterministic.section2.defaultInterventionTags)}

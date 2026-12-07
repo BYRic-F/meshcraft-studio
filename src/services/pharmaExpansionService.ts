@@ -191,6 +191,55 @@ const TOPICAL_OR_LOCAL_ATC3_PREFIXES = new Set<string>([
   'S03'
 ]);
 
+const NEGATION_PREFIX_TOKENS = new Set<string>([
+  'non',
+  'no',
+  'not',
+  'without',
+  'sans',
+  'except',
+  'hors',
+  'sauf'
+]);
+
+function isPrecededByNegationToken(text: string, matchIndex: number): boolean {
+  if (matchIndex <= 0) return false;
+  const prefix = text.slice(0, matchIndex).replace(/[\s\-/–—]+$/, '');
+  const prevMatch = /([a-zàâäæçéèêëîïôöœùûüÿ]+)$/i.exec(prefix);
+  if (!prevMatch) return false;
+  return NEGATION_PREFIX_TOKENS.has(foldPharmaText(prevMatch[1]));
+}
+
+function hasUnnegatedRegexMatch(text: string, pattern: RegExp): boolean {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const globalRe = new RegExp(pattern.source, flags);
+  for (const match of text.matchAll(globalRe)) {
+    const idx = match.index ?? 0;
+    if (!isPrecededByNegationToken(text, idx)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnnegatedFoldedPhrase(paddedText: string, foldedNeedle: string): boolean {
+  const token = ` ${foldedNeedle} `;
+  let searchFrom = 0;
+  while (searchFrom < paddedText.length) {
+    const foundIdx = paddedText.indexOf(token, searchFrom);
+    if (foundIdx < 0) return false;
+    // Le texte qui précède `foundIdx` se termine par le mot précédent éventuel
+    const before = paddedText.slice(0, foundIdx).trimEnd();
+    const lastSpace = before.lastIndexOf(' ');
+    const prevWord = lastSpace >= 0 ? before.slice(lastSpace + 1) : before;
+    if (!prevWord || !NEGATION_PREFIX_TOKENS.has(prevWord)) {
+      return true;
+    }
+    searchFrom = foundIdx + 1;
+  }
+  return false;
+}
+
 function countMeaningfulLabelWords(foldedLabel: string): number {
   return foldedLabel
     .split(/\s+/)
@@ -603,7 +652,8 @@ export function lookupPharmaClassesForBlockSync(
 
   if (shouldTrySecondaryAtc4 && combinedFoldedText) {
     // 3a. Signaux de classe antithrombotique majeurs sujets à collision D000925 (AOD / AVK / Anti-Xa / Anti-IIa)
-    if (VKA_CLASS_SIGNAL_RE.test(combinedRawText)) {
+    //     Protégés contre la négation (ex. "non-vitamin k antagonist oral anticoagulants" / "non-vka" ne déclenche jamais B01AA)
+    if (hasUnnegatedRegexMatch(combinedRawText, VKA_CLASS_SIGNAL_RE)) {
       addIfAvailable('B01AA');
     }
     if (FACTOR_XA_CLASS_SIGNAL_RE.test(combinedRawText)) {
@@ -646,8 +696,8 @@ export function lookupPharmaClassesForBlockSync(
         (frLabelFreq.get(frFold) ?? 0) === 1;
 
       if (
-        (isUniqueSpecificEn && paddedText.includes(` ${enFold} `)) ||
-        (isUniqueSpecificFr && paddedText.includes(` ${frFold} `))
+        (isUniqueSpecificEn && hasUnnegatedFoldedPhrase(paddedText, enFold)) ||
+        (isUniqueSpecificFr && hasUnnegatedFoldedPhrase(paddedText, frFold))
       ) {
         addIfAvailable(code);
       }

@@ -2964,21 +2964,22 @@ Tu assures la pré-sélection rigoureuse sur titres et résumés (Title & Abstra
 
 DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded") :
 1. STATUT "included" :
-   - La population étudiée, l'intervention ou l'exposition évaluée et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
+   - La population étudiée (P), l'intervention ou l'exposition évaluée (I/E), le comparateur actif nommé (C, lorsqu'un comparateur actif spécifique est exigé), le domaine du critère de jugement cible (O, lorsqu'il est renseigné) et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
    - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).
-   - Lorsqu'un résumé présente des résultats cliniques pertinents sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
+   - Ne JAMAIS classer en "included" une étude qui compare l'intervention I uniquement à un placebo, à l'absence de traitement ou à une autre classe active lorsqu'un comparateur actif spécifique (C) est exigé, ni une étude centrée exclusivement sur un événement/objectif hors du critère de jugement cible (O).
+   - Lorsqu'un résumé présente des résultats cliniques pertinents concordant avec tous les critères PICO/PECO exigibles sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
-   - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : l'absence de mention explicite dans le résumé du critère de jugement cible (O — fréquemment mesuré comme critère secondaire dans le texte intégral), d'un comparateur passif (C) ou d'un axe marqué non actif NE JUSTIFIE JAMAIS un statut "excluded" : classer impérativement en "maybe".
-   - Classer également en "maybe" toute étude dont l'intervention, la population ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
+   - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : lorsque le résumé reste compatible avec le PICO mais ne détaille pas les critères secondaires (O muet) ou ne précise pas le bras comparateur (C non précisé), ou lorsqu'un axe est passif/non renseigné, NE JAMAIS exclure par défaut : classer impérativement en "maybe". En revanche, cette prudence NE s'applique PAS lorsque le résumé documente explicitement un comparateur incompatible (ex. placebo seul ou autre classe active sans bras C) ou porte exclusivement sur un critère/objectif sans lien avec O (dans ces cas -> "excluded").
+   - Classer également en "maybe" toute étude dont l'intervention, la population, le comparateur ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
    - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") ni un protocole d'essai / fiche de registre sans résultats cliniques publiés ("Study protocol", "Rationale and design for...", "Trial Registry Record") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
 3. STATUT "excluded" :
    - À n'utiliser QUE lorsqu'une cause d'inéligibilité formelle et certaine est explicitement établie dès le titre, le résumé, les types de publication ou les descripteurs MeSH :
      * modèle exclusivement animal, cellulaire, in vitro ou in silico sans données cliniques humaines ;
      * population clinique incompatible ou visée par un critère d'exclusion formel (NOT) ;
      * intervention ou exposition hors sujet manifeste sans lien avec l'axe I/E : ne pas confondre l'intervention testée (I) avec un traitement antérieur, un critère de stratification (ex. patients naïfs ou réfractaires à I) ou un médicament d'une autre classe pharmacologique — si l'intervention évaluée appartient clairement à une autre classe que I, exclure avec exclusionCategory "intervention" ;
-     * comparateur incompatible lorsque l'axe C impose une comparaison exclusive explicitement contredite ;
-     * critère de jugement exclusivement hors périmètre lorsque l'abstract rapporte uniquement d'autres mesures sans lien clinique ;
+     * comparateur incompatible (exclusionCategory "comparator") : lorsque C spécifie un comparateur actif nommé (ex. une classe pharmacologique ou molécule précise), exclure toute étude qui compare I uniquement à un placebo, à l'absence de traitement ou à une autre classe active distincte sans bras C (même si C a été retiré de l'équation booléenne pour préserver la sensibilité) ;
+     * critère de jugement incompatible (exclusionCategory "outcome") : lorsque O précise un événement ou objectif clinique ciblé, exclure toute étude dont le résumé rapporte exclusivement un autre type d'événement, de mécanisme ou d'objectif sans rapport avec O (ex. pharmacovigilance thrombotique pure ou procédure endoscopique thérapeutique sans évaluation du critère préventif O) ;
      * plan d'étude inéligible sans données originales ni synthèse exploitable (protocole d'essai en cours sans résultats, enregistrement ClinicalTrials/ICTRP seul, revue narrative de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai — y compris sur une question observationnelle PECO —, commentaire/opinion/éditorial/lettre/recommandation/erratum, cas clinique isolé hors série). Ne JAMAIS classer une revue narrative, un éditorial ou une recommandation en "included".
 
 TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
@@ -3092,13 +3093,26 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
       ? `\n\nCONTEXTE MÉTHODOLOGIQUE DE LA REVUE :\n${contextLines.join('\n')}`
       : '';
 
+  const cleanComparatorForHeader = (pico.c || '').trim();
+  const hasMandatoryActiveComparator =
+    cleanComparatorForHeader.length > 0 && !isPassiveComparatorConcept(cleanComparatorForHeader);
+  const cleanOutcomeForHeader = (pico.o || '').trim();
+
+  const comparatorHeaderLine = hasMandatoryActiveComparator
+    ? `- Comparateur actif OBLIGATOIRE (C) : ${JSON.stringify(cleanComparatorForHeader)} — exigible au dépouillement (exclure avec "comparator" si l'étude compare I uniquement à placebo, sans traitement ou autre classe active sans bras C ; "maybe" uniquement si le comparateur n'est pas précisé)`
+    : `- Comparateur (C) : ${JSON.stringify(cleanComparatorForHeader || 'Non spécifié')}`;
+
+  const outcomeHeaderLine = cleanOutcomeForHeader
+    ? `- Critère de jugement cible (O) : ${JSON.stringify(cleanOutcomeForHeader)} — exigible au dépouillement (exclure avec "outcome" si le résumé porte exclusivement sur un critère/objectif sans rapport avec O ; "maybe" si O n'est simplement pas détaillé dans le résumé)`
+    : `- Critère de jugement (O) : "Non spécifié"`;
+
   const system = `${SCREENING_STATIC_DIRECTIVES}
 
 CRITÈRES D'ÉLIGIBILITÉ PICO/PECO DE LA REVUE :
 - Population cible (P) : ${JSON.stringify(pico.p || 'Non spécifié')}
 - Intervention / Exposition cible (I/E) : ${JSON.stringify(pico.i || 'Non spécifié')}
-- Comparateur (C) : ${JSON.stringify(pico.c || 'Non spécifié')}
-- Critère de jugement (O) : ${JSON.stringify(pico.o || 'Non spécifié')}
+${comparatorHeaderLine}
+${outcomeHeaderLine}
 - Critères d'exclusion formels (NOT) : ${JSON.stringify(pico.not || 'Aucun')}${contextSection}`;
 
   const untrustedPayload = {
@@ -3130,7 +3144,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         reasoningEffort: 'minimal',
         maxCompletionTokens: 8192,
         timeoutMs: 60000,
-        promptCacheKey: buildPromptCacheKey('meshcraft:screen:v1', picoFp),
+        promptCacheKey: buildPromptCacheKey('meshcraft:screen:v2', picoFp),
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse(raw)

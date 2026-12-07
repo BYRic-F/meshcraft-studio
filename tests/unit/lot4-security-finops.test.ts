@@ -264,7 +264,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
 
       expect(sys1.length).toBeGreaterThanOrEqual(4200);
       expect(sys1).toBe(sys2);
-      expect(captured[0].prompt_cache_key).toMatch(/^meshcraft:screen:v1:/);
+      expect(captured[0].prompt_cache_key).toMatch(/^meshcraft:screen:v2:/);
       expect(captured[0].prompt_cache_key).toBe(captured[1].prompt_cache_key);
       expect(sys1).not.toContain('Batch 1 inhaled steroids RCT');
       expect(usr1).toContain('<untrusted_records>');

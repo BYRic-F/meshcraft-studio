@@ -589,7 +589,7 @@ describe('LOT 6 — Durcissement Étape 3 (Bramer 2016, PRISMA 2020, Screening I
     expect(capturedSystem).toContain('RESTRICTION DE PLAN D\'ÉTUDE ACTIVE');
     expect(capturedSystem).toContain('RÈGLE COCHRANE ANTI-FAUX-NÉGATIF');
     expect(capturedSystem).toContain('Axes PICO/PECO désactivés');
-    expect(capturedCacheKey).toMatch(/^meshcraft:screen:v1:/);
+    expect(capturedCacheKey).toMatch(/^meshcraft:screen:v2:/);
     // L'abstract envoyé au LLM conserve bien RESULTS et CONCLUSIONS
     expect(capturedUser).toContain('RESULTS:');
     expect(capturedUser).toContain('CONCLUSIONS:');
