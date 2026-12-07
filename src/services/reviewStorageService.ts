@@ -54,6 +54,8 @@ export interface SavedReviewResultData {
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
+  readonly lastCountedPubMedQuery?: string;
+  readonly picoFingerprint?: string;
   readonly liveResult: PubMedResponse;
   readonly critiqueReport: CritiqueReport;
   readonly usedFallback?: boolean;

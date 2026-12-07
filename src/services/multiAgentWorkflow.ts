@@ -269,6 +269,8 @@ export interface PipelineExecutionResult {
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
+  readonly lastCountedPubMedQuery?: string;
+  readonly picoFingerprint?: string;
   readonly mappedBlocks: MappedBlock[];
   readonly structuredAxes: StructuredAxis[];
   readonly compiledInventory: CompiledAxisInventory[];
@@ -276,6 +278,183 @@ export interface PipelineExecutionResult {
   readonly liveResult: Awaited<ReturnType<typeof queryPubMedLive>>;
   readonly usedFallback: boolean;
   readonly critiqueReport: CritiqueReport;
+}
+
+export interface LocalQuerySyncPayload {
+  readonly mappedBlocks: MappedBlock[];
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+  readonly compiledInventory?: CompiledAxisInventory[];
+}
+
+/**
+ * Construit une copie complète et normalisée des paramètres de compilation pipeline
+ * en préservant explicitement `approach` et toutes les options actives.
+ */
+export function buildEffectivePipelineSettings(settings?: PipelineSettings): PipelineSettings {
+  return {
+    ...(settings?.approach ? { approach: settings.approach } : {}),
+    strategy: settings?.strategy ?? 'balanced',
+    useTruncation: settings?.useTruncation ?? true,
+    ...(settings?.noExplode !== undefined ? { noExplode: settings.noExplode } : {}),
+    ...(settings?.filters ? { filters: [...settings.filters] } : {}),
+    ...(settings?.qualifiers ? { qualifiers: [...settings.qualifiers] } : {}),
+    ...(settings?.dateRange ? { dateRange: { ...settings.dateRange } } : {}),
+    ...(settings?.activePico ? { activePico: { ...settings.activePico } } : {}),
+    ...(settings?.qualifications ? { qualifications: { ...settings.qualifications } } : {}),
+    ...(settings?.screeningMode ? { screeningMode: settings.screeningMode } : {})
+  };
+}
+
+/**
+ * Calcule une empreinte déterministe du cadrage PICO/PECO et des paramètres de recherche
+ * utilisés lors de la génération, afin de détecter toute désynchronisation Étape 1 → Étapes 2–4.
+ */
+export function computePicoGenerationFingerprint(
+  picoInputs: PicoInputs,
+  settings?: PipelineSettings
+): string {
+  const active = settings?.activePico;
+  const normalizedActive = active
+    ? {
+        p: Boolean(active.p),
+        i: Boolean(active.i),
+        c: Boolean(active.c),
+        o: Boolean(active.o),
+        not: Boolean(active.not)
+      }
+    : { p: true, i: true, c: false, o: true, not: false };
+
+  const normalizedFilters = Array.from(new Set((settings?.filters ?? []).map((f) => f.trim()))).sort();
+  const normalizedQualifiers = Array.from(
+    new Set((settings?.qualifiers ?? []).map((q) => q.trim()))
+  ).sort();
+
+  const dr = settings?.dateRange;
+  const normalizedDateRange = {
+    enabled: Boolean(dr?.enabled),
+    startYear: String(dr?.startYear ?? '').trim(),
+    endYear: String(dr?.endYear ?? '').trim(),
+    startDate: (dr?.startDate || '').trim(),
+    endDate: (dr?.endDate || '').trim()
+  };
+
+  return JSON.stringify({
+    p: (picoInputs.p || '').trim(),
+    i: (picoInputs.i || '').trim(),
+    c: (picoInputs.c || '').trim(),
+    o: (picoInputs.o || '').trim(),
+    not: (picoInputs.not || '').trim(),
+    activePico: normalizedActive,
+    approach: settings?.approach ?? 'pico',
+    strategy: settings?.strategy ?? 'balanced',
+    useTruncation: settings?.useTruncation !== false,
+    noExplode: Boolean(settings?.noExplode),
+    filters: normalizedFilters,
+    qualifiers: normalizedQualifiers,
+    dateRange: normalizedDateRange
+  });
+}
+
+/**
+ * Source de vérité unique pour savoir si le volume PubMed affiché est périmé par rapport
+ * à l'équation PubMed actuellement active.
+ */
+export function isPubMedCountStaleForResult(
+  resultData: Pick<PipelineExecutionResult, 'pubmedQuery' | 'lastCountedPubMedQuery'> | null | undefined
+): boolean {
+  const currentQuery = (resultData?.pubmedQuery || '').trim();
+  if (!currentQuery) return false;
+  const countedQuery = (resultData?.lastCountedPubMedQuery || '').trim();
+  return currentQuery !== countedQuery;
+}
+
+/**
+ * Recompile localement et de manière purement synchrone (zéro appel réseau) les équations multi-bases
+ * après une édition de bloc (ajout/retrait de synonyme, bascule :NoExp / [Majr], tiroir DCI).
+ */
+export function recompileBlockMutation(
+  blocks: readonly MappedBlock[],
+  settings?: PipelineSettings
+): {
+  readonly mappedBlocks: MappedBlock[];
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+  readonly compiledInventory: CompiledAxisInventory[];
+} {
+  const mutableBlocks = [...blocks];
+  const effectiveSettings = buildEffectivePipelineSettings(settings);
+  const rebuilt = buildQuerySyntax(mutableBlocks, effectiveSettings);
+  return {
+    mappedBlocks: mutableBlocks,
+    pubmedQuery: rebuilt.pubmedQuery,
+    embaseQuery: rebuilt.embaseQuery,
+    cochraneQuery: rebuilt.cochraneQuery,
+    compiledInventory: rebuilt.compiledInventory
+  };
+}
+
+/**
+ * Applique une mutation locale d'équation/blocs sur `resultData` :
+ * - met à jour `pubmedQuery` et les requêtes secondaires immédiatement,
+ * - ne touche jamais `lastCountedPubMedQuery` (seul `queryPubMedLive` réussi la met à jour),
+ * - invalide immédiatement les PMID/articles périmés (`liveResult.idList = []`, `articles = []`)
+ *   dès que `pubmedQuery` diverge de la dernière requête comptée.
+ */
+export function applyLocalQueryUpdateToResult(
+  prev: PipelineExecutionResult,
+  payload: LocalQuerySyncPayload
+): { readonly nextResult: PipelineExecutionResult; readonly pubmedChanged: boolean } {
+  const prevPubmed = (prev.pubmedQuery || '').trim();
+  const nextPubmed = payload.pubmedQuery.trim();
+  const pubmedChanged = prevPubmed !== nextPubmed;
+  const isStaleVsCounted = nextPubmed !== (prev.lastCountedPubMedQuery || '').trim();
+
+  const nextStructuredAxes = payload.mappedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  const nextLiveResult =
+    prev.liveResult && (pubmedChanged || isStaleVsCounted)
+      ? {
+          ...prev.liveResult,
+          idList: [],
+          articles: [],
+          stratifiedSample: undefined
+        }
+      : prev.liveResult;
+
+  const nextResult: PipelineExecutionResult = {
+    ...prev,
+    mappedBlocks: payload.mappedBlocks,
+    structuredAxes: nextStructuredAxes.length > 0 ? nextStructuredAxes : prev.structuredAxes,
+    compiledInventory: payload.compiledInventory ?? prev.compiledInventory,
+    pubmedQuery: payload.pubmedQuery,
+    embaseQuery: payload.embaseQuery,
+    cochraneQuery: payload.cochraneQuery,
+    liveResult: nextLiveResult
+  };
+
+  return { nextResult, pubmedChanged };
+}
+
+/**
+ * Calcule la valeur de `loadedQueryRef` lors d'un changement de session de revue (`reviewSessionId`).
+ * Réinitialise systématiquement à `''` lorsqu'aucun corpus hydraté n'est présent pour la nouvelle
+ * session, afin qu'une nouvelle revue partageant la même `pubmedQuery` ne reste jamais bloquée
+ * sur un corpus vide.
+ */
+export function resolveSessionLoadedQueryReset(
+  hydratedForQuery?: string,
+  loadedArticleCount = 0
+): string {
+  const trimmedHydrated = (hydratedForQuery || '').trim();
+  if (trimmedHydrated && loadedArticleCount > 0) {
+    return trimmedHydrated;
+  }
+  return '';
 }
 
 export async function runMultiAgentPipeline(
@@ -552,6 +731,8 @@ export async function runMultiAgentPipeline(
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
+    lastCountedPubMedQuery: liveResult.error ? undefined : pubmedQuery,
+    picoFingerprint: computePicoGenerationFingerprint(picoInputs, settings),
     mappedBlocks: deduplicatedBlocks,
     structuredAxes,
     compiledInventory,
@@ -974,6 +1155,8 @@ export async function applyIncrementalPatchPipeline(
       pubmedQuery,
       embaseQuery,
       cochraneQuery,
+      lastCountedPubMedQuery: liveResult.error ? undefined : pubmedQuery,
+      picoFingerprint: computePicoGenerationFingerprint(picoInputs, settings),
       mappedBlocks: deduplicatedBlocks,
       structuredAxes: finalStructuredAxes,
       compiledInventory,

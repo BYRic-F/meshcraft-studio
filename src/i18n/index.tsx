@@ -13,6 +13,10 @@ export interface TranslationDictionary {
     readonly step2Short: string;
     readonly step3Short: string;
     readonly step4Short: string;
+    readonly picoStaleBannerTitle: string;
+    readonly picoStaleBannerDesc: string;
+    readonly picoStaleRegenerateBtn: string;
+    readonly picoStaleStepBlockedTitle: string;
   };
   readonly step1: {
     readonly badge: string;
@@ -153,6 +157,10 @@ export interface TranslationDictionary {
     readonly pharmaSnapshotStaleWarning: string;
     readonly pharmaScopeHint: string;
     readonly applyEditedQueryBtn: string;
+    readonly pubmedCountStaleBadge: string;
+    readonly pubmedRecountingBeforeStep3: string;
+    readonly pubmedRecountRequiredForStep3: string;
+    readonly pubmedRecountRequiredForAudit: string;
     readonly rerunAiAuditBtn: string;
     readonly rerunningAiAuditBtn: string;
     readonly aiAuditStaleHint: string;
@@ -511,7 +519,11 @@ export const frDictionary: TranslationDictionary = {
     step1Short: 'Question & PICO',
     step2Short: 'MeSH & Équations',
     step3Short: 'Sélection & Rayyan',
-    step4Short: 'Synthèse & Thèse'
+    step4Short: 'Synthèse & Thèse',
+    picoStaleBannerTitle: 'Cadrage PICO modifié',
+    picoStaleBannerDesc: 'Cadrage PICO modifié — régénérez l\'équation pour mettre à jour les résultats et accéder aux Étapes 2 à 4.',
+    picoStaleRegenerateBtn: 'Régénérer l\'équation',
+    picoStaleStepBlockedTitle: 'Cadrage PICO modifié : régénérez l\'équation à l\'Étape 1 pour continuer'
   },
   step1: {
     badge: 'Étape 1 sur 4 · Cadrage Clinique',
@@ -669,6 +681,10 @@ export const frDictionary: TranslationDictionary = {
     pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
     pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
     applyEditedQueryBtn: 'Recalculer le volume PubMed',
+    pubmedCountStaleBadge: 'Volume à recalculer',
+    pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
+    pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
+    pubmedRecountRequiredForAudit: 'Le volume PubMed doit être recalculé pour l\'équation modifiée avant de relancer l\'audit IA.',
     rerunAiAuditBtn: 'Relancer l\'audit IA',
     rerunningAiAuditBtn: 'Audit IA en cours...',
     aiAuditStaleHint: 'Équation modifiée depuis le dernier audit qualitatif IA.',
@@ -1035,7 +1051,11 @@ export const enDictionary: TranslationDictionary = {
     step1Short: 'Clinical PICO',
     step2Short: 'MeSH & Queries',
     step3Short: 'Screening & Rayyan',
-    step4Short: 'PRISMA & Matrix'
+    step4Short: 'PRISMA & Matrix',
+    picoStaleBannerTitle: 'PICO framing modified',
+    picoStaleBannerDesc: 'PICO framing modified — regenerate the query to update results and access Steps 2 to 4.',
+    picoStaleRegenerateBtn: 'Regenerate query',
+    picoStaleStepBlockedTitle: 'PICO framing modified: regenerate the query in Step 1 to continue'
   },
   step1: {
     badge: 'Step 1 of 4 · Clinical Framing',
@@ -1193,6 +1213,10 @@ export const enDictionary: TranslationDictionary = {
     pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
     pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
     applyEditedQueryBtn: 'Recalculate PubMed volume',
+    pubmedCountStaleBadge: 'Count out of date',
+    pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
+    pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',
+    pubmedRecountRequiredForAudit: 'PubMed volume must be recalculated for the modified query before re-running the AI audit.',
     rerunAiAuditBtn: 'Re-run AI audit',
     rerunningAiAuditBtn: 'Running AI audit...',
     aiAuditStaleHint: 'Query modified since the last AI qualitative audit.',

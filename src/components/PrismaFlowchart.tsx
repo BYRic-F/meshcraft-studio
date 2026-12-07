@@ -37,6 +37,7 @@ import {
 import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../services/pubmedApi';
 import {
   resolveEffectiveDateBounds,
+  resolveSessionLoadedQueryReset,
   type PipelineSettings
 } from '../services/multiAgentWorkflow';
 import { parseRisContent } from '../services/risParserService';
@@ -261,6 +262,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     setScreeningProgress(null);
     setIsEvaluatingRob(false);
     setRobProgress(null);
+    setIsImportingRis(false);
+    setIsLoadingCorpus(false);
+    setLoadProgress(null);
     setConfirmAllScreening(false);
     setConfirmAllRob(false);
     setLoadError(null);
@@ -331,7 +335,12 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const fullTextAssessed = metrics.totalIncluded + metrics.totalMaybe;
   const includedFinal = metrics.totalIncluded;
 
-  // Annulation propre des tâches asynchrones (screening / RoB 2) lors d'un changement de revue ou au démontage
+  // Annulation propre des tâches asynchrones (screening / RoB 2 / chargement corpus) lors d'un changement de revue
+  const hydratedForQueryRef = useRef<string>(hydratedForQuery || '');
+  useEffect(() => {
+    hydratedForQueryRef.current = hydratedForQuery || '';
+  }, [hydratedForQuery]);
+
   useEffect(() => {
     sessionIdRef.current = reviewSessionId;
     cancelScreeningRef.current = true;
@@ -341,6 +350,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     robAbortRef.current?.abort();
     robAbortRef.current = null;
     activeLoadIdRef.current += 1;
+    loadedQueryRef.current = resolveSessionLoadedQueryReset(
+      hydratedForQueryRef.current,
+      articlesRef.current.length
+    );
   }, [reviewSessionId]);
 
   useEffect(() => {
@@ -489,6 +502,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     loadRetryToken,
     realArticles.length,
     hydratedForQuery,
+    reviewSessionId,
     onCorpusLoadedForQuery,
     setArticles,
     setImportBatches,

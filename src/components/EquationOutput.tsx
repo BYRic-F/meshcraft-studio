@@ -21,6 +21,9 @@ import {
 } from 'lucide-react';
 import {
   buildQuerySyntax,
+  buildEffectivePipelineSettings,
+  isPubMedCountStaleForResult,
+  recompileBlockMutation,
   addEntryTermToBlock,
   removeEntryTermFromBlock,
   toggleDescriptorOptionOnBlock,
@@ -73,6 +76,7 @@ export interface EquationOutputProps {
     readonly pubmedQuery: string;
     readonly embaseQuery: string;
     readonly cochraneQuery: string;
+    readonly lastCountedPubMedQuery?: string;
     readonly mappedBlocks: MappedBlock[];
     readonly structuredAxes?: StructuredAxis[];
     readonly compiledInventory?: CompiledAxisInventory[];
@@ -114,6 +118,7 @@ export interface EquationOutputProps {
     readonly compiledInventory?: CompiledAxisInventory[];
   }) => void;
   readonly isUpdatingQuery?: boolean;
+  readonly isPubMedCountStale?: boolean;
   readonly onRunAiAudit?: () => void | Promise<void>;
   readonly isRunningAiAudit?: boolean;
   readonly isAiAuditStale?: boolean;
@@ -140,6 +145,7 @@ export default function EquationOutput({
   onUpdateSecondaryQuery,
   onSyncBlocksAndQueries,
   isUpdatingQuery,
+  isPubMedCountStale,
   onRunAiAudit,
   isRunningAiAudit = false,
   isAiAuditStale = false,
@@ -175,7 +181,6 @@ export default function EquationOutput({
   >({});
   const [openPharmaDrawers, setOpenPharmaDrawers] = useState<Record<string, boolean>>({});
   const [customInnInputs, setCustomInnInputs] = useState<Record<string, string>>({});
-  const [needsPubMedRecount, setNeedsPubMedRecount] = useState<boolean>(false);
 
   if (resultData !== syncedResultData) {
     const blocksChanged = resultData?.mappedBlocks !== syncedResultData?.mappedBlocks;
@@ -198,11 +203,10 @@ export default function EquationOutput({
     if (cochraneChanged && (resultData?.cochraneQuery || '') !== customCochraneQuery) {
       setCustomCochraneQuery(resultData?.cochraneQuery || '');
     }
-    if (liveChanged) {
-      setNeedsPubMedRecount(false);
-    }
-    if (isExternalBlocksChange || liveChanged) {
+    if (isExternalBlocksChange || pubmedChanged || liveChanged) {
       setPendingRefinement(null);
+    }
+    if (isExternalBlocksChange) {
       setExpandedSynonymsByBlock({});
     }
   }
@@ -257,8 +261,11 @@ export default function EquationOutput({
 
   const effectivePharmaMatchesByBlock = hasCandidatePharmaMeshOnIc ? pharmaMatchesByBlock : {};
 
+  const effectiveIsPubMedCountStale =
+    isPubMedCountStale ?? isPubMedCountStaleForResult(resultData);
   const isPubMedQueryModified =
-    needsPubMedRecount || customPubMedQuery.trim() !== (resultData?.pubmedQuery || '').trim();
+    effectiveIsPubMedCountStale ||
+    customPubMedQuery.trim() !== (resultData?.pubmedQuery || '').trim();
   const isPubMedUrlTooLong = isPubMedGetUrlTooLong(customPubMedQuery);
   const pubmedDirectOpenUrl = `https://pubmed.ncbi.nlm.nih.gov/?term=${encodeURIComponent(customPubMedQuery)}`;
 
@@ -289,25 +296,49 @@ export default function EquationOutput({
     setTimeout(() => setCopiedTab(null), 2000);
   };
 
+  const commitLocalBlockMutation = (updatedBlocks: MappedBlock[]) => {
+    setStatusBanner(null);
+    setEditableBlocks(updatedBlocks);
+    const rebuilt = recompileBlockMutation(updatedBlocks, settings);
+    setCustomPubMedQuery(rebuilt.pubmedQuery);
+    setCustomEmbaseQuery(rebuilt.embaseQuery);
+    setCustomCochraneQuery(rebuilt.cochraneQuery);
+    if (onSyncBlocksAndQueries) {
+      onSyncBlocksAndQueries({
+        mappedBlocks: rebuilt.mappedBlocks,
+        pubmedQuery: rebuilt.pubmedQuery,
+        embaseQuery: rebuilt.embaseQuery,
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
+      });
+    } else {
+      onUpdateSecondaryQuery?.('embase', rebuilt.embaseQuery);
+      onUpdateSecondaryQuery?.('cochrane', rebuilt.cochraneQuery);
+    }
+  };
+
   const toggleDescriptorOption = (blockIdx: number, descIdx: number, field: 'noExp' | 'isMajor') => {
-    setEditableBlocks(prev =>
-      prev.map((b, idx) => (idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b))
+    const updatedBlocks = editableBlocks.map((b, idx) =>
+      idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b
     );
+    commitLocalBlockMutation(updatedBlocks);
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
-    setEditableBlocks(prev =>
-      prev.map((b, idx) => (idx === blockIdx ? removeEntryTermFromBlock(b, termToRemove) : b))
+    const updatedBlocks = editableBlocks.map((b, idx) =>
+      idx === blockIdx ? removeEntryTermFromBlock(b, termToRemove) : b
     );
+    commitLocalBlockMutation(updatedBlocks);
   };
 
   const handleAddEntryTerm = (blockIdx: number) => {
     const val = (newTermInputs[blockIdx] || '').trim();
     if (!val) return;
-    setEditableBlocks(prev =>
-      prev.map((b, idx) => (idx === blockIdx ? addEntryTermToBlock(b, val) : b))
+    const updatedBlocks = editableBlocks.map((b, idx) =>
+      idx === blockIdx ? addEntryTermToBlock(b, val) : b
     );
     setNewTermInputs(prev => ({ ...prev, [blockIdx]: '' }));
+    commitLocalBlockMutation(updatedBlocks);
   };
 
   const getActiveExpansionForClass = (
@@ -322,7 +353,6 @@ export default function EquationOutput({
     nextTerms: readonly string[],
     nextCustomTerms: readonly string[]
   ) => {
-    setStatusBanner(null);
     const meta: InnExpansionMeta | undefined =
       nextTerms.length > 0
         ? {
@@ -336,34 +366,7 @@ export default function EquationOutput({
     const updatedBlocks = editableBlocks.map((b, idx) =>
       idx === blockIdx ? updateBlockPharmaExpansion(b, cls.meshUi, nextTerms, meta) : b
     );
-    setEditableBlocks(updatedBlocks);
-
-    const effectiveSettings: PipelineSettings = {
-      approach: settings?.approach,
-      strategy: settings?.strategy ?? 'balanced',
-      useTruncation: settings?.useTruncation ?? true,
-      noExplode: settings?.noExplode,
-      filters: settings?.filters,
-      qualifiers: settings?.qualifiers,
-      dateRange: settings?.dateRange
-    };
-    const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
-    setCustomPubMedQuery(rebuilt.pubmedQuery);
-    setCustomEmbaseQuery(rebuilt.embaseQuery);
-    setCustomCochraneQuery(rebuilt.cochraneQuery);
-    setNeedsPubMedRecount(true);
-    if (onSyncBlocksAndQueries) {
-      onSyncBlocksAndQueries({
-        mappedBlocks: updatedBlocks,
-        pubmedQuery: rebuilt.pubmedQuery,
-        embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery,
-        compiledInventory: rebuilt.compiledInventory
-      });
-    } else {
-      onUpdateSecondaryQuery?.('embase', rebuilt.embaseQuery);
-      onUpdateSecondaryQuery?.('cochrane', rebuilt.cochraneQuery);
-    }
+    commitLocalBlockMutation(updatedBlocks);
   };
 
   const handleTogglePharmaMolecule = (
@@ -484,14 +487,7 @@ export default function EquationOutput({
     });
 
     setEditableBlocks(updatedBlocks);
-    const effectiveSettings: PipelineSettings = {
-      strategy: settings?.strategy ?? 'balanced',
-      useTruncation: settings?.useTruncation ?? true,
-      noExplode: settings?.noExplode,
-      filters: settings?.filters,
-      qualifiers: settings?.qualifiers,
-      dateRange: settings?.dateRange
-    };
+    const effectiveSettings = buildEffectivePipelineSettings(settings);
     const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
     setCustomPubMedQuery(rebuilt.pubmedQuery);
     setCustomEmbaseQuery(rebuilt.embaseQuery);
@@ -508,19 +504,11 @@ export default function EquationOutput({
 
   const handleRebuildFromBlocks = async () => {
     setStatusBanner(null);
-    const effectiveSettings: PipelineSettings = {
-      strategy: settings?.strategy ?? 'balanced',
-      useTruncation: settings?.useTruncation ?? true,
-      noExplode: settings?.noExplode,
-      filters: settings?.filters,
-      qualifiers: settings?.qualifiers,
-      dateRange: settings?.dateRange
-    };
+    const effectiveSettings = buildEffectivePipelineSettings(settings);
     const rebuilt = buildQuerySyntax(editableBlocks, effectiveSettings);
     setCustomPubMedQuery(rebuilt.pubmedQuery);
     setCustomEmbaseQuery(rebuilt.embaseQuery);
     setCustomCochraneQuery(rebuilt.cochraneQuery);
-    setNeedsPubMedRecount(false);
     if (onUpdatePubMedQuery) {
       await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
         mappedBlocks: editableBlocks,
@@ -621,10 +609,19 @@ export default function EquationOutput({
             className={`px-4 py-2.5 rounded-xl border ${
               pubmedError
                 ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-                : 'bg-slate-50 border-slate-200'
+                : isPubMedQueryModified
+                  ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                  : 'bg-slate-50 border-slate-200'
             }`}
           >
-            <div className="text-[11px] font-medium text-slate-500">{t.step2.pubmedHitsLabel}</div>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+              <span>{t.step2.pubmedHitsLabel}</span>
+              {!pubmedError && isPubMedQueryModified && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                  {t.step2.pubmedCountStaleBadge}
+                </span>
+              )}
+            </div>
             <div className={`text-lg font-bold font-mono ${pubmedError ? 'text-rose-700' : 'text-slate-900'}`}>
               {pubmedError ? t.step2.pubmedUnavailableValue : hitCount.toLocaleString('fr-FR')}
             </div>
@@ -1278,6 +1275,13 @@ export default function EquationOutput({
                 const nextVal = e.target.value;
                 if (activeDbTab === 'pubmed') {
                   setCustomPubMedQuery(nextVal);
+                  onSyncBlocksAndQueries?.({
+                    mappedBlocks: editableBlocks,
+                    pubmedQuery: nextVal,
+                    embaseQuery: customEmbaseQuery,
+                    cochraneQuery: customCochraneQuery,
+                    compiledInventory: resultData.compiledInventory
+                  });
                 } else if (activeDbTab === 'embase') {
                   setCustomEmbaseQuery(nextVal);
                   onUpdateSecondaryQuery?.('embase', nextVal);
@@ -1385,11 +1389,11 @@ export default function EquationOutput({
                     type="button"
                     disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
                     onClick={() => {
-                      setNeedsPubMedRecount(false);
                       void onUpdatePubMedQuery(customPubMedQuery, {
                         mappedBlocks: editableBlocks,
                         embaseQuery: customEmbaseQuery,
-                        cochraneQuery: customCochraneQuery
+                        cochraneQuery: customCochraneQuery,
+                        compiledInventory: resultData.compiledInventory
                       });
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
@@ -1938,11 +1942,21 @@ export default function EquationOutput({
         {onGoToStep3 && (
           <button
             type="button"
+            disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
             onClick={onGoToStep3}
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-xs cursor-pointer"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-xs cursor-pointer"
           >
-            <span>{t.step2.goToStep3}</span>
-            <ArrowRight className="w-4 h-4" />
+            {isUpdatingQuery ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>{t.step2.pubmedRecountingBeforeStep3}</span>
+              </>
+            ) : (
+              <>
+                <span>{t.step2.goToStep3}</span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
         )}
       </div>

@@ -7,6 +7,7 @@ export interface HeaderProps {
   readonly wizardStep: WizardStepNumber;
   readonly onSelectWizardStep: (step: WizardStepNumber) => void;
   readonly hasResults: boolean;
+  readonly isPicoStale?: boolean;
   readonly onOpenHistory: () => void;
   readonly onOpenPrerequisites?: () => void;
   readonly onOpenAiSettings?: () => void;
@@ -22,6 +23,7 @@ export default function Header({
   wizardStep,
   onSelectWizardStep,
   hasResults,
+  isPicoStale = false,
   onOpenHistory,
   onOpenPrerequisites,
   onOpenAiSettings,
@@ -33,11 +35,12 @@ export default function Header({
 }: HeaderProps) {
   const { locale, setLocale, t } = useTranslation();
 
+  const canAccessDownstreamSteps = hasResults && !isGenerating && !isPicoStale;
   const steps: ReadonlyArray<{ readonly num: WizardStepNumber; readonly label: string; readonly enabled: boolean }> = [
     { num: 1, label: t.header.step1Short, enabled: !isGenerating || wizardStep === 1 },
-    { num: 2, label: t.header.step2Short, enabled: hasResults && !isGenerating },
-    { num: 3, label: t.header.step3Short, enabled: hasResults && !isGenerating },
-    { num: 4, label: t.header.step4Short, enabled: hasResults && !isGenerating }
+    { num: 2, label: t.header.step2Short, enabled: canAccessDownstreamSteps },
+    { num: 3, label: t.header.step3Short, enabled: canAccessDownstreamSteps },
+    { num: 4, label: t.header.step4Short, enabled: canAccessDownstreamSteps }
   ];
 
   const isAllConnected = Boolean(isAiOnline && (hasNcbiKey || isHetopConnected));
@@ -75,6 +78,7 @@ export default function Header({
                 <button
                   type="button"
                   disabled={!s.enabled}
+                  title={isPicoStale && s.num > 1 ? t.header.picoStaleStepBlockedTitle : undefined}
                   onClick={() => s.enabled && onSelectWizardStep(s.num)}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
                     isActive
