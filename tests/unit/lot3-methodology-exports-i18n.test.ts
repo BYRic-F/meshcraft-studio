@@ -150,7 +150,7 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
       not: 'Patients pédiatriques'
     };
 
-    it('filtre strictement pico.c et pico.not selon activePico, tout en préservant pico.o dans le protocole clinique avec note Cochrane/PRESS sur la requête', () => {
+    it('filtre strictement pico.not selon activePico, tout en préservant pico.c et pico.o dans le protocole clinique avec notes Cochrane/PRESS sur la requête', () => {
       const settingsDisabledCO: PipelineSettings = {
         approach: 'pico',
         strategy: 'balanced',
@@ -158,8 +158,16 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
         activePico: { p: true, i: true, c: false, o: false, not: false }
       };
 
-      const blocksWithO: MappedBlock[] = [
+      const blocksWithCO: MappedBlock[] = [
         ...makeBlocks(),
+        {
+          picoType: 'C',
+          originalText: 'Warfarine',
+          descriptor: 'Warfarin',
+          meshId: 'D014859',
+          descriptors: [{ descriptor: 'Warfarin', meshId: 'D014859', noExp: false, isMajor: false }],
+          entryTerms: ['warfarin']
+        },
         {
           picoType: 'O',
           originalText: 'AVC ischémique',
@@ -173,7 +181,7 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
       const prospero = buildDeterministicProsperoData({
         picoInputs: pico,
         settings: settingsDisabledCO,
-        mappedBlocks: blocksWithO,
+        mappedBlocks: blocksWithCO,
         pubmedQuery: '("Atrial Fibrillation"[Mesh]) AND ("Factor Xa Inhibitors"[Mesh])',
         embaseQuery: "('atrial fibrillation'/exp)",
         cochraneQuery: '([mh "Atrial Fibrillation"]) NOT ([mh "Animals"] NOT [mh "Humans"])',
@@ -181,15 +189,17 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
         reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
       });
 
-      // C et NOT désactivés : strictement filtrés
-      expect(prospero.section2.hasComparator).toBe(false);
-      expect(prospero.section2.defaultComparatorTags).toEqual([]);
-      expect(prospero.section12.originalLanguageNote).not.toContain('Warfarine');
+      // NOT désactivé : strictement filtré
       expect(prospero.section12.originalLanguageNote).not.toContain('Patients pédiatriques');
-      // O désactivé dans l'équation : conservé dans le protocole clinique (originalLanguageNote),
-      // exclu des descripteurs de l'équation (meshHeadings) et documenté explicitement en Section 6
+      // C et O désactivés dans l'équation : conservés dans le protocole clinique (parité C = O),
+      // exclus des descripteurs de l'équation (meshHeadings) et documentés explicitement en Section 6
+      expect(prospero.section2.hasComparator).toBe(true);
+      expect(prospero.section2.defaultComparatorTags).toEqual(['Warfarin']);
+      expect(prospero.section12.originalLanguageNote).toContain('Warfarine');
       expect(prospero.section12.originalLanguageNote).toContain('AVC ischémique');
+      expect(prospero.section12.meshHeadings).not.toContain('Warfarin');
       expect(prospero.section12.meshHeadings).not.toContain('Ischemic Stroke');
+      expect(prospero.section6.searchStrategyCaveats.join(' ')).toContain('Comparator axis (C)');
       expect(prospero.section6.searchStrategyCaveats.join(' ')).toContain('Outcome axis (O)');
       expect(prospero.section6.searchStrategyCaveats.join(' ')).toContain('AND');
       // mainSources fidèle aux bases sélectionnées (PubMed seul ici)
@@ -199,7 +209,7 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
       const prosperoAllTranslated = buildDeterministicProsperoData({
         picoInputs: pico,
         settings: settingsDisabledCO,
-        mappedBlocks: blocksWithO,
+        mappedBlocks: blocksWithCO,
         pubmedQuery: '("Atrial Fibrillation"[Mesh])',
         embaseQuery: "('atrial fibrillation'/exp)",
         cochraneQuery: '([mh "Atrial Fibrillation"]) NOT ([mh "Animals"] NOT [mh "Humans"])',
@@ -210,10 +220,11 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
       const md = exportProsperoMarkdown(prosperoAllTranslated);
       expect(md).toContain('Emtree');
       expect(md).toContain('Cochrane Library');
+      expect(md).toContain('Comparator axis (C)');
       expect(md).toContain('Outcome axis (O)');
 
-      // PRISMA rapport : C et NOT désactivés absents ; O conservé dans le cadrage clinique + note explicite en Section C
-      const summary = generatePrismaSummaryData({ count: 50 }, blocksWithO, pico, undefined, undefined, 'fr');
+      // PRISMA rapport : NOT désactivé absent ; C et O conservés dans le cadrage clinique + notes explicites en Section C
+      const summary = generatePrismaSummaryData({ count: 50 }, blocksWithCO, pico, undefined, undefined, 'fr');
       const thesisText = generateThesisMethodologyText(
         pico,
         '("Atrial Fibrillation"[Mesh])',
@@ -228,9 +239,10 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
         settingsDisabledCO
       );
 
-      expect(thesisText).not.toContain('Warfarine');
       expect(thesisText).not.toContain('Patients pédiatriques');
+      expect(thesisText).toContain('Warfarine');
       expect(thesisText).toContain('AVC ischémique');
+      expect(thesisText).toContain('Comparateur (C)');
       expect(thesisText).toContain('non intersecté par AND');
       expect(thesisText).toContain('Emtree');
       expect(thesisText).toContain('Cochrane Library');

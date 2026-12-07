@@ -3044,14 +3044,41 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
     }
   }
   if (screeningContext?.activePico) {
-    const inactiveAxes: string[] = [];
-    if (screeningContext.activePico.p === false) inactiveAxes.push('P');
-    if (screeningContext.activePico.i === false) inactiveAxes.push('I/E');
-    if (screeningContext.activePico.c === false) inactiveAxes.push('C');
-    if (screeningContext.activePico.o === false) inactiveAxes.push('O');
-    if (inactiveAxes.length > 0) {
+    const nonDiscriminantAxes: string[] = [];
+    const queryOmittedClinicalAxes: string[] = [];
+    const cleanC = (pico.c || '').trim();
+    const cleanO = (pico.o || '').trim();
+
+    if (screeningContext.activePico.p === false) {
+      nonDiscriminantAxes.push('P');
+    }
+    if (screeningContext.activePico.i === false) {
+      nonDiscriminantAxes.push('I/E');
+    }
+    if (screeningContext.activePico.c === false) {
+      if (cleanC && !isPassiveComparatorConcept(cleanC)) {
+        queryOmittedClinicalAxes.push('C');
+      } else {
+        nonDiscriminantAxes.push('C');
+      }
+    }
+    if (screeningContext.activePico.o === false) {
+      if (cleanO) {
+        queryOmittedClinicalAxes.push('O');
+      } else {
+        nonDiscriminantAxes.push('O');
+      }
+    }
+
+    if (queryOmittedClinicalAxes.length > 0) {
       contextLines.push(
-        `- Axes PICO/PECO désactivés (non discriminants au stade titre/résumé — ne jamais exclure sur leur absence) : ${inactiveAxes.join(', ')}`
+        `- Axes retirés du AND de l'équation électronique pour la sensibilité mais ACTIFS dans le protocole clinique au dépouillement : ${queryOmittedClinicalAxes.join(', ')}`,
+        `  -> DIRECTIVE IMPÉRATIVE : ces critères restent pleinement exigibles à la sélection ! En cas d'incompatibilité manifeste établie dans le résumé (ex. comparateur placebo seul ou autre bras incompatible au lieu du comparateur actif C -> exclusionCategory "comparator" ; ou critère de jugement exclusivement hors périmètre -> exclusionCategory "outcome"), classer en "excluded". En cas de simple non-mention dans le résumé, appliquer la prudence Cochrane ("maybe").`
+      );
+    }
+    if (nonDiscriminantAxes.length > 0) {
+      contextLines.push(
+        `- Axes PICO/PECO désactivés ou passifs (non discriminants au stade titre/résumé — ne jamais exclure sur leur absence) : ${nonDiscriminantAxes.join(', ')}`
       );
     }
   }
@@ -3516,7 +3543,7 @@ export function inferStudyDesignFromText(
   abstract: string = '',
   publicationTypes?: readonly string[],
   recordKind?: StudyRecordKind,
-  recordMeta?: TrialRegistryCheckInput
+  recordMeta?: TrialRegistryCheckInput & { readonly evidenceSnippet?: string }
 ): StudyDesignType {
   if (
     recordKind === 'trial_registry' ||
@@ -3530,17 +3557,18 @@ export function inferStudyDesignFromText(
     return 'trial_registry';
   }
 
-  const combined = `${title} ${abstract}`.toLowerCase();
+  const titleAndAbstract = `${title} ${abstract}`.toLowerCase();
+  const combinedWithSnippet = `${title} ${abstract} ${recordMeta?.evidenceSnippet || ''}`.toLowerCase();
   const isSystematicReviewText =
     /\b(?:systematic\s+review|meta-analysis|meta\s+analysis|umbrella\s+review|scoping\s+review|prospero)\b/.test(
-      combined
+      titleAndAbstract
     );
 
-  if (publicationTypes && publicationTypes.length > 0) {
-    const normalizedTypes = new Set(
-      publicationTypes.map(pt => pt.trim().toLowerCase()).filter(Boolean)
-    );
+  const normalizedTypes = new Set(
+    (publicationTypes ?? []).map(pt => pt.trim().toLowerCase()).filter(Boolean)
+  );
 
+  if (normalizedTypes.size > 0) {
     if (
       normalizedTypes.has('trial registry record') ||
       normalizedTypes.has('clinical trial protocol') ||
@@ -3594,18 +3622,33 @@ export function inferStudyDesignFromText(
   if (isSystematicReviewText) {
     return 'review';
   }
-  const hasExplicitNonRandomized = /\b(?:non[\s-]+randomi[sz]ed|unrandomi[sz]ed)\b/.test(combined);
+  const hasExplicitNonRandomized = /\b(?:non[\s-]+randomi[sz]ed|unrandomi[sz]ed)\b/.test(combinedWithSnippet);
   if (
     !hasExplicitNonRandomized &&
-    /\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|rct)\b/.test(combined)
+    /\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|rct)\b/.test(titleAndAbstract)
   ) {
     return 'rct';
   }
   if (
-    /\b(?:cohort|retrospective|prospective\s+study|case-control|cross-sectional|observational|registry|real-world|phase\s*(?:ii|2|i\/ii|1\/2)\b|feasibility|pilot\s+study|single[\s-]arm|open[\s-]label|non[\s-]randomi[sz]ed|longitudinal|quasi[\s-]experimental|clinical\s+trial)\b/.test(
-      combined
+    /\b(?:cohort|retrospective(?:\s+review)?|prospective|case[\s-]control|cross[\s-]sectional|observational|registry|real[\s-]world|propensity[\s-](?:score|matched|weighted)|inverse\s+probability|population[\s-]based|nationwide|claims\s+database|health\s+insurance|electronic\s+health\s+record|medical\s+records?|chart\s+review|consecutive\s+patients|multicent(?:er|re)|case[\s-]series|pharmacovigilance|post[\s-]hoc|follow[\s-]up\s+(?:study|analysis)|phase\s*(?:ii|2|i\/ii|1\/2)\b|feasibility|pilot\s+study|single[\s-]arm|open[\s-]label|non[\s-]randomi[sz]ed|longitudinal|quasi[\s-]experimental|clinical\s+trial)\b/.test(
+      combinedWithSnippet
     )
   ) {
+    return 'observational';
+  }
+  if (
+    /\b(?:narrative\s+review|literature\s+review|state\s+of\s+the\s+art|clinical\s+seminar|editorial|commentary|letter\s+to\s+the\s+editor|guidelines?|consensus\s+(?:statement|recommendations?)|case\s+report)\b/.test(
+      titleAndAbstract
+    )
+  ) {
+    return 'other';
+  }
+  const hasClinicalPrimaryDataSignal =
+    normalizedTypes.has('journal article') ||
+    /\b(?:patients?|participants?|subjects?|enrolled|outcomes?|incidence|hazard\s+ratio|odds\s+ratio|relative\s+risk|mortality|hospitali[sz]ation)\b/.test(
+      titleAndAbstract
+    );
+  if (hasClinicalPrimaryDataSignal) {
     return 'observational';
   }
   return 'other';

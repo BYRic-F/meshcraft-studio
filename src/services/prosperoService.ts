@@ -278,7 +278,7 @@ function isDescriptorPresentInPubMedQuery(descriptor: string, pubmedQuery: strin
 const EXPLICIT_NO_COMPARATOR_RE =
   /^(?:aucun(?:\s+comparateur|\s+contr[ôo]le)?|pas\s+de\s+(?:comparateur|contr[ôo]le)|sans\s+(?:comparateur|contr[ôo]le)|no\s+(?:comparator|control)s?|none(?:\s+specified)?|n\/a|non\s+applicable|sans\s+objet)$/i;
 
-function isExplicitNoComparatorText(rawText?: string): boolean {
+export function isExplicitNoComparatorText(rawText?: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
   return EXPLICIT_NO_COMPARATOR_RE.test(clean);
@@ -402,6 +402,7 @@ function resolveActivePicoInputs(
   readonly p: string;
   readonly i: string;
   readonly c: string;
+  readonly queryC: string;
   readonly o: string;
   readonly queryO: string;
   readonly not: string;
@@ -414,14 +415,17 @@ function resolveActivePicoInputs(
   const isCActive = activePico ? Boolean(activePico.c) : true;
   const isOActive = activePico ? Boolean(activePico.o) : true;
   const isNotActive = activePico ? Boolean(activePico.not) : true;
+  const cleanC = (pico.c || '').trim();
   const cleanO = (pico.o || '').trim();
   return {
     p: isPActive ? (pico.p || '').trim() : '',
     i: isIActive ? (pico.i || '').trim() : '',
-    c: isCActive ? (pico.c || '').trim() : '',
-    // Conformément à Cochrane / PRESS : pico.o reste toujours présent dans le protocole clinique
-    // (Title, Rationale, Objectives, Section 8 Main outcomes, Original language note), même lorsqu'il
-    // est décoché de l'équation booléenne (`isOActive === false`) pour maximiser la sensibilité.
+    // Conformément à Cochrane / PRESS : pico.c et pico.o restent présents dans le protocole clinique
+    // (Title, Rationale, Objectives, Section 2 Comparator, Section 8 Main outcomes, Original language note),
+    // même lorsqu'ils sont retirés du AND de l'équation booléenne (`isCActive === false` / `isOActive === false`)
+    // pour préserver la sensibilité documentaire.
+    c: cleanC,
+    queryC: isCActive ? cleanC : '',
     o: cleanO,
     queryO: isOActive ? cleanO : '',
     not: isNotActive ? (pico.not || '').trim() : '',
@@ -470,9 +474,11 @@ export function buildDeterministicProsperoData(
     cochraneQuery
   });
 
+  const hasComparator =
+    Boolean(activePicoResolved.c) && !isExplicitNoComparatorText(activePicoResolved.c);
   const defaultConditionTags = extractValidatedDescriptorsFromBlocks(blocks, 'P');
   const defaultInterventionTags = extractValidatedDescriptorsFromBlocks(blocks, 'I');
-  const defaultComparatorTags = activePicoResolved.isCActive
+  const defaultComparatorTags = hasComparator
     ? extractValidatedDescriptorsFromBlocks(blocks, 'C')
     : [];
   const parityOpts: ExtractDescriptorsOptions = {
@@ -482,10 +488,6 @@ export function buildDeterministicProsperoData(
   };
   const meshHeadings = extractValidatedDescriptorsFromBlocks(blocks, undefined, parityOpts);
 
-  const hasComparator =
-    activePicoResolved.isCActive &&
-    Boolean(activePicoResolved.c) &&
-    !isExplicitNoComparatorText(activePicoResolved.c);
   const comparatorMode = hasComparator
     ? 'This review compares intervention(s) with a control or other intervention(s)'
     : 'This review does not have any comparator(s) or control(s)';
@@ -538,6 +540,11 @@ export function buildDeterministicProsperoData(
   }
 
   const searchStrategyCaveats: string[] = [];
+  if (!activePicoResolved.isCActive && hasComparator) {
+    searchStrategyCaveats.push(
+      'Comparator axis (C) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; comparator eligibility is evaluated during title/abstract and full-text screening.'
+    );
+  }
   if (!activePicoResolved.isOActive && Boolean(activePicoResolved.o)) {
     searchStrategyCaveats.push(
       'Outcome axis (O) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; outcomes are evaluated during title/abstract and full-text screening.'

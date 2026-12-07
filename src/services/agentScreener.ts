@@ -689,6 +689,20 @@ export async function runAgentScreeningDeep(
   }
 
   const totalForLlm = articlesForLlm.length;
+  const preFilteredCount = total - totalForLlm;
+  const formatUnifiedProgressMessage = (): string => {
+    const preFilterSuffix =
+      preFilteredCount > 0 ? ` (${preFilteredCount} pré-filtrées localement)` : '';
+    if (completedCount >= total) {
+      return `Dépouillement terminé : ${completedCount} / ${total} notices traitées${preFilterSuffix}.`;
+    }
+    return `Analyse IA par ${providerLabel} : ${completedCount} / ${total} notices traitées${preFilterSuffix}...`;
+  };
+
+  if (preFilteredCount > 0 && !isCancelled()) {
+    onProgress?.(completedCount, total, formatUnifiedProgressMessage());
+  }
+
   const batches: Array<{ startIdx: number; items: readonly IndexedArticle[] }> = [];
   for (let i = 0; i < totalForLlm; i += BATCH_SIZE) {
     batches.push({
@@ -698,19 +712,21 @@ export async function runAgentScreeningDeep(
   }
 
   const processBatch = async (batchEntry: { startIdx: number; items: readonly IndexedArticle[] }) => {
-    const { startIdx, items: batch } = batchEntry;
-    const batchStart = startIdx + 1;
-    const batchEnd = Math.min(startIdx + batch.length, totalForLlm);
+    const { items: batch } = batchEntry;
 
     if (isCancelled()) {
       markItemsPending(batch, false);
       return;
     }
 
-    onProgress?.(completedCount + 1, total, `Analyse du lot (${batchStart} à ${batchEnd} / ${totalForLlm}) par ${providerLabel}...`);
+    onProgress?.(completedCount, total, formatUnifiedProgressMessage());
 
     // 2. Traitement résilient du sous-lot avec retry + bisection
     await screenAbstractSubBatch(batch, true);
+
+    if (!isCancelled()) {
+      onProgress?.(completedCount, total, formatUnifiedProgressMessage());
+    }
   };
 
   for (let b = 0; b < batches.length; b += CONCURRENCY) {

@@ -129,12 +129,13 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
 
-    // Tags PICO & exclusion stricte des blocs NOT et axes inactifs en Section 2 / Section 12.3
+    // Tags PICO : C renseigné reste présent dans le protocole clinique (Section 2),
+    // mais reste strictement exclu des MeSH de l'équation (Section 12.3) quand activePico.c === false
     expect(beforeScreening.section1.defaultConditionTags).toEqual(['Heart Failure']);
     expect(beforeScreening.section2.defaultInterventionTags).toEqual([
       'Sodium-Glucose Transporter 2 Inhibitors'
     ]);
-    expect(beforeScreening.section2.defaultComparatorTags).toEqual([]);
+    expect(beforeScreening.section2.defaultComparatorTags).toEqual(['Placebos']);
     expect(beforeScreening.section12.meshHeadings).toEqual([
       'Heart Failure',
       'Sodium-Glucose Transporter 2 Inhibitors'
@@ -143,11 +144,12 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     expect(beforeScreening.section12.meshHeadings).not.toContain('Child');
     expect(beforeScreening.section12.meshHeadings).not.toContain('Pediatrics');
 
-    // Comparator radio filtré strictement par activePico.c === false
-    expect(beforeScreening.section2.hasComparator).toBe(false);
+    // Comparator préservé dans le protocole clinique (parité C = O) + caveat Section 6
+    expect(beforeScreening.section2.hasComparator).toBe(true);
     expect(beforeScreening.section2.comparatorMode).toBe(
-      'This review does not have any comparator(s) or control(s)'
+      'This review compares intervention(s) with a control or other intervention(s)'
     );
+    expect(beforeScreening.section6.searchStrategyCaveats.join(' ')).toContain('Comparator axis (C)');
 
     // Sources conditionnelles (Embase/CENTRAL traduits signalés à confirmer tant que non sélectionnés/importés)
     expect(beforeScreening.section6.mainSources[0]).toBe('PubMed');

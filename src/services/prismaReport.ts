@@ -8,7 +8,7 @@ import type { CorpusDeduplicationStats } from './studyRecordTypes';
 import type { StudyDesignType } from './localAiService';
 import type { MappedBlock, PipelineSettings } from './multiAgentWorkflow';
 import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
-import { isPecoExposureReview } from './prosperoService';
+import { isExplicitNoComparatorText, isPecoExposureReview } from './prosperoService';
 import { getNormalizedInnExpansionsByClass } from '../types/structuredQuery';
 
 export interface PrismaFlowData {
@@ -481,8 +481,9 @@ export function generateThesisMethodologyText(
     databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens AND, OR et NOT.${remainingNote}`;
   }
 
-  // Filtrage strict de C et NOT selon settings.activePico ;
-  // l'axe O reste conservé dans le protocole clinique (Sections A & B) même s'il n'est pas intersecté par AND dans l'équation (Cochrane/PRESS).
+  // Filtrage strict de NOT selon settings.activePico ;
+  // les axes C et O renseignés restent conservés dans le protocole clinique (Sections A & B)
+  // même s'ils ne sont pas intersectés par AND dans l'équation électronique (Cochrane/PRESS).
   const isPActive = settings?.activePico ? Boolean(settings.activePico.p) : true;
   const isIActive = settings?.activePico ? Boolean(settings.activePico.i) : true;
   const isCActive = settings?.activePico ? Boolean(settings.activePico.c) : true;
@@ -491,13 +492,22 @@ export function generateThesisMethodologyText(
 
   const effectiveP = isPActive ? (pico.p || '').trim() : '';
   const effectiveI = isIActive ? (pico.i || '').trim() : '';
-  const effectiveC = isCActive ? (pico.c || '').trim() : '';
+  const rawC = (pico.c || '').trim();
+  const effectiveC = rawC && !isExplicitNoComparatorText(rawC) ? rawC : '';
+  const isComparatorOmittedFromQuery = !isCActive && effectiveC.length > 0;
   const effectiveO = (pico.o || '').trim();
   const isOutcomeOmittedFromQuery = !isOActive && effectiveO.length > 0;
   const effectiveNot = isNotActive ? (pico.not || '').trim() : '';
 
   const activeFilters = settings?.filters ?? [];
   const translationCaveatNotes: string[] = [];
+  if (isComparatorOmittedFromQuery) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Search recall optimization (Cochrane / PRESS): the Comparator axis (C) is not intersected with AND in the electronic search query in order to maximize sensitivity; comparator eligibility is evaluated during title/abstract and full-text screening.'
+        : '- Sensibilité de la requête (Cochrane / PRESS) : l\'axe Comparateur (C) n\'est pas intersecté par AND dans l\'équation électronique afin de préserver la sensibilité ; le comparateur reste évalué lors du dépouillement titre/résumé et sur texte intégral.'
+    );
+  }
   if (isOutcomeOmittedFromQuery) {
     translationCaveatNotes.push(
       isEn
