@@ -1,91 +1,117 @@
 # MeSHcraft Studio
 
-Application web d'aide à la conception d'équations booléennes biomédicales et à la conduite d'une revue systématique de la littérature selon les recommandations **PRISMA 2020**, **PRISMA-S**, **PRESS 2015**, **PROSPERO 2025/2026** et le **Cochrane Handbook**.
+Application web d'aide à la conception d'équations booléennes biomédicales et à la conduite d'une revue systématique de la littérature selon les recommandations **PRISMA 2020**, **PRISMA-S**, **PRESS** et le **Cochrane Handbook**.
 
 ---
 
 ## Parcours en 4 étapes
 
 1. **Question clinique et cadrage (PICO / PECO)**
-   - Saisie guidée par axe (**P**opulation, **I**ntervention / **E**xposition, **C**omparateur, **O**utcome, critère d'exclusion **NOT**) ou structuration assistée par IA (`gpt-5.4`, `reasoning_effort: 'low'`) à partir d'une question clinique libre en français ou en anglais.
-   - Extraction PICO/PECO structurée en axes et groupes de concepts (`structuredAxes` / `ConceptGroup`) avec :
-     - nettoyage déterministe des clauses d'exclusion inline (`stripInlineExclusionClauses` : `(hors ...)`, `(sauf ...)`, `(exclusion: ...)`) pour ne pas polluer les axes positifs de l'équation tout en préservant le texte clinique complet pour PROSPERO et PRISMA ;
-     - gestion automatique des opérateurs inter-groupes (`OR` sur les populations disjonctives « ou » / gériatriques, `AND` sur les comorbidités cumulatives) et déduplication intra-axe (`deduplicateIntraAxisGroups`) ;
-     - synchronisation fiable des cases actives (`recommendedActivePico`) : maintien actif de `P` pour toute condition clinique/physiologique, désactivation automatique des comparateurs passifs (y compris avec parenthèses récursives, ex. `placebo ou surveillance active (soins usuels)`, `abstention hormonale (suivi habituel)`), et préservation des comparateurs actifs (médicaments, dispositifs, procédures).
+   - Saisie guidée en mode **PICO** ou **PECO** (**P**opulation, **I**ntervention / **E**xposition, **C**omparateur, **O**utcome, critère d'exclusion **NOT**) ou structuration assistée par IA à partir d'une question rédigée en langage naturel (français ou anglais).
+   - Extraction PICO/PECO structurée en axes et groupes de concepts (`structuredAxes` / `ConceptGroup`) avec gestion automatique des opérateurs inter-groupes (`OR` sur les populations disjonctives « ou » / gériatriques, `AND` sur les comorbidités cumulatives), dépouillement des clauses d'exclusion en ligne, déduplication intra-axe et synchronisation des cases actives (`recommendedActivePico` : maintien actif de `P` dès qu'une pathologie ou condition clinique est présente, désactivation automatique des comparateurs passifs).
    - Paramètres de recherche : stratégie de sensibilité, bornes de dates, exclusion animale Cochrane non destructive (`NOT ("Animals"[Mesh] NOT "Humans"[Mesh])`), sous-rubriques MeSH et troncatures contrôlées (≥ 5 caractères ; seuil monolexical ≥ 6 caractères).
 
-2. **Validation terminologique MeSH, équations multi-bases, audit PRESS & dossier PROSPERO**
-   - Résolution dynamique des descripteurs MeSH officiels via **HeTOP / CISMeF** (CHU de Rouen) et **NCBI Entrez E-Utilities (`db=mesh`)** : **zéro dictionnaire médical codé en dur**, préservation des acronymes médicaux en majuscules (`DES`, `LES`, `ET-1`) et locutions/éponymes reconnus (`torsades de pointes`, `de novo`).
+2. **Validation terminologique MeSH, expansion pharmacologique ANSM/BDPM, équations multi-bases et PROSPERO**
+   - Résolution dynamique des descripteurs MeSH officiels via **HeTOP / CISMeF** (CHU de Rouen) et **NCBI Entrez E-Utilities (`db=mesh`)** : aucun dictionnaire médical rédigé à la main.
    - Garde-fous terminologiques déterministes :
      - **SCR (`Cxxxxxx`)** : émission d'un unique nom canonique en `[nm]` et plafonnement des synonymes `[tiab]`.
-     - **Descripteurs pharmacologiques (`Dxxxxxx`)** : plafonnement strict des *Entry Terms* et filtrage des codes laboratoire / formules IUPAC brutes.
-     - **Branches cliniques/physiologiques (`G08`, `C`, `F`, `E`)** : préservation des concepts cliniques sur `P` (ex. `Menopause`, `Pregnancy`) tout en maintenant l'exclusion Cochrane par défaut sur les *check tags* purement démographiques de branche `M` (`Aged`).
-     - **Repli `broaderMeshRoot` contrôlé** (rejet des racines trop génériques de profondeur ≤ 1) et déduplication automatique des collisions MeSH `I ∩ C` et `P ∩ O`.
-   - Compilation algébrique déterministe simultanée pour **PubMed / MEDLINE**, **Embase.com** et **Cochrane CENTRAL**, vérifiée par un contrôleur syntaxique 100 % hors-ligne :
-     - Syntaxe **Embase.com** assainie : troncatures `*` non guillemetées (`parkinsonis*:ti,ab,kw`), texte libre sur `:ti,ab,kw`, neutralisation des apostrophes internes, parenthésage global non ambigu avant `NOT` et double `NOT`.
-   - Interrogation en direct de PubMed (`esearch.fcgi`, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`) avec bascule automatique en `POST` (`application/x-www-form-urlencoded`) dès qu'une clé API NCBI est configurée ou que l'équation dépasse 1 800 caractères.
-   - Audit qualitatif stratifié (Tête / Milieu / Queue), contrôle des PMIDs repères (*gold standard*), statut PRESS (`Conforme`, `À affiner`, `Révision requise`), bouton manuel **« Relancer l'audit IA »** (les retouches manuelles d'équations ne recalculent que le score PRESS déterministe à coût nul), et **moteur de patch AST transactionnel** (`queryPatchEngine.ts`) à 7 primitives atomiques :
-     - `add_group`, `add_synonyms`, `remove_synonyms` (avec protection contre le vidage de groupe et les DCI canoniques), `update_broader_root` (support des virgules NLM inversées ex. `Nephritis, Interstitial`), `set_axis_operator`, `remove_group`, et `deactivate_axis` (réversible, autorisé sur `O` si volume < 2 500 et sur `C` uniquement en silence documentaire < 25 ou comparateur passif).
-   - **Préparation PROSPERO 2025/2026** (`ProsperoPrepPanel` + exports Markdown & PDF) :
-     - parité stricte entre les descripteurs présents dans `pubmedQuery` et la Section 12.3 / *Similar reviews* ;
-     - verrou `approach === 'pico'` (un PICO interventionnel sur effets indésirables conserve *Intervention review*, *Randomised studies* et `Cochrane RoB-2`) ;
-     - ventilation multi-outcomes (`Main outcomes` + `Additional outcomes`) et cohérence automatique du radio *Comparator*.
+     - **Descripteurs pharmacologiques (`Dxxxxxx`)** : plafonnement strict des *Entry Terms* et filtrage des codes laboratoire / IUPAC et chaînes parenthésées parasites.
+     - **Protection des troncatures sur *Entry Terms* composés** : empêche toute fuite d'adjectif générique tronqué issu d'un synonyme multi-mots (ex. évite `rheumatoid*[tiab]` sur `"Spondylitis, Ankylosing"`).
+     - **Repli `broaderMeshRoot` contrôlé** (rejet des racines trop génériques de profondeur ≤ 1, support des virgules NLM inversées) et déduplication automatique des collisions MeSH `I ∩ C` et `P ∩ O`.
+   - **Expansion pharmacologique déterministe (DCI commercialisées en France — ANSM/BDPM × NLM MeSH)** :
+     - Sur les axes `I` et `C`, détection automatique des classes pharmacologiques (`Dxxxxxx`) à partir de l'instantané officiel compilé par CI [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.json) (chargé paresseusement dans un chunk Vite dédié ~37 kB gzip, zéro appel LLM, zéro token) : **389 classes MeSH** et **1 070 DCI anglaises (WHO INN)** commercialisées en France.
+     - Tiroir déplié par défaut dès qu'une classe éligible est détectée (repliable manuellement), avec **cases décochées par défaut** pour préserver le contrôle méthodologique PRISMA-S, actions `Tout sélectionner` / `Tout décocher` avec états `disabled`, badge `Association uniquement`, badge discret **`Déjà dans l'axe`** pour les DCI déjà couvertes par un groupe frère `drug_inn` sur un axe `OR`, et champ `+ Ajouter` pour les DCI hors France.
+     - Injection exacte en `OR` interne dans **PubMed** (`[tiab]`), **Embase** (`:ti,ab,kw`) et **Cochrane CENTRAL** (`:ti,ab,kw`) **sans troncature `*`**, dédoublonnage inter-groupes sur axe `OR`, garde-fou de longueur d'URL GET PubMed (`> 3 800` caractères encodés), garde-fou pour les cibles cytokines (`L04AC`, ex. anti-IL-17, anti-IL-23) en mode PECO sans intention inhibitrice, et traçabilité transparente ANSM/BDPM (`MM/AAAA` + ajouts hors France) dans le rapport PRISMA-S Section C.
+     - **Synchronisation avec l'affinage IA** : tout terme ajouté par un patch IA (`add_synonyms`) correspondant à une DCI ou un alias connu de la classe est routé automatiquement vers `expandedInnTerms` (la case se coche seule, sans troncature `*`), et les DCI étendues sont protégées contre les opérations `remove_synonyms` et `remove_group`.
+   - Génération simultanée d'équations équilibrées pour **PubMed / MEDLINE**, **Embase.com** et **Cochrane CENTRAL**, vérifiée par un **contrôleur déterministe 100 % hors-ligne** :
+     - Syntaxe **Embase.com** assainie : troncatures `*` non guillemetées (`parkinsonis*:ti,ab,kw`), texte libre sur `:ti,ab,kw` (réservant `/exp` et `/de` au vocabulaire contrôlé), neutralisation des apostrophes internes (`alzheimer's`), scanner séquentiel des littéraux `'...'` sans faux positif inter-littéraux.
+     - Parenthésage global non ambigu avant `NOT` et double `NOT` (`(((P) AND (I)) NOT (user_not)) NOT (animal_not)`) sur Embase et Cochrane CENTRAL.
+   - Interrogation en direct de PubMed (`esearch.fcgi`, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`) : `esearch.fcgi` utilise `GET` pour les requêtes courtes (< 1 800 caractères) et bascule automatiquement en `POST` (`application/x-www-form-urlencoded`) au-delà.
+   - Audit qualitatif stratifié (Tête / Milieu / Queue) découplé à la demande, contrôle des PMIDs repères (*gold standard*), statut de conformité PRESS (`Conforme`, `À affiner`, `Révision requise`), moteur de patch incrémental transactionnel (`queryPatchEngine`) et panneau de **préparation PROSPERO** (rédaction structurée EN + export **PDF** via `jsPDF` en parité stricte avec l'équation PubMed).
 
 3. **Sélection des études (titre/résumé), imports multi-bases RIS et pont Rayyan / Zotero**
-   - Chargement paginé du corpus PubMed jusqu'à **5 000 notices** (`MAX_PUBMED_IMPORT_LIMIT = 5000`) via tranches `efetch` POST de 500 PMIDs avec progression en direct, retry sur HTTP 429 et gestion d'annulation (`AbortController` + gardes d'époque).
-   - Import multi-bases de fichiers **`.ris`** (**Embase**, **Cochrane Reviews**, **Cochrane CENTRAL**, registres d'essais) avec **dédoublonnage canonique idempotent** (DOI, PMID, fusion des doublons d'abstracts Embase aux accession numbers `L...` distincts sur titre normalisé + année/auteur, variantes orthographiques UK/US et titres bilingues).
-   - Tri manuel (`Inclure`, `À vérifier`, `Exclure`) ou pré-dépouillement IA par lots de **25 notices** (traitement O(N) par lots, pré-filtrage des notices sans résumé en `À vérifier` sans appel IA, pagination/mémoïsation fluide jusqu'à 5 000 notices).
-   - **Garde-fous de précaution Cochrane post-IA (`applyScreeningPrecautionGuardrail`)** : plafonnement déterministe `included` → `maybe` (*À vérifier*) pour les protocoles/registres sans résultats publiés (`Study protocol`, `Rationale and design for...`), les communications de congrès isolées (`Conference Abstract` / `Meeting Abstract`) et les revues narratives / éditoriaux dépourvus de marqueurs d'étude primaire ou de synthèse systématique.
-   - Export et ré-import bidirectionnels **Rayyan / Zotero** (`.ris` et `.csv` conforme RFC 4180, lecture des balises `RAYYAN-INCLUSION` et `RAYYAN-EXCLUSION-REASONS`), protégés contre l'injection de formules CSV/Excel (`CWE-1236`) et l'injection de balises RIS par sauts de ligne.
+   - Chargement paginé du corpus PubMed via `efetch` XML par lots de 500 jusqu'à **5 000 notices** (avec gestion transparente des articles classiques et chapitres NCBI Bookshelf `<PubmedBookArticle>`, DOI et `<PublicationType>` officiels NLM).
+   - Import multi-bases de fichiers **`.ris`** (**Embase**, **Cochrane Reviews**, **Cochrane CENTRAL**, autres sources RIS et registres d'essais) avec **dédoublonnage canonique Bramer** idempotent (PMID, DOI normalisé, identifiants Embase/Cochrane, titre normalisé + année/premier auteur) et comptabilité PRISMA 2020 fidèle par source (conservation de la source `Embase` pour les revues Cochrane indexées dans un export Embase `.ris`).
+   - Tri manuel (`Inclure`, `À vérifier`, `Exclure`) ou pré-dépouillement IA contextualisé par lots de **25 notices** : compression clinique des résumés préservant `METHODS`/`RESULTS`/`CONCLUSIONS` et identifiants de registres (`NCT`/`ISRCTN`/`EUCTR`/`CRD`), pré-filtrage **avant** découpage des notices sans résumé (`À vérifier` selon le principe de précaution Cochrane, sans appel IA), garde-fou pour revues narratives/protocoles, interruption immédiate via `AbortController` et cadencement configurable (*Compte facturé* ou *Quota gratuit*).
+   - Export et ré-import bidirectionnels **Rayyan / Zotero** (`.ris` et `.csv` RFC 4180, lecture des balises `RAYYAN-INCLUSION` et `RAYYAN-EXCLUSION-REASONS`), protégés contre l'injection de formules CSV/Excel (`CWE-1236`) et l'injection de balises RIS par sauts de ligne (`\r`/`\n`).
 
 4. **Diagramme PRISMA 2020, risque de biais, matrice de synthèse et chapitre Méthodes**
-   - Diagramme de flux PRISMA 2020 et rapport Méthodes (flux détaillé + Section B adaptée aux plans d'étude inclus + Section D) avec exactitude arithmétique garantie des motifs d'exclusion (`Motif non précisé` / `Reason not specified`).
-   - Pré-repérage indicatif du risque de biais (**Cochrane RoB 2 / ROBINS-I / AMSTAR 2**) par lots isolés de **20 études** (`runRoB2BatchEvaluationIsolated`, `concurrency = 2`) avec **bissection automatique** sur JSON corrompu, compteur unifié `X / Y évaluées` synchronisé avec le tableau, et inférence étendue du plan d'étude (essais phase II / I-II non randomisés, faisabilité/pilotes, monobras, cohortes rétrospectives/prospectives → `ROBINS-I / JBI` ; revues systématiques priorisées ; registres d'essais et revues narratives classés `Hors grille (N/A)`).
-   - Matrice de synthèse exportable en **CSV (Excel UTF-8)** et **Markdown** sécurisés (`escapeMarkdownTableCell` neutralisant `|`, sauts de ligne, balises HTML, images `![]()` et liens `javascript:`/`data:`), avec formatage strict des identifiants (`PMID:`, `DOI:`, `NCT:`, `URL:`).
+   - Diagramme de flux PRISMA 2020 et rapport Méthodes (Section C PRISMA-S avec traçabilité ANSM/BDPM + flux détaillé Section D) avec **exactitude arithmétique garantie des motifs d'exclusion** : affichage exhaustif de tous les motifs et regroupement automatique des motifs vides ou absents dans **`Motif non précisé`** (FR) / **`Reason not specified`** (EN).
+   - Pré-repérage du risque de biais (**RoB 2** pour les ECR, grilles **ROBINS-I / JBI** pour les études non randomisées) par lots isolés de **20 études** avec bissection automatique en cas de lot JSON corrompu :
+     - Transmission du contexte PICO et du critère de jugement, compression clinique des résumés avant troncature (`METHODS`, `RESULTS`, `CONCLUSIONS`, identifiants `NCT`/`ISRCTN`/`EUCTR`/`CRD`).
+     - **Calcul déterministe du jugement global** (*Overall risk of bias*) selon l'algorithme officiel Cochrane (jamais laissé libre au LLM).
+     - **Garde-fou local sans résumé** (`< 25` caractères) : classement déterministe `moderate` sur D1–D5 et global sans appel LLM, avec mention explicite de vérification sur texte intégral.
+     - Classification du plan d'étude priorisant les `<PublicationType>` NLM et exclusion des revues narratives, recommandations et protocoles/registres d'essais (`NCT`/`ISRCTN` sans résultats publiés) hors grille RoB.
+   - Matrice de synthèse enrichie avec **colonnes D1–D5 détaillées + jugement global**, exportable en **CSV (Excel UTF-8)** et **Markdown** sécurisés, avec **formatage strict des identifiants** (`PMID:`, `DOI:`, `NCT:`, `URL:`).
    - Génération du chapitre **Matériel & Méthodes** prêt à être copié ou téléchargé (`.md`).
+
+---
+
+## Référentiel pharmacologique ANSM/BDPM × NLM MeSH et CI mensuelle
+
+Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.json) est un **instantané compilé automatiquement** (jamais édité manuellement) par un pipeline Python **100 % bibliothèque standard** (`scripts/pharma/`, zéro `pip install`) croisant 3 sources publiques officielles :
+
+1. **ANSM / BDPM** (`CIS_bdpm.txt`, `CIS_CIP_bdpm.txt`, `CIS_COMPO_bdpm.txt`) : spécialités à AMM active et effectivement commercialisées en France (distinction `monotherapy` vs `combination_only`, fraction thérapeutique prioritaire).
+2. **ANS SMT** (`terminologie-atc` OMS ATC FR↔EN, `terminologie-sms` EMA SMS FR↔EN + `Parent_Substance`).
+3. **NLM MeSH XML** (`pa{Y}.xml`, `desc{Y}.gz`, `supp{Y}.gz`) : classes *Pharmacological Actions* (`D27.505.*`), arbres chimiques alignés ATC (`chemical_tree`) et cibles cytokines (`L04AC`).
+
+### Garde-fous qualité & automatisation GitHub Actions
+- **Découverte atomique d'année MeSH ([`scripts/pharma/build_bdpm_mesh_index.py`](./scripts/pharma/build_bdpm_mesh_index.py))** : sonde réellement les premiers octets (`Range: bytes=0-511`) des 3 fichiers (`pa{Y}.xml`, `desc{Y}.gz`, `supp{Y}.gz`) sur `year+1`, `year`, `year-1`, rejette les pages HTML soft-404 (ex. `desc2027.gz` incomplet en `206 text/html`) et bascule automatiquement sur le dernier millésime complet exploitable ; ouverture défensive gzip/XML avec purge de cache en cas de fichier corrompu.
+- **Disjoncteur intégré + Golden Set ([`scripts/pharma/golden_set.json`](./scripts/pharma/golden_set.json))** : vérification du schéma, hygiène ASCII/DCI, plafond ≤ 35 DCI/classe, dérive volumétrique **±10 %** par rapport au snapshot précédent et **57 classes sentinelles** (anti-TNF, statines, iSGLT2, GLP-1, AOD, sartans, IPP, ISRS, anti-JAK, anti-IL-17/23, macrolides, sympathomimétiques, alpha-bloquants, sétrons, etc.).
+- **Audit exhaustif bloquant ([`scripts/pharma/audit_index.py`](./scripts/pharma/audit_index.py))** : inspecte 100 % des classes et des DCI sur **9 catégories critiques `[CRITIQUE-1]` à `[CRITIQUE-9]`** (tokens tronqués, sels résiduels, intrus sentinelles, conflits de polarité agoniste/antagoniste/sympathomimétiques, branches non thérapeutiques `D27.720`/`D27.888`, collisions de cations inorganiques, doublons BAN/INN et collisions/absorptions ATC5 entre DCI distinctes).
+- **Diff fonctionnel ([`scripts/pharma/diff_index.py`](./scripts/pharma/diff_index.py))** : compare `classes`, `stats`, `sources` et `freshnessMonth` (en ignorant `generatedAt`) et produit un résumé Markdown prêt pour la PR (`has_changes=true|false`).
+- **Workflow GitHub Actions mensuel ([`.github/workflows/update-bdpm-pharma-index.yml`](./.github/workflows/update-bdpm-pharma-index.yml))** :
+  - Planifié le **5 de chaque mois à 06h00 UTC** (`cron: '0 6 5 * *'`) + déclenchement manuel `workflow_dispatch` (`base_branch`, `dry_run`).
+  - Exécute `build_bdpm_mesh_index.py` → `audit_index.py --fail-on-critical` → `diff_index.py` → (si `has_changes == 'true'`) `npm ci && npm run typecheck && npm run lint && npm test && npm run build` → ouvre ou met à jour la Pull Request `chore/update-bdpm-pharma-index` (uniquement si un changement fonctionnel réel est détecté et `dry_run != true`).
 
 ---
 
 ## Architecture, sécurité et confidentialité (*local-first*)
 
-- **Exécution 100 % côté navigateur** : aucune base de données distante ni compte applicatif.
+- **Exécution 100 % côté navigateur** : l'interface et la logique d'orchestration s'exécutent localement dans le navigateur de l'utilisateur, sans base de données distante ni compte applicatif.
 - **Persistance locale (`IndexedDB`) et portabilité (`.json`)** :
-  - Auto-sauvegarde transparente dans `IndexedDB` avec gestion explicite des erreurs de quota (`StorageQuotaExceededError`).
-  - Tiroir **« Mes revues »** : sauvegarde, reprise sans ré-interroger les API, export et ré-import complet `.json` (nettoyé de tout secret).
+  - Auto-sauvegarde automatique de la session active dans `IndexedDB` (reprise transparente après actualisation de la page, avec gestion explicite des quotas de stockage).
+  - Tiroir **« Mes revues »** permettant de sauvegarder, reprendre sans ré-interroger les API, exporter et ré-importer une revue complète au format `.json` (PICO/PECO, paramètres de recherche, équations, expansions DCI ANSM/BDPM, brouillon PROSPERO, corpus multi-bases, décisions de tri et pré-évaluations de biais), avec rétrocompatibilité complète des revues sauvegardées antérieurement.
 - **Cycle de vie éphémère des clés API (`sessionStorage`)** :
-  - Les 3 accès configurés au démarrage ou dans *Paramètres & API* — **OpenAI**, **NCBI PubMed** et **HeTOP / CISMeF** (chacun avec test de connexion dédié) — résident uniquement dans `sessionStorage` et sont effacés à la fermeture de l'onglet (bouton explicite **« Déconnecter / Effacer mes clés »**, champs `autoComplete="off"`, `spellCheck={false}`).
-- **Durcissement sécurité (Réseau, LLM, Exports, XSS/CSP)** :
-  - **Clé NCBI jamais exposée en URL GET** : toutes les requêtes NCBI (`testNcbiConnection`, `fetchNcbi`, `fetchNcbiMeshWithBackoff`) basculent automatiquement en `POST` (`application/x-www-form-urlencoded`) dès qu'une `api_key` est définie.
-  - **Défense contre la Prompt Injection indirecte** : les titres, résumés et métadonnées tiers sont sérialisés en JSON confiné dans `<untrusted_records>...</untrusted_records>` (échappement Unicode `<`/`>` en `\u003c`/`\u003e`, troncature et nettoyage des caractères de contrôle) accompagné d'une directive système dédiée.
-  - **HeTOP Basic Auth UTF-8** (`encodeBasicAuthUtf8`) : prise en charge sûre des identifiants/mots de passe accentués ou non Latin-1 sans erreur `btoa`.
-  - **Zéro stacktrace / secret exposé dans l'UI** : masquage `redactSecretPatterns` et traduction clinique systématique via `mapErrorToUserMessage`.
-  - **En-têtes HTTP & CSP** dans [`public/_headers`](./public/_headers) pour Cloudflare Pages, validation `http:`/`https:` des liens externes (`sanitizeExternalUrl`), échappement CSV (`escapeCsvCell`), RIS et tableaux Markdown (`escapeMarkdownTableCell`).
-  - **Relais léger HeTOP** : proxy Vite `/api/hetop/*` en développement et Cloudflare Pages Function [`functions/api/hetop/[[path]].ts`](./functions/api/hetop/%5B%5Bpath%5D%5D.ts) en production (liste blanche stricte, anti-*path traversal*, timeout 8 s, CORS restreint).
+  - Les 3 accès requis au démarrage et dans *Paramètres & API* — **OpenAI**, **NCBI PubMed** et **HeTOP / CISMeF** (chacun doté de son bouton de test de connexion dédié) — sont conservés **uniquement dans `sessionStorage`** (effacés automatiquement à la fermeture de l'onglet, sans écriture `localStorage`).
+  - Les exports `.json` de revue filtrent et excluent systématiquement toute clé API ou mot de passe.
+  - La modale *Paramètres & API* expose un bouton explicite **« Déconnecter / Effacer mes clés »**, des champs secrets protégés (`autoComplete="off"`, `spellCheck={false}`), et les modales de configuration sont montées conditionnellement afin de ne pas retenir de secrets en mémoire après fermeture.
+- **Transmission sécurisée & journalisation assainie** :
+  - Appels **OpenAI** authentifiés par en-tête `Authorization: Bearer` avec validation stricte des modèles contre une liste blanche (`gpt-5-mini`, `gpt-5.4`, `gpt-5-nano`) et *Structured Outputs* (`json_schema`, `strict: true`).
+  - Appels **NCBI Entrez** cadencés (`pacedNcbiFetch`), avec `esearch.fcgi` en `GET` sous 1 800 caractères et en `POST` `application/x-www-form-urlencoded` au-delà.
+  - Masquage automatique des motifs de secrets (`sk-...`, `AIza...`, `key=...`, jetons `Bearer`/`Basic`) via `redactSecretPatterns` avant tout message d'erreur utilisateur et suppression des objets d'erreur bruts dans les logs console réseau.
+- **Protection XSS, CSP et sûreté des exports** :
+  - Politique d'en-têtes HTTP définie dans [`public/_headers`](./public/_headers) pour Cloudflare Pages : `Content-Security-Policy` stricte (`default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`, `connect-src` restreint aux domaines officiels OpenAI/Gemini/Anthropic/NCBI, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`), `X-Content-Type-Options: nosniff` et `Referrer-Policy: no-referrer`.
+  - Validation stricte `http:` / `https:` des URLs externes (`sanitizeExternalUrl`, blocage `javascript:` / `data:`) avec `rel="noopener noreferrer"` sur tous les liens externes.
+  - Échappement défensif des formules CSV (`escapeCsvCell`) et neutralisation CRLF dans les exports `.ris`.
+- **Relais léger HeTOP** :
+  - En développement local, Vite relaie `/api/hetop/*` vers `https://www.hetop.eu/CISMeFhetopservice/REST/*`.
+  - En production sur Cloudflare Pages, la Pages Function [`functions/api/hetop/[[path]].ts`](./functions/api/hetop/%5B%5Bpath%5D%5D.ts) accepte uniquement `GET`/`OPTIONS` sur la liste blanche `searchConcepts/<terme>/fr/*` (blocage de *path traversal*), applique un timeout amont de 8 s, restreint le CORS à l'origine de l'application (ou `ALLOWED_ORIGIN`) et ajoute `X-Content-Type-Options: nosniff` et `Content-Security-Policy: default-src 'none'; sandbox`.
 
 ---
 
-## Modèles IA, Prompt Caching et FinOps (BYOK)
+## Modèles IA, résilience réseau et maîtrise des coûts (FinOps BYOK)
 
-- **Famille OpenAI GPT-5 & table de capacités** (`src/services/openAiClient.ts`) :
-  - **`gpt-5.4`** (`reasoning` tier) : extraction/normalisation clinique Étape 1 (`reasoning_effort: 'low'`), audit PRESS (`medium`) et patch incrémental (`low`).
-  - **`gpt-5-mini`** (`fast` / `batch` tier, `reasoning_effort: 'minimal'`) : dépouillement titre/résumé par lots de 25, pré-évaluation RoB 2 par lots de 20 et rédaction anglaise PROSPERO.
-  - **`gpt-5-nano`** : modèle de secours léger en fin de cascade.
-- **Cascades sans escalade coûteuse** :
-  - `fast` / `batch` : `gpt-5-mini` → `gpt-5-nano` (jamais d'escalade sur `gpt-5.4`).
+- **Famille OpenAI GPT-5 & table de capacités** ([`src/services/openAiClient.ts`](./src/services/openAiClient.ts)) :
+  - **`gpt-5.4`** sur le tier `reasoning` (structuration clinique Étape 1, audit PRESS et propositions de patch incrémental).
+  - **`gpt-5-mini`** par défaut sur les tiers `fast` et `batch` (pré-dépouillement titre/résumé et pré-repérage RoB 2 / ROBINS-I).
+  - **`gpt-5-nano`** comme modèle de secours léger en fin de cascade.
+  - Table de capacités centralisée par modèle résolue dynamiquement dans la boucle de cascade : adaptation automatique de `reasoning_effort` (`minimal` sur `gpt-5-mini`/`gpt-5-nano`, `none` sur `gpt-5.4`) et omission des paramètres non supportés (`temperature`).
+- **Cascades de résilience sans escalade coûteuse** :
+  - `fast` / `batch` : `gpt-5-mini` → `gpt-5-nano` (aucune escalade vers `gpt-5.4` en cas de `429` ou `503`).
   - `reasoning` : `gpt-5.4` → `gpt-5-mini` → `gpt-5-nano`.
-  - *Exponential Backoff + Full Jitter* sur `429`/`5xx`, *fail-fast* sur `401`/`403`, *Batch Fault Isolation* et bissection automatique sur erreur de parsing JSON.
-- **OpenAI Prompt Caching & suivi FinOps** :
-  - Préfixes `systemPrompt` strictement invariants (≥ 1 024 tokens) avec `prompt_cache_key` dédié sur le screening, RoB 2, PROSPERO, l'audit et le patcher.
-  - Suivi de session (`getSessionOpenAiUsage()` / `resetSessionOpenAiUsage()`) agrégeant `prompt_tokens`, `cached_tokens`, `completion_tokens` et `reasoning_tokens` par modèle.
+  - *Exponential Backoff + Full Jitter* sur `429`/`5xx`, *fail-fast* sur `401`/`403`, isolation par lot (*Batch Fault Isolation*) et *Prompt Caching* OpenAI.
+- **Réduction de charge par lot** : pré-filtrage des notices sans résumé avant découpage par lots, schémas JSON compacts, compression clinique des résumés, garde-fou local RoB sans appel LLM sur les notices sans résumé et cache d'idempotence par empreinte PICO/PMID.
 
 ---
 
 ## Stack technique
 
-- **Interface & Build** : React 19, TypeScript (`strict: true`, zéro `any`), Tailwind CSS v4, Lucide Icons, Vite 8
-- **Moteur booléen & validation syntaxique** : 100 % TypeScript déterministe (`src/services/rustEngineService.ts`, `src/services/queryPatchEngine.ts`, `src/services/meshDatabase.ts`)
-- **Persistance & Exports** : `IndexedDB`, `sessionStorage`, `jsPDF` (PDF stratégie PROSPERO), `.ris`, `.csv`, `.md`, `.json`
-- **Qualité et tests** : `tsc --noEmit`, `oxlint`, Vitest avec séparation stricte des suites hors-ligne (**20 fichiers, 225 tests**), live API (`vitest.live.config.ts`), vignettes cliniques (`vitest.eval.config.ts`) et benchmark multi-spécialités (`vitest.benchmark.config.ts`)
+- **Interface** : React 19, TypeScript (`strict: true`, zéro `any`), Tailwind CSS v4, Lucide Icons, `jsPDF`, Vite 8
+- **Moteur booléen et validation syntaxique** : compilateur Rust (`rust_engine/`) et miroir TypeScript ([`src/services/rustEngineService.ts`](./src/services/rustEngineService.ts)) vérifiés par tests de parité champ par champ
+- **Référentiel pharmacologique & CI** : scripts Python 3.12 stdlib (`scripts/pharma/`), instantané JSON chargé paresseusement (`src/data/bdpm-mesh-inn-index.json`), workflow mensuel GitHub Actions
+- **Persistance** : API native `IndexedDB` (revues) et `sessionStorage` (secrets de session)
+- **Qualité et tests** : Vitest (**23 suites / 247 tests** couvrant syntaxe multi-bases, expansion pharmacologique BDPM, dédoublonnage Bramer/RIS, PRISMA, PROSPERO, RoB 2, sécurité, résilience réseau et parité Rust/TS), `tsc --noEmit`, `oxlint` et `cargo test` (`rust_engine/`)
 
 ---
 
@@ -94,11 +120,13 @@ Application web d'aide à la conception d'équations booléennes biomédicales e
 ### Prérequis
 
 - **Node.js** ≥ 20 et `npm`
-- Les 3 accès API configurables et testables directement depuis l'interface (*Paramètres & API*) :
+- **Python** ≥ 3.12 (optionnel, uniquement pour régénérer/auditer l'index pharmacologique ANSM/BDPM ; aucune dépendance `pip`)
+- **Rust / `cargo`** (optionnel, uniquement si vous modifiez `rust_engine/`)
+- Les 3 accès API requis, configurables et testables directement depuis l'écran de connexion ou *Paramètres & API* :
   - Clé API **OpenAI** (`sk-...`)
   - Clé API **NCBI PubMed** (gratuite sur [ncbi.nlm.nih.gov](https://www.ncbi.nlm.nih.gov/account/settings/))
   - Identifiants **HeTOP / CISMeF** (CHU de Rouen)
-- Pour les suites *live* en ligne de commande uniquement : copier [`.env.example`](./.env.example) vers `.env.local` (variables `OPENAI_API_KEY`, `NCBI_API_KEY`, `HETOP_USER`, `HETOP_PASS`, sans préfixe `VITE_`).
+- Pour les suites d'évaluation *live* en ligne de commande uniquement : copier [`.env.example`](./.env.example) vers `.env.local` en utilisant uniquement les variables serveur/CLI (`OPENAI_API_KEY`, `NCBI_API_KEY`, `HETOP_USER`, `HETOP_PASS`, sans préfixe `VITE_`).
 
 ### Commandes
 
@@ -109,20 +137,26 @@ npm install
 # Lancer le serveur de développement local (Vite)
 npm run dev
 
-# Vérification stricte TypeScript (tsc --noEmit)
+# Vérifier le typage TypeScript strict (0 erreur)
 npm run typecheck
 
-# Linter (oxlint)
+# Exécuter le linter (oxlint)
 npm run lint
 
-# Compiler le bundle de production (tsc --noEmit && vite build -> dist/)
-npm run build
-
-# Exécuter la suite complète de tests hors-ligne (20 fichiers, 225 tests)
+# Exécuter les tests unitaires et d'intégration (Vitest)
 npm test
 
-# Suites réseau / évaluation live (nécessitent un accès réseau et des clés dans .env.local)
-npm run test:live
+# Compiler le bundle de production (dist/)
+npm run build
+
+# Exécuter les tests Rust du moteur booléen (hors-ligne)
+cd rust_engine && cargo test --offline
+
+# Régénérer et auditer l'index pharmacologique ANSM/BDPM × NLM MeSH (Python stdlib)
+python scripts/pharma/build_bdpm_mesh_index.py --refresh --audit-report
+python scripts/pharma/audit_index.py --fail-on-critical
+
+# Suites d'évaluation / benchmark live (nécessite des clés API dans .env.local)
 npm run test:eval
 npm run test:benchmark
 ```
@@ -133,18 +167,19 @@ npm run test:benchmark
 
 ## Déploiement statique (Cloudflare Pages)
 
-Le projet est 100 % statique et ne nécessite aucun serveur Node.js en production :
+Le projet ne nécessite ni serveur Node.js en production ni compilation Rust côté hébergeur :
 
 - **Build command** : `npm run build`
-- **Build output directory** : `dist` (inclut automatiquement [`public/_headers`](./public/_headers))
+- **Build output directory** : `dist` (inclut automatiquement [`public/_headers`](./public/_headers) et le chunk paresseux `bdpm-mesh-inn-index-*.js`)
 - **Functions directory** : `functions` (détecté automatiquement par Cloudflare Pages pour activer le relais `/api/hetop/*`)
-- **Variables d'environnement** : aucune variable `VITE_*` requise ; variable optionnelle `ALLOWED_ORIGIN` côté Pages Function pour fixer l'origine CORS autorisée du relais HeTOP.
+- **Variables d'environnement** : aucune variable `VITE_*` requise ni recommandée ; variable optionnelle `ALLOWED_ORIGIN` côté Pages Function pour fixer explicitement l'origine CORS autorisée du relais HeTOP.
 
 ---
 
 ## Limites méthodologiques
 
-- Les modèles de langage assistent la structuration PICO/PECO, l'audit des équations, le pré-tri titre/résumé, la préparation PROSPERO et le pré-repérage des biais.
+- Les modèles de langage assistent la structuration PICO/PECO, l'audit des équations, le pré-tri titre/résumé et le pré-repérage des biais.
+- L'expansion pharmacologique par classe reflète le périmètre des **spécialités effectivement commercialisées en France** (ANSM/BDPM) à la date du snapshot ; pour une revue internationale, les DCI non commercialisées en France peuvent être ajoutées manuellement via le champ dédié (`+ Ajouter`).
 - **La décision finale d'inclusion/exclusion** (idéalement en double lecture humaine en aveugle via Rayyan) et **l'évaluation définitive du risque de biais** (RoB 2, ROBINS-I, AMSTAR 2) requièrent impérativement la lecture humaine des textes intégraux.
 - Les résultats PubMed reflètent l'état de la base MEDLINE/PubMed à la date d'interrogation ; une revue systématique conforme aux recommandations PRISMA 2020 implique d'exécuter également les équations générées sur **Embase** et **Cochrane CENTRAL**.
 
