@@ -44,6 +44,7 @@ import {
   type InnExpansionMeta,
   type StructuredAxis
 } from '../types/structuredQuery';
+import { buildAxisPatchDiffPreview } from '../services/queryPatchEngine';
 import {
   expandMoleculeSearchTerms,
   formatPharmaFreshnessMonth,
@@ -1428,6 +1429,73 @@ export default function EquationOutput({
                     return null;
                   }
 
+                  const structuredAxisDiffs = pendingRefinement.patchPreview
+                    ? pendingRefinement.axisDiffs ??
+                      buildAxisPatchDiffPreview(
+                        resultData.structuredAxes ||
+                          resultData.mappedBlocks
+                            .map((b) => b.structuredAxis)
+                            .filter((ax): ax is StructuredAxis => Boolean(ax)),
+                        pendingRefinement.patchPreview
+                      )
+                    : null;
+
+                  if (structuredAxisDiffs !== null) {
+                    if (structuredAxisDiffs.length === 0) {
+                      return null;
+                    }
+                    return (
+                      <div className="space-y-2">
+                        {structuredAxisDiffs.map((diff) => {
+                          const beforeVal = diff.beforeSummary || '—';
+                          const afterVal = diff.afterSummary || '—';
+                          const activationChanged = diff.beforeActive !== diff.afterActive;
+                          return (
+                            <div
+                              key={diff.key}
+                              className="p-2.5 rounded-lg bg-white border border-indigo-100 text-xs space-y-1"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
+                                  {diff.badge}
+                                </span>
+                                {activationChanged && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                      diff.afterActive
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    {diff.afterActive
+                                      ? t.step2.refineActivatedBadge
+                                      : t.step2.refineDeactivatedBadge}
+                                  </span>
+                                )}
+                              </div>
+                              {beforeVal !== afterVal && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                                  <div className="text-slate-500">
+                                    <span className="font-semibold mr-1">
+                                      {t.step2.refineBeforeLabel} :
+                                    </span>
+                                    <span className="line-through">{beforeVal}</span>
+                                  </div>
+                                  <div className="text-slate-900 font-medium">
+                                    <span className="font-semibold text-indigo-700 mr-1">
+                                      {t.step2.refineAfterLabel} :
+                                    </span>
+                                    <span>{afterVal}</span>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
                   const axesList: ReadonlyArray<{ readonly key: 'p' | 'i' | 'c' | 'o' | 'not'; readonly badge: string }> = [
                     { key: 'p', badge: 'P' },
                     { key: 'i', badge: 'I/E' },
@@ -1443,7 +1511,7 @@ export default function EquationOutput({
                     return beforeVal !== afterVal || beforeAct !== afterAct;
                   });
 
-                  if (changedAxes.length === 0 && !pendingRefinement.patchPreview) {
+                  if (changedAxes.length === 0) {
                     return (
                       <div className="text-xs text-slate-600 italic">
                         {t.step2.refineNoChangesNotice}
@@ -1502,12 +1570,16 @@ export default function EquationOutput({
                   const formatAxisBadge = (axis: 'P' | 'I' | 'C' | 'O' | 'NOT'): string =>
                     axis === 'I' ? 'I/E' : axis;
                   const findGroupMeta = (groupId: string): { axis?: 'P' | 'I' | 'C' | 'O' | 'NOT'; label?: string } => {
-                    const axesSource =
-                      preview.nextAxes.length > 0 ? preview.nextAxes : resultData.structuredAxes || [];
-                    for (const ax of axesSource) {
-                      const found = ax.groups.find((g) => g.id === groupId);
-                      if (found) {
-                        return { axis: ax.picoType, label: found.conceptEn || found.labelFr };
+                    const candidateSources: ReadonlyArray<readonly StructuredAxis[]> = [
+                      preview.nextAxes,
+                      resultData.structuredAxes || []
+                    ];
+                    for (const axesSource of candidateSources) {
+                      for (const ax of axesSource) {
+                        const found = ax.groups.find((g) => g.id === groupId);
+                        if (found) {
+                          return { axis: ax.picoType, label: found.conceptEn || found.labelFr };
+                        }
                       }
                     }
                     return {};

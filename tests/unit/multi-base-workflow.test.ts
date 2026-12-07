@@ -130,7 +130,8 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
           messages?: Array<{ role?: string; content?: string }>;
         };
         capturedPrompt = body.messages?.map((m) => m.content || '').join('\n') || '';
-        // Le LLM renvoie uniquement les index courts "1".."4" dans "pmid"
+        // Le LLM ne reçoit que les 3 notices non pré-filtrées (cnRegistry est court-circuité en amont)
+        // et renvoie uniquement les index courts "1".."3" dans "pmid"
         return new Response(
           JSON.stringify({
             choices: [
@@ -144,17 +145,11 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
                     },
                     {
                       pmid: '2',
-                      status: 'excluded',
-                      exclusionCategory: 'study_design',
-                      evidenceSnippet: 'Protocole de registre sans résultats publiés.'
-                    },
-                    {
-                      pmid: '3',
                       status: 'maybe',
                       evidenceSnippet: 'Résultats partiels à vérifier sur texte intégral.'
                     },
                     {
-                      pmid: '4',
+                      pmid: '3',
                       status: 'included',
                       evidenceSnippet: 'Essai contrôlé randomisé éligible.'
                     }
@@ -176,16 +171,18 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
     });
 
     expect(capturedPrompt).toContain('"idLot":"1"');
-    expect(capturedPrompt).toContain('"idLot":"4"');
+    expect(capturedPrompt).toContain('"idLot":"3"');
+    expect(capturedPrompt).not.toContain('"idLot":"4"');
     expect(report.totalScreened).toBe(4);
     expect(report.totalIncluded).toBe(2);
-    expect(report.totalExcluded).toBe(1);
-    expect(report.totalMaybe).toBe(1);
+    expect(report.totalExcluded).toBe(0);
+    expect(report.totalMaybe).toBe(2);
 
     expect(report.screenedArticles[0].id).toBe(cd4057.id);
     expect(report.screenedArticles[0].status).toBe('included');
     expect(report.screenedArticles[1].id).toBe(cnRegistry.id);
-    expect(report.screenedArticles[1].status).toBe('excluded');
+    expect(report.screenedArticles[1].status).toBe('maybe');
+    expect(report.screenedArticles[1].evaluatedBy).toBe('local_guardrail');
     expect(report.screenedArticles[2].id).toBe('fp:abc12345def67890');
     expect(report.screenedArticles[2].status).toBe('maybe');
     expect(report.screenedArticles[3].id).toBe('pmid:29773696');

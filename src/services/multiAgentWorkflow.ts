@@ -42,6 +42,7 @@ import {
   aiNormalizePicoConcepts,
   aiAuditAndCritiqueQuery,
   AxisMeshResolutionSummary,
+  DEFAULT_REASONING_MODEL,
   PreviousAuditContext,
   ClinicalPicoExtractionResult,
   PicoSemanticQualifications,
@@ -913,7 +914,7 @@ async function evaluateQueryPressAndAudit(params: {
 
   const sourceLabel =
     critiqueReport?.source === 'openai'
-      ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4.1'})`
+      ? `OpenAI (${critiqueReport.evaluatorModel || DEFAULT_REASONING_MODEL})`
       : 'Contrôles PRESS';
 
   const statusText =
@@ -1134,6 +1135,18 @@ export async function applyIncrementalPatchPipeline(
   const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
   const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
+  const enrichedPreviousAudit: PreviousAuditContext | undefined = settings.previousAudit
+    ? {
+        ...settings.previousAudit,
+        appliedOps: patchResult.appliedOps,
+        rejectedOps: patchResult.rejectedOps,
+        rolledBackGroupIds
+      }
+    : undefined;
+  const auditSettings: PipelineSettings = enrichedPreviousAudit
+    ? { ...settings, previousAudit: enrichedPreviousAudit }
+    : settings;
+
   const critiqueReport = await evaluateQueryPressAndAudit({
     pubmedQuery,
     embaseQuery,
@@ -1145,7 +1158,7 @@ export async function applyIncrementalPatchPipeline(
     totalSynonyms,
     picoInputs,
     activeBlocks,
-    settings,
+    settings: auditSettings,
     activeUserAxes: deduplicatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
     onStepProgress
   });

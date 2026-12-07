@@ -25,7 +25,9 @@ import {
 } from './services/multiAgentWorkflow';
 import {
   applyQueryPatchTransaction,
-  buildPicoPreviewFromAxes
+  buildAxisPatchDiffPreview,
+  buildPicoPreviewFromAxes,
+  formatAppliedOpsChangesSummary
 } from './services/queryPatchEngine';
 import { generatePrismaSummaryData } from './services/prismaReport';
 import { isHetopConfigured } from './services/hetopService';
@@ -278,7 +280,8 @@ function MeSHcraftStudioShell() {
         settings.activePico,
         {
           articleCount: resultData.liveResult?.count,
-          pubmedQuery: resultData.pubmedQuery
+          pubmedQuery: resultData.pubmedQuery,
+          previousAudit: settings.previousAudit
         }
       );
       if (pipelineEpochRef.current !== epoch) return null;
@@ -297,6 +300,9 @@ function MeSHcraftStudioShell() {
       if (!hasApplicableOps) {
         setLastNoOpPatchFingerprint(currentFingerprint);
       }
+      const axisDiffs = hasApplicableOps
+        ? buildAxisPatchDiffPreview(effectiveAxes, patchPreview)
+        : [];
       const refinedPico = hasApplicableOps
         ? buildPicoPreviewFromAxes(patchPreview.nextAxes, picoInputs)
         : { ...picoInputs };
@@ -314,7 +320,8 @@ function MeSHcraftStudioShell() {
         activePico: nextActivePico,
         explanation: proposal.rationaleFr,
         patchProposal: proposal,
-        patchPreview
+        patchPreview,
+        axisDiffs
       };
     } catch (err: unknown) {
       if (pipelineEpochRef.current !== epoch) return null;
@@ -349,13 +356,29 @@ function MeSHcraftStudioShell() {
       .filter((item): item is NonNullable<typeof item> => Boolean(item && item.severity === 'warning'))
       .map((item) => item.text);
 
-    const diffParts: string[] = [];
-    for (const axisKey of ['p', 'i', 'c', 'o', 'not'] as const) {
-      const beforeVal = (picoInputs[axisKey] || '').trim();
-      const afterVal = (preview.refinedPico[axisKey] || '').trim();
-      if (beforeVal !== afterVal) {
-        diffParts.push(`${axisKey.toUpperCase()}: "${beforeVal}" -> "${afterVal}"`);
+    const currentStructuredAxes: StructuredAxis[] =
+      resultData?.structuredAxes && resultData.structuredAxes.length > 0
+        ? resultData.structuredAxes
+        : (resultData?.mappedBlocks || [])
+            .map((b) => b.structuredAxis)
+            .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+    let computedChangesSummary = '';
+    if (preview.patchPreview) {
+      computedChangesSummary = formatAppliedOpsChangesSummary(
+        currentStructuredAxes,
+        preview.patchPreview.appliedOps
+      );
+    } else {
+      const diffParts: string[] = [];
+      for (const axisKey of ['p', 'i', 'c', 'o', 'not'] as const) {
+        const beforeVal = (picoInputs[axisKey] || '').trim();
+        const afterVal = (preview.refinedPico[axisKey] || '').trim();
+        if (beforeVal !== afterVal) {
+          diffParts.push(`${axisKey.toUpperCase()}: "${beforeVal}" -> "${afterVal}"`);
+        }
       }
+      computedChangesSummary = diffParts.join(' ; ');
     }
 
     const nextCount = refinementCount + 1;
@@ -369,7 +392,13 @@ function MeSHcraftStudioShell() {
       previousAudit: {
         iteration: nextCount + 1,
         previousWarnings,
-        changesSummary: diffParts.length > 0 ? diffParts.join(' ; ') : t.step2.refineDefaultChangesSummary
+        changesSummary: computedChangesSummary || t.step2.refineDefaultChangesSummary,
+        ...(preview.patchPreview
+          ? {
+              appliedOps: preview.patchPreview.appliedOps,
+              rejectedOps: preview.patchPreview.rejectedOps
+            }
+          : {})
       }
     };
 
@@ -395,9 +424,25 @@ function MeSHcraftStudioShell() {
           }
         });
         if (pipelineEpochRef.current !== epoch) return false;
+        const committedChangesSummary =
+          formatAppliedOpsChangesSummary(
+            currentStructuredAxes,
+            patchOutcome.patchResult.appliedOps
+          ) || computedChangesSummary || t.step2.refineDefaultChangesSummary;
+        const persistedSettings: PipelineSettings = {
+          ...newSettings,
+          previousAudit: {
+            iteration: nextCount + 1,
+            previousWarnings,
+            changesSummary: committedChangesSummary,
+            appliedOps: patchOutcome.patchResult.appliedOps,
+            rejectedOps: patchOutcome.patchResult.rejectedOps,
+            rolledBackGroupIds: patchOutcome.rolledBackGroupIds
+          }
+        };
         setRefinementCount(nextCount);
         setLastNoOpPatchFingerprint(null);
-        setSettings(newSettings);
+        setSettings(persistedSettings);
         setResultData(patchOutcome.result);
         setIsAiAuditStale(false);
         setScreenedArticles([]);

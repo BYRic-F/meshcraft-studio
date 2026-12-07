@@ -775,6 +775,254 @@ export async function resolveDirtyGroupsIncremental(
   };
 }
 
+export interface AxisPatchDiffItem {
+  readonly axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly key: 'p' | 'i' | 'c' | 'o' | 'not';
+  readonly badge: string;
+  readonly beforeActive: boolean;
+  readonly afterActive: boolean;
+  readonly beforeSummary: string;
+  readonly afterSummary: string;
+}
+
+const AXIS_ORDER: ReadonlyArray<{
+  readonly axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly key: 'p' | 'i' | 'c' | 'o' | 'not';
+  readonly badge: string;
+}> = [
+  { axis: 'P', key: 'p', badge: 'P' },
+  { axis: 'I', key: 'i', badge: 'I/E' },
+  { axis: 'C', key: 'c', badge: 'C' },
+  { axis: 'O', key: 'o', badge: 'O' },
+  { axis: 'NOT', key: 'not', badge: 'NOT' }
+];
+
+function findGroupLocationInAxes(
+  axes: readonly StructuredAxis[],
+  groupId: string
+): { readonly axis?: 'P' | 'I' | 'C' | 'O' | 'NOT'; readonly group?: ConceptGroup } {
+  for (const ax of axes) {
+    const found = ax.groups.find((g) => g.id === groupId);
+    if (found) {
+      return { axis: ax.picoType, group: found };
+    }
+  }
+  return {};
+}
+
+/**
+ * Retourne l'ensemble des axes réellement ciblés par au moins une opération appliquée.
+ */
+export function resolveTargetedAxesFromPatchOps(
+  currentAxes: readonly StructuredAxis[],
+  appliedOps: readonly QueryPatchOp[],
+  nextAxes?: readonly StructuredAxis[]
+): ReadonlySet<'P' | 'I' | 'C' | 'O' | 'NOT'> {
+  const targeted = new Set<'P' | 'I' | 'C' | 'O' | 'NOT'>();
+  for (const op of appliedOps) {
+    switch (op.op) {
+      case 'add_group':
+      case 'set_axis_operator':
+      case 'deactivate_axis':
+        targeted.add(op.axis);
+        break;
+      case 'add_synonyms':
+      case 'remove_synonyms':
+      case 'update_broader_root':
+      case 'remove_group': {
+        const fromBefore = findGroupLocationInAxes(currentAxes, op.groupId).axis;
+        const fromAfter = nextAxes ? findGroupLocationInAxes(nextAxes, op.groupId).axis : undefined;
+        const resolved = fromBefore ?? fromAfter;
+        if (resolved) {
+          targeted.add(resolved);
+        }
+        break;
+      }
+    }
+  }
+  return targeted;
+}
+
+/**
+ * Formate de façon symétrique le résumé d'un axe structuré (même représentation avant et après).
+ */
+export function formatStructuredAxisSummary(axis?: StructuredAxis): string {
+  if (!axis || !axis.active || axis.groups.length === 0) {
+    return '';
+  }
+  const labels = axis.groups
+    .map((g) => (g.labelFr || g.conceptEn).trim())
+    .filter(Boolean);
+  if (labels.length === 0) {
+    return '';
+  }
+  const sep = axis.interGroupOperator === 'AND' && labels.length > 1 ? ' AND ' : ', ';
+  return labels.join(sep);
+}
+
+function formatTouchedGroupsDetailedSummary(
+  axis: StructuredAxis | undefined,
+  touchedGroupIds: ReadonlySet<string>
+): string {
+  if (!axis || !axis.active || axis.groups.length === 0) {
+    return '';
+  }
+  const relevantGroups =
+    touchedGroupIds.size > 0
+      ? axis.groups.filter((g) => touchedGroupIds.has(g.id))
+      : axis.groups;
+  const groupsToRender = relevantGroups.length > 0 ? relevantGroups : axis.groups;
+  return groupsToRender
+    .map((g) => {
+      const base = (g.labelFr || g.conceptEn).trim();
+      const terms = [...(g.freeTermsEn || []), ...(g.expandedInnTerms || [])]
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const parts: string[] = [base];
+      if (g.broaderMeshRoot && g.broaderMeshRoot.trim()) {
+        parts.push(`[MeSH: ${g.broaderMeshRoot.trim()}]`);
+      }
+      if (terms.length > 0) {
+        parts.push(`(${terms.join(', ')})`);
+      }
+      return parts.join(' ');
+    })
+    .filter(Boolean)
+    .join(' ; ');
+}
+
+/**
+ * Construit l'aperçu Avant/Après strictement limité aux axes ciblés par `patchPreview.appliedOps`,
+ * en comparant `currentAxes` vs `patchPreview.nextAxes` dans la même représentation (zéro diff fantôme).
+ */
+export function buildAxisPatchDiffPreview(
+  currentAxes: readonly StructuredAxis[],
+  patchPreview: PatchApplicationResult
+): readonly AxisPatchDiffItem[] {
+  if (!patchPreview || patchPreview.appliedOps.length === 0) {
+    return [];
+  }
+
+  const targetedAxes = resolveTargetedAxesFromPatchOps(
+    currentAxes,
+    patchPreview.appliedOps,
+    patchPreview.nextAxes
+  );
+
+  const touchedGroupIdsByAxis = new Map<'P' | 'I' | 'C' | 'O' | 'NOT', Set<string>>();
+  for (const op of patchPreview.appliedOps) {
+    if (
+      op.op === 'add_synonyms' ||
+      op.op === 'remove_synonyms' ||
+      op.op === 'update_broader_root' ||
+      op.op === 'remove_group'
+    ) {
+      const axis =
+        findGroupLocationInAxes(currentAxes, op.groupId).axis ??
+        findGroupLocationInAxes(patchPreview.nextAxes, op.groupId).axis;
+      if (axis) {
+        const set = touchedGroupIdsByAxis.get(axis) ?? new Set<string>();
+        set.add(op.groupId);
+        touchedGroupIdsByAxis.set(axis, set);
+      }
+    }
+  }
+
+  const diffs: AxisPatchDiffItem[] = [];
+  for (const meta of AXIS_ORDER) {
+    if (!targetedAxes.has(meta.axis)) {
+      continue;
+    }
+    const beforeAxis = currentAxes.find((a) => a.picoType === meta.axis);
+    const afterAxis = patchPreview.nextAxes.find((a) => a.picoType === meta.axis);
+    const beforeActive = Boolean(beforeAxis?.active && beforeAxis.groups.length > 0);
+    const afterActive = Boolean(afterAxis?.active && afterAxis.groups.length > 0);
+
+    let beforeSummary = formatStructuredAxisSummary(beforeAxis);
+    let afterSummary = formatStructuredAxisSummary(afterAxis);
+
+    if (beforeSummary === afterSummary && beforeActive === afterActive) {
+      const touchedIds = touchedGroupIdsByAxis.get(meta.axis) ?? new Set<string>();
+      beforeSummary = formatTouchedGroupsDetailedSummary(beforeAxis, touchedIds);
+      afterSummary = formatTouchedGroupsDetailedSummary(afterAxis, touchedIds);
+    }
+
+    diffs.push({
+      axis: meta.axis,
+      key: meta.key,
+      badge: meta.badge,
+      beforeActive,
+      afterActive,
+      beforeSummary,
+      afterSummary
+    });
+  }
+
+  return diffs;
+}
+
+/**
+ * Construit un résumé exact et traçable des opérations appliquées pour `previousAudit.changesSummary`
+ * (exclusivement à partir de `appliedOps`, jamais d'un diff cosmétique sur `picoInputs`).
+ */
+export function formatAppliedOpsChangesSummary(
+  currentAxes: readonly StructuredAxis[],
+  appliedOps: readonly QueryPatchOp[]
+): string {
+  if (appliedOps.length === 0) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  for (const op of appliedOps) {
+    switch (op.op) {
+      case 'add_group': {
+        const syns = op.freeTermsEn.length > 0 ? ` (${op.freeTermsEn.join(', ')})` : '';
+        parts.push(`[${op.axis}] +groupe "${op.conceptEn}"${syns}`);
+        break;
+      }
+      case 'add_synonyms': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] +synonymes (${grpLabel}): ${op.freeTermsEn.join(', ')}`);
+        break;
+      }
+      case 'remove_synonyms': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] -synonymes (${grpLabel}): ${op.freeTermsEn.join(', ')}`);
+        break;
+      }
+      case 'update_broader_root': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] broaderMeshRoot (${grpLabel}) -> "${op.broaderMeshRoot}"`);
+        break;
+      }
+      case 'set_axis_operator': {
+        parts.push(`[${op.axis}] opérateur -> ${op.operator}`);
+        break;
+      }
+      case 'remove_group': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] -groupe "${grpLabel}" (${op.reason})`);
+        break;
+      }
+      case 'deactivate_axis': {
+        parts.push(`[${op.axis}] axe désactivé (${op.reason})`);
+        break;
+      }
+    }
+  }
+
+  return parts.join(' ; ');
+}
+
 /**
  * Reconstruit les chaînes P/I/C/O/NOT affichables à partir des groupes actifs des axes structurés.
  */
