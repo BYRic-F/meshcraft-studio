@@ -2620,6 +2620,29 @@ export interface ScreeningContext {
   };
 }
 
+const UMBRELLA_REVIEW_INTENT_RE =
+  /\b(?:umbrella\s+review|overview\s+of\s+(?:systematic\s+)?reviews?|review\s+of\s+(?:systematic\s+)?reviews?|meta[\s-]?epidemiologic(?:al)?|revue\s+parapluie|synth[eè]se\s+de\s+revues\s+syst[eé]matiques)\b/i;
+
+/**
+ * Détermine si la revue autorise l'inclusion de littérature secondaire (revues systématiques,
+ * méta-analyses, NMA) : vrai uniquement si le filtre `systematic` est coché à l'Étape 1
+ * ou si la question clinique demande explicitement une revue parapluie / overview of reviews.
+ */
+export function allowsSecondaryLiterature(screeningContext?: ScreeningContext): boolean {
+  if (!screeningContext) return false;
+  const normalizedFilters = (screeningContext.activeFilters ?? [])
+    .map((f) => f.trim().toLowerCase())
+    .filter(Boolean);
+  if (normalizedFilters.includes('systematic')) {
+    return true;
+  }
+  const rawQ = (screeningContext.rawClinicalQuestion || '').trim();
+  if (rawQ && UMBRELLA_REVIEW_INTENT_RE.test(rawQ)) {
+    return true;
+  }
+  return false;
+}
+
 const STRUCTURED_SECTION_HEADING_RE =
   /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
 
@@ -2942,7 +2965,7 @@ Tu assures la pré-sélection rigoureuse sur titres et résumés (Title & Abstra
 DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded") :
 1. STATUT "included" :
    - La population étudiée, l'intervention ou l'exposition évaluée et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
-   - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques), revues systématiques/méta-analyses pertinentes ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral.
+   - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).
    - Lorsqu'un résumé présente des résultats cliniques pertinents sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
@@ -2996,16 +3019,25 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
   const normalizedFilters = Array.from(
     new Set((screeningContext?.activeFilters || []).map((f) => f.trim().toLowerCase()).filter(Boolean))
   );
+  const secondaryLiteratureAllowed = allowsSecondaryLiterature(screeningContext);
+  if (secondaryLiteratureAllowed) {
+    contextLines.push(
+      `- Littérature secondaire autorisée (filtre Revues systématiques / Méta-analyses ou revue parapluie actif) : les revues systématiques, méta-analyses et méta-analyses en réseau (NMA) pertinentes portant sur le PICO sont éligibles au statut "included". Les revues narratives sans méthode systématique restent exclues.`
+    );
+  } else {
+    contextLines.push(
+      `- Revue d'études primaires (filtre Revues systématiques / Méta-analyses NON coché) : exclure impérativement (status "excluded", exclusionCategory "study_design") les revues systématiques, méta-analyses, méta-analyses en réseau (NMA) et revues narratives / Seminars dépourvues de nouvelles données primaires originales (même lorsque le sujet concorde avec le PICO ; elles ne relèvent que du recoupement bibliographique / snowballing).`
+    );
+  }
   if (normalizedFilters.length > 0) {
     contextLines.push(`- Filtres méthodologiques actifs : ${JSON.stringify(normalizedFilters)}`);
     const hasRctFilter = normalizedFilters.includes('rct');
     const hasObservationalFilter = normalizedFilters.some((f) =>
       ['observational', 'cohort', 'case_control', 'epidemiologic'].includes(f)
     );
-    const hasSystematicFilter = normalizedFilters.includes('systematic');
     if (hasRctFilter && !hasObservationalFilter) {
       contextLines.push(
-        hasSystematicFilter
+        secondaryLiteratureAllowed
           ? `  -> RESTRICTION DE PLAN D'ÉTUDE ACTIVE (ECR / Revues systématiques uniquement) : par dérogation à la tolérance observationnelle ci-dessus, exclure impérativement (status "excluded", exclusionCategory "study_design") les études observationnelles non randomisées (cohortes, cas-témoins, transversales, pharmacovigilance, séries de cas).`
           : `  -> RESTRICTION DE PLAN D'ÉTUDE ACTIVE (ECR UNIQUEMENT) : par dérogation à la tolérance observationnelle ci-dessus, exclure impérativement (status "excluded", exclusionCategory "study_design") tout plan non randomisé (cohortes observationnelles, études cas-témoins, études transversales, études de pharmacovigilance, séries de cas).`
       );

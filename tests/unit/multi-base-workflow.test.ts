@@ -163,12 +163,20 @@ describe('Workflow multi-bases Lot 2 (hors-ligne : LLM index de lot, RoB N/A reg
       })
     );
 
-    const report = await runAgentScreeningDeep(corpus, {
-      p: 'Adultes avec lombalgie chronique',
-      i: 'Éducation thérapeutique',
-      c: '',
-      o: 'Douleur et qualité de vie'
-    });
+    const report = await runAgentScreeningDeep(
+      corpus,
+      {
+        p: 'Adultes avec lombalgie chronique',
+        i: 'Éducation thérapeutique',
+        c: '',
+        o: 'Douleur et qualité de vie'
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { activeFilters: ['systematic'] }
+    );
 
     expect(capturedPrompt).toContain('"idLot":"1"');
     expect(capturedPrompt).toContain('"idLot":"3"');

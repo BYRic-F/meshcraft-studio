@@ -2181,9 +2181,10 @@ def build_index(
         aligned_all = aligned_strict | overlap_aligned_atcs.get(class_ui, set())
         direct_children = pa_children.get(class_ui, set())
 
-        # Collect strictly aligned dedicated mono-mechanism ATC4s (len == 5, never catch-all *X / "other ")
+        # Collect strictly or high-overlap aligned dedicated mono-mechanism ATC4s (len == 5, never catch-all *X / "other ")
+        # e.g. A10BJ (GLP-1 analogues) <-> D000097789 (GLP-1 Receptor Agonists) via overlap_aligned_atcs
         dedicated_aligned_atc4s: set[str] = set()
-        for code in aligned_strict:
+        for code in aligned_all:
             if len(code) != 5 or code in atc_group_excluded_combo or code.endswith("X"):
                 continue
             a4_lbl = fold_norm(atc_labels.get(code, {}).get("en", ""))

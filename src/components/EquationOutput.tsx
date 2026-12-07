@@ -655,7 +655,9 @@ export default function EquationOutput({
     pressStatus: computedPressStatus,
     refinementCount,
     hitCount,
-    pubmedError
+    pubmedError,
+    isAiAuditStale,
+    isPubMedQueryModified
   });
 
   return (
@@ -1585,7 +1587,9 @@ export default function EquationOutput({
               </div>
             )}
 
-            {(onPreviewAuditRefinement || (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
+            {(onPreviewAuditRefinement ||
+              (isAiAuditStale && !isPubMedQueryModified && onRunAiAudit) ||
+              (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
                   {onPreviewAuditRefinement && isStrategyConverged ? (
@@ -1593,6 +1597,16 @@ export default function EquationOutput({
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>{t.step2.strategyConvergedBadge}</span>
                     </span>
+                  ) : isAiAuditStale && !isPubMedQueryModified && onRunAiAudit ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                      onClick={() => void onRunAiAudit()}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
+                      <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
+                    </button>
                   ) : onPreviewAuditRefinement && isPatchStabilized && !isPubMedQueryModified ? (
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
                       <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />

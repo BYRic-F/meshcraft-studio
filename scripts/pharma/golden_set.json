@@ -44,6 +44,7 @@
       "meshUi": "D000097789",
       "name": "Glucagon-Like Peptide-1 Receptor Agonists (GLP-1 RA / A10BJ+A10BX)",
       "mustInclude": ["dulaglutide", "liraglutide", "semaglutide", "tirzepatide"],
+      "mustIncludeIntl": ["lixisenatide", "exenatide", "albiglutide"],
       "minCount": 4,
       "maxCount": 7
     },

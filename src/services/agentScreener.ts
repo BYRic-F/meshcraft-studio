@@ -7,6 +7,7 @@
 
 import {
   aiScreenBatchArticles,
+  allowsSecondaryLiterature,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
   ScreeningContext,
@@ -99,10 +100,13 @@ const NARRATIVE_OR_EDITORIAL_PUBTYPE_SET = new Set([
   'guideline'
 ]);
 
-const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
+const EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET = new Set([
   'systematic review',
   'meta-analysis',
-  'network meta-analysis',
+  'network meta-analysis'
+]);
+
+const PRIMARY_STUDY_PUBTYPE_SET = new Set([
   'randomized controlled trial',
   'controlled clinical trial',
   'pragmatic clinical trial',
@@ -111,6 +115,11 @@ const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
   'comparative study',
   'multicenter study',
   'cohort studies'
+]);
+
+const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
+  ...EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET,
+  ...PRIMARY_STUDY_PUBTYPE_SET
 ]);
 
 const PRIMARY_OR_SYSTEMATIC_TEXT_RE =
@@ -228,14 +237,17 @@ export function applyScreeningPrecautionGuardrail(
     readonly publicationTypes?: readonly string[];
     readonly identifiers?: StudyIdentifiers;
   },
-  aiDecision: Pick<BatchScreenItemResult, 'status' | 'evidenceSnippet'>
+  aiDecision: Pick<BatchScreenItemResult, 'status' | 'evidenceSnippet' | 'exclusionCategory'>,
+  screeningContext?: ScreeningContext
 ): {
   readonly status: BatchScreenItemResult['status'];
+  readonly exclusionCategory?: BatchScreenItemResult['exclusionCategory'];
   readonly evidenceSnippet?: string;
 } {
   if (aiDecision.status !== 'included') {
     return {
       status: aiDecision.status,
+      ...(aiDecision.exclusionCategory ? { exclusionCategory: aiDecision.exclusionCategory } : {}),
       ...(aiDecision.evidenceSnippet ? { evidenceSnippet: aiDecision.evidenceSnippet } : {})
     };
   }
@@ -257,6 +269,24 @@ export function applyScreeningPrecautionGuardrail(
   const normalizedPubTypes = (record.publicationTypes ?? [])
     .map((pt) => pt.trim().toLowerCase())
     .filter(Boolean);
+
+  if (!allowsSecondaryLiterature(screeningContext)) {
+    const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
+      EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
+    );
+    const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
+      PRIMARY_STUDY_PUBTYPE_SET.has(pt)
+    );
+    if (hasExplicitSecondarySynthesis && !hasPrimaryStudyType) {
+      return {
+        status: 'excluded',
+        exclusionCategory: 'study_design',
+        evidenceSnippet:
+          'Revue systématique / méta-analyse / NMA exclue en revue d\'études primaires (utile pour recoupement bibliographique / snowballing).'
+      };
+    }
+  }
+
   const hasNarrativeOrEditorialType = normalizedPubTypes.some((pt) =>
     NARRATIVE_OR_EDITORIAL_PUBTYPE_SET.has(pt)
   );
@@ -583,13 +613,16 @@ export async function runAgentScreeningDeep(
         continue;
       }
 
-      const guarded = applyScreeningPrecautionGuardrail(base, aiRes);
+      const guarded = applyScreeningPrecautionGuardrail(base, aiRes, screeningContext);
       const screened: ScreenedArticle = {
         ...base,
         status: guarded.status,
         exclusionReason:
           guarded.status === 'excluded'
-            ? formatPrismaExclusionReason(aiRes.exclusionCategory, aiRes.exclusionReason)
+            ? formatPrismaExclusionReason(
+                guarded.exclusionCategory ?? aiRes.exclusionCategory,
+                aiRes.exclusionReason
+              )
             : undefined,
         evidenceSnippet:
           guarded.evidenceSnippet ||

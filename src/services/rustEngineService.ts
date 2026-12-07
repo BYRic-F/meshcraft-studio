@@ -221,7 +221,7 @@ export function filterInnArityTwRust(candidates: readonly string[]): ArityFilter
  * ajoutées en texte libre (`freeTermsEn`). Règle morphologique générique, zéro dictionnaire en dur.
  */
 const RE_WHO_INN_SUFFIX_STEM =
-  /(?:xaban|gatran|parin|parinux|coumarol|coumon|dione|arin|darone|mab|cept|tinib|rafenib|metinib|citinib|statin|gliflozin|glutide|sartan|pril|prilat|olol|prazole|oxacin|cycline|mycin|cillin|conazole|navir|buvir|previr|asvir|tegravir|dronate|lukast|triptan|dipine|setron|glitazone|gliptin|tidine|thiazide|vaptan|ciclib|parib|zomib|limus|fibrate|afil|caine|stigmine|tropium|terol|sonide|fenac|profen|oxicam|coxib|oxetine|triptyline|pramine|peridone|piprazole|zapine|tiapine|racetam|platin|rubicin|taxel|tecan|mustine|vudine|citabine|poetin|grastim|grelor|zosin|sulosin|sentan|gepant)$/i;
+  /(?:xaban|gatran|parin|parinux|coumarol|coumon|dione|arin|darone|mab|cept|tinib|rafenib|metinib|citinib|statin|gliflozin|glutide|natide|patide|rutide|dutide|tutide|sartan|pril|prilat|olol|prazole|oxacin|cycline|mycin|cillin|conazole|navir|buvir|previr|asvir|tegravir|dronate|lukast|triptan|dipine|setron|glitazone|gliptin|tidine|thiazide|vaptan|ciclib|parib|zomib|limus|fibrate|afil|caine|stigmine|tropium|terol|sonide|fenac|profen|oxicam|coxib|oxetine|triptyline|pramine|peridone|piprazole|zapine|tiapine|racetam|platin|rubicin|taxel|tecan|mustine|vudine|citabine|poetin|grastim|grelor|zosin|sulosin|sentan|gepant)$/i;
 
 export function isWhoInnMorphologicalTerm(token: string): boolean {
   const clean = token.trim().toLowerCase();
@@ -2141,10 +2141,13 @@ export function shouldDisplayStrategyConverged(params: {
   readonly refinementCount: number;
   readonly hitCount: number;
   readonly pubmedError?: string | null;
+  readonly isAiAuditStale?: boolean;
+  readonly isPubMedQueryModified?: boolean;
 }): boolean {
   if (params.pubmedError && params.pubmedError.trim().length > 0) return false;
   if (params.hitCount <= 0) return false;
   if (params.pressStatus === 'revision_required') return false;
+  if (params.isAiAuditStale || params.isPubMedQueryModified) return false;
   return params.pressStatus === 'compliant' || params.refinementCount >= 2;
 }
 
