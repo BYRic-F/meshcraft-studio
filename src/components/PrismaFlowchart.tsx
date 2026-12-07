@@ -43,9 +43,13 @@ import {
 import { parseRisContent } from '../services/risParserService';
 import {
   deduplicateAndMergeCorpus,
+  ensureBaselinePubMedBatch,
   mergeImportBatchIdempotent
 } from '../services/deduplicationService';
-import { hydrateLegacyScreenedArticle } from '../services/reviewStorageService';
+import {
+  hydrateLegacyScreenedArticle,
+  validateImportFileSize
+} from '../services/reviewStorageService';
 import {
   BibliographicSource,
   CorpusDeduplicationStats,
@@ -287,9 +291,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     deduplicationStats?.rawBySource.cochrane_central ??
     prismaData?.identification?.cochraneCentralHits ??
     0;
-  const cochraneIdentified =
-    cochraneReviewsIdentified + cochraneCentralIdentified ||
-    (prismaData?.identification?.cochraneEstimatedHits ?? 0);
+  const cochraneIdentified = deduplicationStats
+    ? cochraneReviewsIdentified + cochraneCentralIdentified
+    : cochraneReviewsIdentified + cochraneCentralIdentified ||
+      (prismaData?.identification?.cochraneEstimatedHits ?? 0);
   const otherRisIdentified =
     deduplicationStats?.rawBySource.other_ris ??
     prismaData?.identification?.otherRisHits ??
@@ -301,13 +306,6 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       articles.filter((a) => a.recordKind === 'trial_registry').length,
     [deduplicationStats?.totalIdentifiedRegisters, prismaData?.identification?.registersHits, articles]
   );
-  const identifiedTotal =
-    pubmedIdentified + embaseIdentified + cochraneIdentified + otherRisIdentified;
-  const duplicatesRemoved =
-    deduplicationStats?.duplicatesRemoved ??
-    prismaData?.identification?.duplicatesRemoved ??
-    prismaData?.duplicatesRemoved ??
-    0;
   const pubmedBatchRawCount = useMemo(
     () =>
       importBatches
@@ -323,11 +321,22 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         : articles.filter(a => !a.sources || a.sources.length === 0 || a.sources.includes('pubmed')).length),
     [deduplicationStats?.rawBySource.pubmed, pubmedBatchRawCount, articles]
   );
-  const isPartialPreview = pubmedIdentified > MAX_PUBMED_IMPORT_LIMIT;
-  const isPubmedPartial = loadedPubmedCount > 0 && loadedPubmedCount < pubmedIdentified;
-  const pubmedUnloadedCount = isPubmedPartial ? Math.max(0, pubmedIdentified - loadedPubmedCount) : 0;
+  const effectivePubmedIdentified = Math.max(pubmedIdentified, loadedPubmedCount);
+  const identifiedTotal =
+    effectivePubmedIdentified + embaseIdentified + cochraneIdentified + otherRisIdentified;
+  const duplicatesRemoved =
+    deduplicationStats?.duplicatesRemoved ??
+    prismaData?.identification?.duplicatesRemoved ??
+    prismaData?.duplicatesRemoved ??
+    0;
+  const isPartialPreview = effectivePubmedIdentified > MAX_PUBMED_IMPORT_LIMIT;
+  const isPubmedPartial = loadedPubmedCount > 0 && loadedPubmedCount < effectivePubmedIdentified;
+  const pubmedUnloadedCount = isPubmedPartial
+    ? Math.max(0, effectivePubmedIdentified - loadedPubmedCount)
+    : 0;
   const loadedRawTotal =
-    loadedPubmedCount + embaseIdentified + cochraneIdentified + otherRisIdentified;
+    deduplicationStats?.totalIdentified ??
+    (loadedPubmedCount + embaseIdentified + cochraneIdentified + otherRisIdentified);
   const formattedDuplicatesRemovedLabel = `${duplicatesRemoved.toLocaleString('fr-FR')} ${
     duplicatesRemoved <= 1 ? t.step3.dedupDuplicateSingular : t.step3.dedupDuplicatePlural
   }`;
@@ -563,6 +572,17 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       }> = [];
 
       for (const file of files) {
+        const sizeCheck = validateImportFileSize(file);
+        if (!sizeCheck.ok) {
+          setFeedbackBanner({
+            kind: 'error',
+            text: t.step3.importFileTooLargeError
+              .replace('{file}', sizeCheck.fileName)
+              .replace('{size}', sizeCheck.actualSizeMb)
+              .replace('{max}', String(sizeCheck.maxSizeMb))
+          });
+          continue;
+        }
         const text = await file.text();
         if (sessionIdRef.current !== activeSession) return;
         const parsed = parseRisContent(text, { fileName: file.name });
@@ -582,8 +602,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
       if (sessionIdRef.current !== activeSession) return;
 
-      let currentBatches = [...importBatchesRef.current];
       let workingRecords = (articlesRef.current || []).map(art => hydrateLegacyScreenedArticle(art));
+      let currentBatches = ensureBaselinePubMedBatch(workingRecords, importBatchesRef.current);
       const acceptedBatches: SourceImportBatch[] = [];
       const newRisRecords: ReturnType<typeof hydrateLegacyScreenedArticle>[] = [];
       let skippedDuplicateFiles = 0;
@@ -775,6 +795,18 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const handleImportRayyanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || isImportingRis || isLoadingCorpus) {
+      e.target.value = '';
+      return;
+    }
+    const sizeCheck = validateImportFileSize(file);
+    if (!sizeCheck.ok) {
+      setFeedbackBanner({
+        kind: 'error',
+        text: t.step3.importFileTooLargeError
+          .replace('{file}', sizeCheck.fileName)
+          .replace('{size}', sizeCheck.actualSizeMb)
+          .replace('{max}', String(sizeCheck.maxSizeMb))
+      });
       e.target.value = '';
       return;
     }
@@ -1466,7 +1498,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
                   <a
                     href={pubmedDirectUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold transition-colors"
                   >
                     <span>{t.step3.openOnPubMedBtn}</span>

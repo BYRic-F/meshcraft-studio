@@ -6,6 +6,31 @@
 
 const HETOP_UPSTREAM_BASE = 'https://www.hetop.eu/CISMeFhetopservice/REST';
 const ALLOWED_HETOP_PATH_REGEX = /^searchConcepts\/[^/]+\/fr\/\*$/;
+const LOCAL_DEV_ORIGIN_REGEX = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
+const ENCODED_CONTROL_CHAR_REGEX = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Allowlist stricte des paramètres de requête acceptés par l'API REST HeTOP (`searchConcepts`).
+ * Tout paramètre inconnu ou contenant des caractères de contrôle est rejeté (HTTP 400).
+ */
+const ALLOWED_HETOP_QUERY_PARAMS: Readonly<Record<string, RegExp>> = {
+  max: /^\d{1,3}$/,
+  nb: /^\d{1,3}$/,
+  start: /^\d{1,5}$/,
+  terminology: /^[A-Za-z0-9_-]{1,32}$/,
+  lang: /^[a-z]{2,5}$/i,
+  format: /^json$/i
+};
 
 export interface CloudflarePagesContext {
   readonly request: Request;
@@ -17,15 +42,65 @@ export interface CloudflarePagesContext {
   };
 }
 
-function resolveAllowedOrigin(request: Request, env?: { readonly ALLOWED_ORIGIN?: string }): string {
-  const configuredOrigin = env?.ALLOWED_ORIGIN?.trim();
+export interface OriginValidationResult {
+  readonly allowed: boolean;
+  readonly corsOrigin: string;
+}
+
+export type HetopSearchValidationResult =
+  | { readonly ok: true; readonly search: string }
+  | { readonly ok: false; readonly error: string };
+
+function parseConfiguredOrigins(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      try {
+        return new URL(entry).origin;
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+}
+
+export function validateHetopOrigin(
+  request: Request,
+  env?: { readonly ALLOWED_ORIGIN?: string }
+): OriginValidationResult {
   const requestUrlOrigin = new URL(request.url).origin;
-  const allowedOrigin = configuredOrigin || requestUrlOrigin;
-  const reqOrigin = request.headers.get('Origin');
-  if (reqOrigin && reqOrigin !== allowedOrigin) {
-    return allowedOrigin;
+  const configuredOrigins = parseConfiguredOrigins(env?.ALLOWED_ORIGIN);
+  const allowedOrigins = new Set<string>(
+    configuredOrigins.length > 0 ? configuredOrigins : [requestUrlOrigin]
+  );
+  const primaryOrigin = configuredOrigins[0] ?? requestUrlOrigin;
+  const reqOrigin = request.headers.get('Origin')?.trim();
+
+  // Requête same-origin sans en-tête Origin (ex. GET direct navigateur / SSR) : autorisée
+  if (!reqOrigin) {
+    return { allowed: true, corsOrigin: primaryOrigin };
   }
-  return allowedOrigin;
+
+  let normalizedReqOrigin = '';
+  try {
+    normalizedReqOrigin = new URL(reqOrigin).origin;
+  } catch {
+    return { allowed: false, corsOrigin: primaryOrigin };
+  }
+
+  if (allowedOrigins.has(normalizedReqOrigin)) {
+    return { allowed: true, corsOrigin: normalizedReqOrigin };
+  }
+
+  // En développement local (localhost / 127.0.0.1), autoriser le front dev local (ex. Vite :5173 -> Pages :8788)
+  if (LOCAL_DEV_ORIGIN_REGEX.test(requestUrlOrigin) && LOCAL_DEV_ORIGIN_REGEX.test(normalizedReqOrigin)) {
+    return { allowed: true, corsOrigin: normalizedReqOrigin };
+  }
+
+  return { allowed: false, corsOrigin: primaryOrigin };
 }
 
 function buildSecurityHeaders(allowedOrigin: string, includeJsonContentType = true): Headers {
@@ -53,6 +128,8 @@ export function normalizeAndValidateHetopPath(
   const joinedPath = segments.join('/').replace(/^\/+/, '');
   if (!joinedPath) return null;
   if (
+    hasControlChar(joinedPath) ||
+    ENCODED_CONTROL_CHAR_REGEX.test(joinedPath) ||
     joinedPath.includes('..') ||
     joinedPath.includes('\\') ||
     /%2e/i.test(joinedPath) ||
@@ -67,6 +144,32 @@ export function normalizeAndValidateHetopPath(
   return joinedPath;
 }
 
+export function sanitizeAndValidateHetopSearch(rawSearch: string): HetopSearchValidationResult {
+  if (!rawSearch || rawSearch === '?') {
+    return { ok: true, search: '' };
+  }
+  if (hasControlChar(rawSearch) || ENCODED_CONTROL_CHAR_REGEX.test(rawSearch)) {
+    return { ok: false, error: 'Invalid control characters in HeTOP query string' };
+  }
+
+  const parsed = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
+  const filtered = new URLSearchParams();
+
+  for (const [key, value] of parsed.entries()) {
+    const valuePattern = ALLOWED_HETOP_QUERY_PARAMS[key];
+    if (!valuePattern) {
+      return { ok: false, error: `Unsupported HeTOP query parameter: ${key}` };
+    }
+    if (hasControlChar(value) || !valuePattern.test(value)) {
+      return { ok: false, error: `Invalid value for HeTOP query parameter: ${key}` };
+    }
+    filtered.set(key, value);
+  }
+
+  const encoded = filtered.toString();
+  return { ok: true, search: encoded ? `?${encoded}` : '' };
+}
+
 export function buildHetopUpstreamUrl(
   pathParam: string | readonly string[] | undefined,
   search: string
@@ -75,13 +178,26 @@ export function buildHetopUpstreamUrl(
   if (!validPath) {
     throw new Error('Invalid HeTOP path');
   }
-  return `${HETOP_UPSTREAM_BASE}/${validPath}${search || ''}`;
+  const validatedSearch = sanitizeAndValidateHetopSearch(search || '');
+  if (!validatedSearch.ok) {
+    throw new Error(validatedSearch.error);
+  }
+  return `${HETOP_UPSTREAM_BASE}/${validPath}${validatedSearch.search}`;
 }
 
 export async function onRequest(context: CloudflarePagesContext): Promise<Response> {
   const { request, params, env } = context;
   const method = request.method.toUpperCase();
-  const allowedOrigin = resolveAllowedOrigin(request, env);
+  const originCheck = validateHetopOrigin(request, env);
+
+  if (!originCheck.allowed) {
+    return new Response(JSON.stringify({ error: 'Forbidden origin' }), {
+      status: 403,
+      headers: buildSecurityHeaders(originCheck.corsOrigin, true)
+    });
+  }
+
+  const allowedOrigin = originCheck.corsOrigin;
 
   if (method === 'OPTIONS') {
     return new Response(null, {
@@ -105,6 +221,15 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
+  const incomingUrl = new URL(request.url);
+  const validatedSearch = sanitizeAndValidateHetopSearch(incomingUrl.search || '');
+  if (!validatedSearch.ok) {
+    return new Response(JSON.stringify({ error: 'Invalid HeTOP query parameters' }), {
+      status: 400,
+      headers: buildSecurityHeaders(allowedOrigin, true)
+    });
+  }
+
   const authHeader = request.headers.get('Authorization');
   if (!authHeader || !authHeader.startsWith('Basic ')) {
     return new Response(JSON.stringify({ error: 'Missing or invalid Basic Authorization header' }), {
@@ -113,8 +238,7 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  const incomingUrl = new URL(request.url);
-  const targetUrl = `${HETOP_UPSTREAM_BASE}/${validPath}${incomingUrl.search || ''}`;
+  const targetUrl = `${HETOP_UPSTREAM_BASE}/${validPath}${validatedSearch.search}`;
 
   const forwardHeaders = new Headers();
   forwardHeaders.set('Authorization', authHeader);

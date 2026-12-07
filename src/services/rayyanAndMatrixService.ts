@@ -255,14 +255,14 @@ export function exportToRayyanCsv(articles: readonly ScreenedArticle[], includeA
       escapeCsvCell(year),
       escapeCsvCell(realPmid),
       escapeCsvCell(realDoi),
-      escapeCsvCell(art.url),
+      escapeCsvCell(sanitizeExternalUrl(art.url)),
       escapeCsvCell(art.abstract),
       escapeCsvCell(notes)
     ].join(',');
     rows.push(row);
   }
 
-  return rows.join('\r\n');
+  return '\uFEFF' + rows.join('\r\n');
 }
 
 /**
@@ -736,7 +736,7 @@ export function buildReadingMatrixRows(
       identifierLabel,
       sourcesLabel: formatSourcesDisplayLabel(art),
       pmid: normPmid,
-      url: art.url || (normPmid ? `https://pubmed.ncbi.nlm.nih.gov/${normPmid}/` : ''),
+      url: sanitizeExternalUrl(art.url) || (normPmid ? `https://pubmed.ncbi.nlm.nih.gov/${normPmid}/` : ''),
       firstAuthorYear: `${firstAuthor} (${year})`,
       journal: art.source || 'N/A',
       title: art.title,

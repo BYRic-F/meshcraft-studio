@@ -241,6 +241,7 @@ export interface TranslationDictionary {
     readonly multiBaseImportEmpty: string;
     readonly multiBaseImportDuplicate: string;
     readonly multiBaseImportSuccess: string;
+    readonly importFileTooLargeError: string;
     readonly sourceAllLabel: string;
     readonly sourcePubmedLabel: string;
     readonly sourceEmbaseLabel: string;
@@ -401,6 +402,7 @@ export interface TranslationDictionary {
     readonly savedFeedback: string;
     readonly importJsonBtn: string;
     readonly importSuccessFeedback: string;
+    readonly importFileTooLargeError: string;
     readonly newReviewBtn: string;
     readonly confirmNewReviewText: string;
     readonly confirmNewReviewApply: string;
@@ -772,7 +774,8 @@ export const frDictionary: TranslationDictionary = {
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL ou Embase (déduplication automatique par fusion)',
     multiBaseImportEmpty: 'Aucune notice RIS exploitable détectée dans {file}.',
     multiBaseImportDuplicate: 'Fichier déjà importé dans ce corpus (aucun doublon ajouté).',
-    multiBaseImportSuccess: '{added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s) depuis {source}.',
+    multiBaseImportSuccess: 'Dernier import ({source}) : {added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s).',
+    importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
     sourceAllLabel: 'Toutes sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -782,8 +785,8 @@ export const frDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Registres d\'essais',
     trialRegistryBadge: 'Registre d\'essai',
     trialRegistryAuthorsFallback: 'Enregistrement de protocole (registre)',
-    dedupDuplicateSingular: 'doublon retiré',
-    dedupDuplicatePlural: 'doublons retirés',
+    dedupDuplicateSingular: 'doublon retiré (cumulé)',
+    dedupDuplicatePlural: 'doublons retirés (cumulés)',
     dedupSummaryBanner: '{total} identifiées → {dups} → {unique} uniques',
     dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques'
   },
@@ -933,6 +936,7 @@ export const frDictionary: TranslationDictionary = {
     savedFeedback: 'Revue sauvegardée localement.',
     importJsonBtn: 'Importer (.json)',
     importSuccessFeedback: 'Revue importée et restaurée avec succès.',
+    importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
     newReviewBtn: 'Nouvelle revue',
     confirmNewReviewText: 'Réinitialiser la session en cours pour démarrer une nouvelle revue ?',
     confirmNewReviewApply: 'Réinitialiser',
@@ -1304,7 +1308,8 @@ export const enDictionary: TranslationDictionary = {
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL or Embase (automatic merge deduplication)',
     multiBaseImportEmpty: 'No valid RIS records found in {file}.',
     multiBaseImportDuplicate: 'File already imported in this corpus (no duplicates added).',
-    multiBaseImportSuccess: 'Added {added} new record(s) and merged {merged} duplicate(s) from {source}.',
+    multiBaseImportSuccess: 'Latest import ({source}): {added} new record(s) added and {merged} duplicate(s) merged.',
+    importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
     sourceAllLabel: 'All sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -1314,8 +1319,8 @@ export const enDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Trial registries',
     trialRegistryBadge: 'Trial registry',
     trialRegistryAuthorsFallback: 'Trial registry record (protocol)',
-    dedupDuplicateSingular: 'duplicate removed',
-    dedupDuplicatePlural: 'duplicates removed',
+    dedupDuplicateSingular: 'duplicate removed (total)',
+    dedupDuplicatePlural: 'duplicates removed (total)',
     dedupSummaryBanner: '{total} identified → {dups} → {unique} unique',
     dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique'
   },
@@ -1465,6 +1470,7 @@ export const enDictionary: TranslationDictionary = {
     savedFeedback: 'Review saved locally.',
     importJsonBtn: 'Import (.json)',
     importSuccessFeedback: 'Review imported and restored successfully.',
+    importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
     newReviewBtn: 'New review',
     confirmNewReviewText: 'Reset the current session to start a new review?',
     confirmNewReviewApply: 'Reset',
