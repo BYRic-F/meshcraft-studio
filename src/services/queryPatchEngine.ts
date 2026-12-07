@@ -3,7 +3,11 @@ import {
   PatchApplicationResult,
   QueryPatchOp,
   StructuredAxis,
-  isValidEnglishSearchTerm
+  cloneInnExpansionMeta,
+  cloneInnExpansionsByClass,
+  getNormalizedInnExpansionsByClass,
+  isValidEnglishSearchTerm,
+  summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
 import { resolveConceptGroupOfficial } from './meshDatabase';
 import { MeshDescriptorItem } from './rustEngineService';
@@ -11,20 +15,24 @@ import { isPassiveComparatorConcept } from './localAiService';
 import {
   expandMoleculeSearchTerms,
   matchTermToPharmaClassMolecule,
+  matchTermToPharmaInternationalInn,
   type PharmaClassLookupResult
 } from './pharmaExpansionService';
 
 export interface ApplyQueryPatchOptions {
   readonly initialComparatorActive?: boolean;
   readonly articleCount?: number;
-  readonly pharmaClassesByGroupId?: ReadonlyMap<string, PharmaClassLookupResult>;
+  readonly pharmaClassesByGroupId?: ReadonlyMap<
+    string,
+    PharmaClassLookupResult | readonly PharmaClassLookupResult[]
+  >;
 }
 
 /**
- * Réconcilie les termes libres (`freeTermsEn`) d'un groupe `drug_class` avec sa classe ANSM/BDPM :
- * tout terme correspondant à une DCI (ou un alias) de cette classe est routé vers `expandedInnTerms`
- * (avec tous ses termes de recherche associés) et retiré de `freeTermsEn` afin que la case se coche
- * automatiquement dans le tiroir et reste protégée de la troncature `*`.
+ * Réconcilie les termes libres (`freeTermsEn`) d'un groupe `drug_class` avec sa classe ANSM/BDPM ou ATC4 :
+ * tout terme correspondant à une DCI (ou un alias) de cette classe est routé vers `innExpansionsByClass[meshUi]`
+ * et `expandedInnTerms` (avec tous ses termes de recherche associés) et retiré de `freeTermsEn` afin que la case
+ * se coche automatiquement dans le tiroir correspondant sans écraser les autres tiroirs du même groupe.
  */
 export function reconcileGroupFreeTermsWithPharmaClass(
   group: ConceptGroup,
@@ -34,9 +42,20 @@ export function reconcileGroupFreeTermsWithPharmaClass(
     return group;
   }
 
+  const normalizedUi = cls.meshUi.trim().toUpperCase();
+  const existingByClass = getNormalizedInnExpansionsByClass(group);
+  const currentEntry = existingByClass[normalizedUi];
+
   const remainingFreeTerms: string[] = [];
-  const nextExpandedTerms = new Set<string>(
-    (group.expandedInnTerms ?? []).map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean)
+  const nextClassTerms = new Set<string>(
+    (currentEntry?.terms ?? [])
+      .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter(Boolean)
+  );
+  const nextInternationalTerms = new Set<string>(
+    (currentEntry?.meta.internationalTerms ?? [])
+      .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter(Boolean)
   );
   let movedAny = false;
 
@@ -45,29 +64,69 @@ export function reconcileGroupFreeTermsWithPharmaClass(
     if (matchedMol) {
       movedAny = true;
       for (const expanded of expandMoleculeSearchTerms(matchedMol)) {
-        nextExpandedTerms.add(expanded);
+        nextClassTerms.add(expanded);
       }
-    } else {
-      remainingFreeTerms.push(term);
+      continue;
     }
+    const matchedIntl = matchTermToPharmaInternationalInn(cls, term);
+    if (matchedIntl) {
+      movedAny = true;
+      nextClassTerms.add(matchedIntl);
+      nextInternationalTerms.add(matchedIntl);
+      continue;
+    }
+    remainingFreeTerms.push(term);
   }
 
   if (!movedAny) {
     return group;
   }
 
-  const existingCustom = group.innExpansionMeta?.customTerms;
-  return {
-    ...group,
-    freeTermsEn: remainingFreeTerms,
-    expandedInnTerms: Array.from(nextExpandedTerms),
-    innExpansionMeta: {
-      meshUi: cls.meshUi.trim().toUpperCase(),
-      scope: 'FR_BDPM',
-      generatedAt: cls.generatedAt || group.innExpansionMeta?.generatedAt || '',
+  const existingCustom = currentEntry?.meta.customTerms;
+  const intlList = Array.from(nextInternationalTerms);
+  const resolvedScope =
+    intlList.length > 0 ||
+    (existingCustom && existingCustom.length > 0) ||
+    currentEntry?.meta.scope === 'INTL_ATC_MESH'
+      ? 'INTL_ATC_MESH'
+      : 'FR_BDPM';
+
+  existingByClass[normalizedUi] = {
+    terms: Array.from(nextClassTerms),
+    meta: {
+      meshUi: normalizedUi,
+      scope: resolvedScope,
+      generatedAt: cls.generatedAt || currentEntry?.meta.generatedAt || '',
+      ...(intlList.length > 0 ? { internationalTerms: intlList } : {}),
       ...(existingCustom && existingCustom.length > 0 ? { customTerms: [...existingCustom] } : {})
     }
   };
+
+  const summary = summarizeInnExpansionsByClass(existingByClass);
+
+  return {
+    ...group,
+    freeTermsEn: remainingFreeTerms,
+    expandedInnTerms: summary.expandedInnTerms,
+    innExpansionMeta: summary.innExpansionMeta,
+    innExpansionsByClass: summary.innExpansionsByClass
+  };
+}
+
+/**
+ * Réconcilie les termes libres d'un groupe `drug_class` contre une ou plusieurs classes pharmacologiques
+ * (ex. `ATC4:B01AE` + `ATC4:B01AF` sur un même groupe `AOD`).
+ */
+export function reconcileGroupFreeTermsWithPharmaClasses(
+  group: ConceptGroup,
+  classes: PharmaClassLookupResult | readonly PharmaClassLookupResult[]
+): ConceptGroup {
+  const list = Array.isArray(classes) ? classes : [classes];
+  let current = group;
+  for (const cls of list) {
+    current = reconcileGroupFreeTermsWithPharmaClass(current, cls);
+  }
+  return current;
 }
 
 export interface IncrementalResolutionResult {
@@ -88,22 +147,15 @@ interface MutableAxis {
 }
 
 function cloneGroup(group: ConceptGroup): ConceptGroup {
+  const clonedByClass = cloneInnExpansionsByClass(group.innExpansionsByClass);
   return {
     ...group,
     meshDescriptors: [...group.meshDescriptors],
     scrTerms: [...group.scrTerms],
     freeTermsEn: [...group.freeTermsEn],
     ...(group.expandedInnTerms ? { expandedInnTerms: [...group.expandedInnTerms] } : {}),
-    ...(group.innExpansionMeta
-      ? {
-          innExpansionMeta: {
-            ...group.innExpansionMeta,
-            ...(group.innExpansionMeta.customTerms
-              ? { customTerms: [...group.innExpansionMeta.customTerms] }
-              : {})
-          }
-        }
-      : {})
+    ...(group.innExpansionMeta ? { innExpansionMeta: cloneInnExpansionMeta(group.innExpansionMeta) } : {}),
+    ...(clonedByClass ? { innExpansionsByClass: clonedByClass } : {})
   };
 }
 
@@ -311,9 +363,9 @@ export function applyQueryPatchTransaction(
         ...targetGroup,
         freeTermsEn: [...targetGroup.freeTermsEn, ...newTerms]
       };
-      const matchedPharmaClass = options?.pharmaClassesByGroupId?.get(targetGroup.id);
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClass
-        ? reconcileGroupFreeTermsWithPharmaClass(updatedRawGroup, matchedPharmaClass)
+      const matchedPharmaClasses = options?.pharmaClassesByGroupId?.get(targetGroup.id);
+      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClasses
+        ? reconcileGroupFreeTermsWithPharmaClasses(updatedRawGroup, matchedPharmaClasses)
         : updatedRawGroup;
       appliedOps.push({
         ...op,
@@ -692,6 +744,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
         ]);
         const preservedExpansionTerms = v1Group.expandedInnTerms ?? group.expandedInnTerms;
         const preservedExpansionMeta = v1Group.innExpansionMeta ?? group.innExpansionMeta;
+        const preservedByClass = cloneInnExpansionsByClass(
+          v1Group.innExpansionsByClass ?? group.innExpansionsByClass
+        );
         const rolledBackGroup: ConceptGroup = {
           ...candidateGroup,
           id: group.id,
@@ -700,15 +755,9 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
           ...(v1Group.broaderMeshRoot ? { broaderMeshRoot: v1Group.broaderMeshRoot } : {}),
           ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
           ...(preservedExpansionMeta
-            ? {
-                innExpansionMeta: {
-                  ...preservedExpansionMeta,
-                  ...(preservedExpansionMeta.customTerms
-                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
-                    : {})
-                }
-              }
+            ? { innExpansionMeta: cloneInnExpansionMeta(preservedExpansionMeta) }
             : {}),
+          ...(preservedByClass ? { innExpansionsByClass: preservedByClass } : {}),
           resolutionState: v1Group.resolutionState,
           freeTermsEn: mergedFreeTerms
         };
@@ -720,20 +769,17 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       } else {
         const preservedExpansionTerms = group.expandedInnTerms ?? v1Group?.expandedInnTerms;
         const preservedExpansionMeta = group.innExpansionMeta ?? v1Group?.innExpansionMeta;
+        const preservedByClass = cloneInnExpansionsByClass(
+          group.innExpansionsByClass ?? v1Group?.innExpansionsByClass
+        );
         resolvedGroups.push({
           ...cloneGroup(candidateGroup),
           id: group.id,
           ...(preservedExpansionTerms ? { expandedInnTerms: [...preservedExpansionTerms] } : {}),
           ...(preservedExpansionMeta
-            ? {
-                innExpansionMeta: {
-                  ...preservedExpansionMeta,
-                  ...(preservedExpansionMeta.customTerms
-                    ? { customTerms: [...preservedExpansionMeta.customTerms] }
-                    : {})
-                }
-              }
-            : {})
+            ? { innExpansionMeta: cloneInnExpansionMeta(preservedExpansionMeta) }
+            : {}),
+          ...(preservedByClass ? { innExpansionsByClass: preservedByClass } : {})
         });
       }
     }
@@ -773,6 +819,279 @@ export async function resolveDirtyGroupsIncremental(
     rolledBackGroupIds,
     resolvedCount
   };
+}
+
+export interface AxisPatchDiffItem {
+  readonly axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly key: 'p' | 'i' | 'c' | 'o' | 'not';
+  readonly badge: string;
+  readonly beforeActive: boolean;
+  readonly afterActive: boolean;
+  readonly beforeSummary: string;
+  readonly afterSummary: string;
+}
+
+const AXIS_ORDER: ReadonlyArray<{
+  readonly axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly key: 'p' | 'i' | 'c' | 'o' | 'not';
+  readonly badge: string;
+}> = [
+  { axis: 'P', key: 'p', badge: 'P' },
+  { axis: 'I', key: 'i', badge: 'I/E' },
+  { axis: 'C', key: 'c', badge: 'C' },
+  { axis: 'O', key: 'o', badge: 'O' },
+  { axis: 'NOT', key: 'not', badge: 'NOT' }
+];
+
+function findGroupLocationInAxes(
+  axes: readonly StructuredAxis[],
+  groupId: string
+): { readonly axis?: 'P' | 'I' | 'C' | 'O' | 'NOT'; readonly group?: ConceptGroup } {
+  for (const ax of axes) {
+    const found = ax.groups.find((g) => g.id === groupId);
+    if (found) {
+      return { axis: ax.picoType, group: found };
+    }
+  }
+  return {};
+}
+
+/**
+ * Retourne l'ensemble des axes réellement ciblés par au moins une opération appliquée.
+ */
+export function resolveTargetedAxesFromPatchOps(
+  currentAxes: readonly StructuredAxis[],
+  appliedOps: readonly QueryPatchOp[],
+  nextAxes?: readonly StructuredAxis[]
+): ReadonlySet<'P' | 'I' | 'C' | 'O' | 'NOT'> {
+  const targeted = new Set<'P' | 'I' | 'C' | 'O' | 'NOT'>();
+  for (const op of appliedOps) {
+    switch (op.op) {
+      case 'add_group':
+      case 'set_axis_operator':
+      case 'deactivate_axis':
+        targeted.add(op.axis);
+        break;
+      case 'add_synonyms':
+      case 'remove_synonyms':
+      case 'update_broader_root':
+      case 'remove_group': {
+        const fromBefore = findGroupLocationInAxes(currentAxes, op.groupId).axis;
+        const fromAfter = nextAxes ? findGroupLocationInAxes(nextAxes, op.groupId).axis : undefined;
+        const resolved = fromBefore ?? fromAfter;
+        if (resolved) {
+          targeted.add(resolved);
+        }
+        break;
+      }
+    }
+  }
+  return targeted;
+}
+
+/**
+ * Formate de façon symétrique le résumé d'un axe structuré (même représentation avant et après).
+ */
+export function formatStructuredAxisSummary(axis?: StructuredAxis): string {
+  if (!axis || !axis.active || axis.groups.length === 0) {
+    return '';
+  }
+  const labels = axis.groups
+    .map((g) => (g.labelFr || g.conceptEn).trim())
+    .filter(Boolean);
+  if (labels.length === 0) {
+    return '';
+  }
+  const sep = axis.interGroupOperator === 'AND' && labels.length > 1 ? ' AND ' : ', ';
+  return labels.join(sep);
+}
+
+function formatTouchedGroupsDetailedSummary(
+  axis: StructuredAxis | undefined,
+  touchedGroupIds: ReadonlySet<string>,
+  broaderRootUpdatedGroupIds: ReadonlySet<string> = new Set<string>()
+): string {
+  if (!axis || !axis.active || axis.groups.length === 0) {
+    return '';
+  }
+  const relevantGroups =
+    touchedGroupIds.size > 0
+      ? axis.groups.filter((g) => touchedGroupIds.has(g.id))
+      : axis.groups;
+  const groupsToRender = relevantGroups.length > 0 ? relevantGroups : axis.groups;
+  return groupsToRender
+    .map((g) => {
+      const base = (g.labelFr || g.conceptEn).trim();
+      const terms = [...(g.freeTermsEn || []), ...(g.expandedInnTerms || [])]
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const compiledMesh = (g.meshDescriptors || [])
+        .map((d) => d.trim())
+        .filter(Boolean);
+      const parts: string[] = [base];
+      if (compiledMesh.length > 0) {
+        parts.push(`[MeSH: ${compiledMesh.join(', ')}]`);
+      }
+      if (broaderRootUpdatedGroupIds.has(g.id) && g.broaderMeshRoot && g.broaderMeshRoot.trim()) {
+        const cleanRoot = g.broaderMeshRoot.trim();
+        const alreadyInMesh = compiledMesh.some(
+          (d) => d.toLowerCase() === cleanRoot.toLowerCase()
+        );
+        if (!alreadyInMesh) {
+          parts.push(`[Racine MeSH: ${cleanRoot}]`);
+        }
+      }
+      if (terms.length > 0) {
+        parts.push(`(${terms.join(', ')})`);
+      }
+      return parts.join(' ');
+    })
+    .filter(Boolean)
+    .join(' ; ');
+}
+
+/**
+ * Construit l'aperçu Avant/Après strictement limité aux axes ciblés par `patchPreview.appliedOps`,
+ * en comparant `currentAxes` vs `patchPreview.nextAxes` dans la même représentation (zéro diff fantôme).
+ */
+export function buildAxisPatchDiffPreview(
+  currentAxes: readonly StructuredAxis[],
+  patchPreview: PatchApplicationResult
+): readonly AxisPatchDiffItem[] {
+  if (!patchPreview || patchPreview.appliedOps.length === 0) {
+    return [];
+  }
+
+  const targetedAxes = resolveTargetedAxesFromPatchOps(
+    currentAxes,
+    patchPreview.appliedOps,
+    patchPreview.nextAxes
+  );
+
+  const touchedGroupIdsByAxis = new Map<'P' | 'I' | 'C' | 'O' | 'NOT', Set<string>>();
+  const broaderRootUpdatedGroupIds = new Set<string>();
+  for (const op of patchPreview.appliedOps) {
+    if (
+      op.op === 'add_synonyms' ||
+      op.op === 'remove_synonyms' ||
+      op.op === 'update_broader_root' ||
+      op.op === 'remove_group'
+    ) {
+      if (op.op === 'update_broader_root') {
+        broaderRootUpdatedGroupIds.add(op.groupId);
+      }
+      const axis =
+        findGroupLocationInAxes(currentAxes, op.groupId).axis ??
+        findGroupLocationInAxes(patchPreview.nextAxes, op.groupId).axis;
+      if (axis) {
+        const set = touchedGroupIdsByAxis.get(axis) ?? new Set<string>();
+        set.add(op.groupId);
+        touchedGroupIdsByAxis.set(axis, set);
+      }
+    }
+  }
+
+  const diffs: AxisPatchDiffItem[] = [];
+  for (const meta of AXIS_ORDER) {
+    if (!targetedAxes.has(meta.axis)) {
+      continue;
+    }
+    const beforeAxis = currentAxes.find((a) => a.picoType === meta.axis);
+    const afterAxis = patchPreview.nextAxes.find((a) => a.picoType === meta.axis);
+    const beforeActive = Boolean(beforeAxis?.active && beforeAxis.groups.length > 0);
+    const afterActive = Boolean(afterAxis?.active && afterAxis.groups.length > 0);
+
+    let beforeSummary = formatStructuredAxisSummary(beforeAxis);
+    let afterSummary = formatStructuredAxisSummary(afterAxis);
+
+    if (beforeSummary === afterSummary && beforeActive === afterActive) {
+      const touchedIds = touchedGroupIdsByAxis.get(meta.axis) ?? new Set<string>();
+      beforeSummary = formatTouchedGroupsDetailedSummary(
+        beforeAxis,
+        touchedIds,
+        broaderRootUpdatedGroupIds
+      );
+      afterSummary = formatTouchedGroupsDetailedSummary(
+        afterAxis,
+        touchedIds,
+        broaderRootUpdatedGroupIds
+      );
+    }
+
+    diffs.push({
+      axis: meta.axis,
+      key: meta.key,
+      badge: meta.badge,
+      beforeActive,
+      afterActive,
+      beforeSummary,
+      afterSummary
+    });
+  }
+
+  return diffs;
+}
+
+/**
+ * Construit un résumé exact et traçable des opérations appliquées pour `previousAudit.changesSummary`
+ * (exclusivement à partir de `appliedOps`, jamais d'un diff cosmétique sur `picoInputs`).
+ */
+export function formatAppliedOpsChangesSummary(
+  currentAxes: readonly StructuredAxis[],
+  appliedOps: readonly QueryPatchOp[]
+): string {
+  if (appliedOps.length === 0) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  for (const op of appliedOps) {
+    switch (op.op) {
+      case 'add_group': {
+        const syns = op.freeTermsEn.length > 0 ? ` (${op.freeTermsEn.join(', ')})` : '';
+        parts.push(`[${op.axis}] +groupe "${op.conceptEn}"${syns}`);
+        break;
+      }
+      case 'add_synonyms': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] +synonymes (${grpLabel}): ${op.freeTermsEn.join(', ')}`);
+        break;
+      }
+      case 'remove_synonyms': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] -synonymes (${grpLabel}): ${op.freeTermsEn.join(', ')}`);
+        break;
+      }
+      case 'update_broader_root': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] broaderMeshRoot (${grpLabel}) -> "${op.broaderMeshRoot}"`);
+        break;
+      }
+      case 'set_axis_operator': {
+        parts.push(`[${op.axis}] opérateur -> ${op.operator}`);
+        break;
+      }
+      case 'remove_group': {
+        const loc = findGroupLocationInAxes(currentAxes, op.groupId);
+        const axLabel = loc.axis ?? '?';
+        const grpLabel = loc.group ? loc.group.conceptEn || loc.group.labelFr : op.groupId;
+        parts.push(`[${axLabel}] -groupe "${grpLabel}" (${op.reason})`);
+        break;
+      }
+      case 'deactivate_axis': {
+        parts.push(`[${op.axis}] axe désactivé (${op.reason})`);
+        break;
+      }
+    }
+  }
+
+  return parts.join(' ; ');
 }
 
 /**

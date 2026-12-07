@@ -123,6 +123,7 @@ export interface DeterministicProsperoData {
     readonly unpublishedOptionalNote: string;
     readonly includeUnpublishedRecommended: boolean;
     readonly mainSources: readonly string[];
+    readonly searchStrategyCaveats: readonly string[];
     readonly hasLanguageRestriction: boolean;
     readonly languageRestrictions: string;
     readonly hasDateRestriction: boolean;
@@ -177,6 +178,8 @@ export interface BuildProsperoDataParams {
   readonly pubmedQuery: string;
   readonly embaseQuery?: string;
   readonly cochraneQuery?: string;
+  readonly selectedDatabases?: readonly ('pubmed' | 'embase' | 'cochrane')[];
+  readonly importedSources?: readonly ('pubmed' | 'embase' | 'cochrane_reviews' | 'cochrane_central' | 'other_ris')[];
   readonly reviewProgress: ProsperoReviewProgress;
 }
 
@@ -275,7 +278,7 @@ function isDescriptorPresentInPubMedQuery(descriptor: string, pubmedQuery: strin
 const EXPLICIT_NO_COMPARATOR_RE =
   /^(?:aucun(?:\s+comparateur|\s+contr[ôo]le)?|pas\s+de\s+(?:comparateur|contr[ôo]le)|sans\s+(?:comparateur|contr[ôo]le)|no\s+(?:comparator|control)s?|none(?:\s+specified)?|n\/a|non\s+applicable|sans\s+objet)$/i;
 
-function isExplicitNoComparatorText(rawText?: string): boolean {
+export function isExplicitNoComparatorText(rawText?: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
   return EXPLICIT_NO_COMPARATOR_RE.test(clean);
@@ -392,14 +395,57 @@ function extractValidatedDescriptorsFromBlocks(
   return dedupeOrderedStrings(collected);
 }
 
-function buildOriginalLanguageNote(pico: PicoInputs): string {
+function resolveActivePicoInputs(
+  pico: PicoInputs,
+  activePico?: PipelineSettings['activePico']
+): {
+  readonly p: string;
+  readonly i: string;
+  readonly c: string;
+  readonly queryC: string;
+  readonly o: string;
+  readonly queryO: string;
+  readonly not: string;
+  readonly isCActive: boolean;
+  readonly isOActive: boolean;
+  readonly isNotActive: boolean;
+} {
+  const isPActive = activePico ? Boolean(activePico.p) : true;
+  const isIActive = activePico ? Boolean(activePico.i) : true;
+  const isCActive = activePico ? Boolean(activePico.c) : true;
+  const isOActive = activePico ? Boolean(activePico.o) : true;
+  const isNotActive = activePico ? Boolean(activePico.not) : true;
+  const cleanC = (pico.c || '').trim();
+  const cleanO = (pico.o || '').trim();
+  return {
+    p: isPActive ? (pico.p || '').trim() : '',
+    i: isIActive ? (pico.i || '').trim() : '',
+    // Conformément à Cochrane / PRESS : pico.c et pico.o restent présents dans le protocole clinique
+    // (Title, Rationale, Objectives, Section 2 Comparator, Section 8 Main outcomes, Original language note),
+    // même lorsqu'ils sont retirés du AND de l'équation booléenne (`isCActive === false` / `isOActive === false`)
+    // pour préserver la sensibilité documentaire.
+    c: cleanC,
+    queryC: isCActive ? cleanC : '',
+    o: cleanO,
+    queryO: isOActive ? cleanO : '',
+    not: isNotActive ? (pico.not || '').trim() : '',
+    isCActive,
+    isOActive,
+    isNotActive
+  };
+}
+
+function buildOriginalLanguageNote(
+  pico: PicoInputs,
+  activePico?: PipelineSettings['activePico']
+): string {
+  const active = resolveActivePicoInputs(pico, activePico);
   const parts: string[] = [];
-  if ((pico.p || '').trim()) parts.push(`Population : ${pico.p.trim()}`);
-  if ((pico.i || '').trim()) parts.push(`Intervention/Exposition : ${pico.i.trim()}`);
-  if ((pico.c || '').trim()) parts.push(`Comparateur : ${pico.c.trim()}`);
-  if ((pico.o || '').trim()) parts.push(`Critères de jugement : ${pico.o.trim()}`);
-  const cleanNot = (pico.not || '').trim();
-  if (cleanNot) parts.push(`Exclusions (NOT) : ${cleanNot}`);
+  if (active.p) parts.push(`Population : ${active.p}`);
+  if (active.i) parts.push(`Intervention/Exposition : ${active.i}`);
+  if (active.c) parts.push(`Comparateur : ${active.c}`);
+  if (active.o) parts.push(`Critères de jugement : ${active.o}`);
+  if (active.not) parts.push(`Exclusions (NOT) : ${active.not}`);
   const summary = parts.length > 0 ? parts.join(' ; ') : 'Non renseigné';
   return `Original language review topic (French): ${summary}.`;
 }
@@ -416,6 +462,7 @@ export function buildDeterministicProsperoData(
   const blocks = params.mappedBlocks || [];
   const settings = params.settings;
   const pico = params.picoInputs;
+  const activePicoResolved = resolveActivePicoInputs(pico, settings?.activePico);
   const progress = params.reviewProgress;
 
   const sourceFingerprint = computeProsperoSourceFingerprint({
@@ -427,9 +474,13 @@ export function buildDeterministicProsperoData(
     cochraneQuery
   });
 
+  const hasComparator =
+    Boolean(activePicoResolved.c) && !isExplicitNoComparatorText(activePicoResolved.c);
   const defaultConditionTags = extractValidatedDescriptorsFromBlocks(blocks, 'P');
   const defaultInterventionTags = extractValidatedDescriptorsFromBlocks(blocks, 'I');
-  const defaultComparatorTags = extractValidatedDescriptorsFromBlocks(blocks, 'C');
+  const defaultComparatorTags = hasComparator
+    ? extractValidatedDescriptorsFromBlocks(blocks, 'C')
+    : [];
   const parityOpts: ExtractDescriptorsOptions = {
     activePico: settings?.activePico,
     pubmedQuery,
@@ -437,7 +488,6 @@ export function buildDeterministicProsperoData(
   };
   const meshHeadings = extractValidatedDescriptorsFromBlocks(blocks, undefined, parityOpts);
 
-  const hasComparator = Boolean((pico.c || '').trim()) && !isExplicitNoComparatorText(pico.c);
   const comparatorMode = hasComparator
     ? 'This review compares intervention(s) with a control or other intervention(s)'
     : 'This review does not have any comparator(s) or control(s)';
@@ -459,12 +509,62 @@ export function buildDeterministicProsperoData(
   const antecedentQueryTerms =
     antecedentTermsList.length > 0
       ? antecedentTermsList.join(' AND ')
-      : [pico.p?.trim(), pico.i?.trim()].filter(Boolean).join(' AND ');
+      : [activePicoResolved.p, activePicoResolved.i].filter(Boolean).join(' AND ');
+
+  const selectedDbSet =
+    params.selectedDatabases && params.selectedDatabases.length > 0
+      ? new Set(params.selectedDatabases)
+      : null;
+  const importedSourceSet = new Set(params.importedSources ?? []);
+  const embaseImported = importedSourceSet.has('embase');
+  const cochraneImported =
+    importedSourceSet.has('cochrane_central') || importedSourceSet.has('cochrane_reviews');
 
   const mainSources: string[] = [];
-  if (pubmedQuery) mainSources.push('PubMed');
-  if (embaseQuery) mainSources.push('Embase');
-  if (cochraneQuery) mainSources.push('CENTRAL - Cochrane Central Register of Controlled Trials');
+  if (pubmedQuery && (!selectedDbSet || selectedDbSet.has('pubmed'))) {
+    mainSources.push('PubMed');
+  }
+  if (embaseQuery && (!selectedDbSet || selectedDbSet.has('embase'))) {
+    mainSources.push(
+      embaseImported || selectedDbSet?.has('embase')
+        ? 'Embase'
+        : 'Embase [translated strategy ready - Emtree check & execution to be confirmed by the review team]'
+    );
+  }
+  if (cochraneQuery && (!selectedDbSet || selectedDbSet.has('cochrane'))) {
+    mainSources.push(
+      cochraneImported || selectedDbSet?.has('cochrane')
+        ? 'CENTRAL - Cochrane Central Register of Controlled Trials'
+        : 'CENTRAL - Cochrane Central Register of Controlled Trials [translated strategy ready - date filters & execution to be confirmed by the review team]'
+    );
+  }
+
+  const searchStrategyCaveats: string[] = [];
+  if (!activePicoResolved.isCActive && hasComparator) {
+    searchStrategyCaveats.push(
+      'Comparator axis (C) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; comparator eligibility is evaluated during title/abstract and full-text screening.'
+    );
+  }
+  if (!activePicoResolved.isOActive && Boolean(activePicoResolved.o)) {
+    searchStrategyCaveats.push(
+      'Outcome axis (O) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; outcomes are evaluated during title/abstract and full-text screening.'
+    );
+  }
+  if (embaseQuery && (!selectedDbSet || selectedDbSet.has('embase'))) {
+    searchStrategyCaveats.push(
+      'Embase.com: /exp descriptors translated from MeSH must be verified against the official Emtree thesaurus on Embase.com prior to execution.'
+    );
+  }
+  if (cochraneQuery && (!selectedDbSet || selectedDbSet.has('cochrane'))) {
+    searchStrategyCaveats.push(
+      'Cochrane CENTRAL: exported search syntax does not embed publication date bounds natively; apply date limits directly in the Cochrane Library interface filters.'
+    );
+  }
+  if (filters.includes('humans') && cochraneQuery) {
+    searchStrategyCaveats.push(
+      'Cochrane CENTRAL human filter: uses non-destructive animal exclusion NOT ([mh "Animals"] NOT [mh "Humans"]) instead of AND [mh "Humans"] to preserve unindexed ClinicalTrials.gov, WHO ICTRP, Embase, and In-Process records.'
+    );
+  }
 
   const includeUnpublishedRecommended = Boolean(cochraneQuery);
   const unpublishedStudies: string[] = ['We will search for published studies'];
@@ -544,6 +644,7 @@ export function buildDeterministicProsperoData(
       unpublishedOptionalNote,
       includeUnpublishedRecommended,
       mainSources,
+      searchStrategyCaveats,
       hasLanguageRestriction,
       languageRestrictions,
       hasDateRestriction: dateRangeEnabled,
@@ -582,7 +683,7 @@ export function buildDeterministicProsperoData(
       suggestedLanguages: ['English', 'French']
     },
     section12: {
-      originalLanguageNote: buildOriginalLanguageNote(pico),
+      originalLanguageNote: buildOriginalLanguageNote(pico, settings?.activePico),
       meshHeadings
     },
     effectiveQueries: {
@@ -676,10 +777,10 @@ export async function generateProsperoEnglishDraft(
 
   const deterministic = buildDeterministicProsperoData(params);
   const { picoInputs, settings } = params;
+  const activeResolved = resolveActivePicoInputs(picoInputs, settings?.activePico);
 
-  const outcomeRaw = (picoInputs.o || '').trim();
   const outcomeInputForPrompt =
-    outcomeRaw ||
+    activeResolved.o ||
     '[Not explicitly specified in PICO - generate a clean English template >= 5 words with [To be specified by the review team: ...] placeholders]';
 
   const systemPrompt = `You are a senior Cochrane/PRISMA-P clinical methodologist preparing an English PROSPERO 2025/2026 systematic review registration draft.
@@ -691,10 +792,10 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - Omit any methodological addition not present in the PICO, or explicitly wrap team decisions in square brackets "[to be confirmed]".
 3. Typography: ALWAYS leave a space before an opening square bracket (e.g., "recorded. [To be specified...]", NEVER "recorded.["). NEVER use em-dashes; always use standard ASCII hyphens ("-").
 4. Field-by-field rules & PROSPERO word limits with safety margins:
-   - reviewTitle: target 12 to 24 words (hard PROSPERO limit 5-30 words). Expand all acronyms/abbreviations in full.
+   - reviewTitle: target 12 to 24 words (hard PROSPERO limit 5-30 words). Expand all acronyms/abbreviations in full. Whenever Comparator (C) is specified (not "None specified"), explicitly include the comparison (e.g., "versus [C]") in reviewTitle, even if C is omitted from the electronic search query for recall.
    - conditionClarification (0-180 words): stick strictly to the PICO condition without inventing subtypes or secondary diagnoses; return "" if no clarification is needed beyond the tags.
-   - rationaleTemplate (target 15-120 words; PROSPERO limit 5-250): BAN generic LLM filler ("poses unique clinical considerations", "pivotal", "crucial", "paramount", etc.). Write 1 neutral factual sentence summarizing the review focus followed by: "[To be completed by the review team: clinical background, evidence gap, and rationale for this review.]". When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator", "compared with no specified comparator", or "compared to no comparator" - phrase directly around the effect or association between the intervention/exposure and the outcome (e.g., "This systematic review evaluates the association between [E] and [O] in [P].").
-   - reviewObjectives (10-160 words): strictly state the objective corresponding to the PICO/PECO focus and stated outcome only; do NOT add unstated safety or subgroup objectives. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator" or "compared with no specified comparator" - formulate directly as "To evaluate the association between [E] and [O] in [P]" (for observational/exposure PECO reviews) or "To evaluate the effect of [I] on [O] in [P]".
+   - rationaleTemplate (target 15-120 words; PROSPERO limit 5-250): BAN generic LLM filler ("poses unique clinical considerations", "pivotal", "crucial", "paramount", etc.). Write 1 neutral factual sentence summarizing the review focus followed by: "[To be completed by the review team: clinical background, evidence gap, and rationale for this review.]". Whenever Comparator (C) is specified (not "None specified"), explicitly mention the comparison (e.g., "versus [C]") in rationaleTemplate, even if C is omitted from the electronic search query for recall. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator", "compared with no specified comparator", or "compared to no comparator" - phrase directly around the effect or association between the intervention/exposure and the outcome (e.g., "This systematic review evaluates the association between [E] and [O] in [P].").
+   - reviewObjectives (10-160 words): strictly state the objective corresponding to the PICO/PECO focus and stated outcome only; do NOT add unstated safety or subgroup objectives. Whenever Comparator (C) is specified (not "None specified"), explicitly include the comparison (e.g., "versus [C]") in reviewObjectives, even if C is omitted from the electronic search query for recall. When Comparator (C) is empty ("None specified"), NEVER write "versus no specified comparator" or "compared with no specified comparator" - formulate directly as "To evaluate the association between [E] and [O] in [P]" (for observational/exposure PECO reviews) or "To evaluate the effect of [I] on [O] in [P]".
    - topicTags: at least 3 specific English indexing terms, NO acronyms, do NOT repeat the provided MeSH headings or PICO tags verbatim.
    - populationInclusion (5-180 words) and populationExclusion (0-180 words): MANDATORY PRIORITY RULE - faithfully translate P into populationInclusion, and ALWAYS extract, translate into English, and place in populationExclusion (or interventionExclusion if it excludes a therapy/exposure) EVERY explicit exclusion clause expressed in Population (P) via negation markers ("hors", "sauf", "excluant", "à l'exclusion de", "sans", "excluding", "except", "without", including parenthetical exclusions such as "(hors insuffisance rénale sévère)") OR present in Formal Exclusions (NOT). NEVER drop an exclusion from P or NOT, and NEVER invent extra exclusions absent from P or NOT.
    - interventionInclusion / interventionExclusion / comparatorInclusion / comparatorExclusion (0-180 words each): faithful to I and C only. Whenever Comparator (C) specifies any comparator, control, placebo, usual care, or reference/unexposed group (including in PECO reviews), translate it faithfully into English in comparatorInclusion. Return "" in comparatorInclusion ONLY if Comparator (C) is empty ("None specified") or explicitly states that there is no comparator. Return "" in Exclusion fields when no specific exclusion is stated.
@@ -705,13 +806,22 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - additionalOutcomes (0-300 words): when picoInputs.o lists multiple distinct outcomes (e.g., separated by commas, semicolons, or "et"/"and"), you MUST translate and list ALL remaining explicit outcomes from picoInputs.o here so ZERO stated outcomes are dropped. NEVER invent outcomes absent from picoInputs.o. Return "" ONLY if picoInputs.o specifies a single outcome.
 5. Respond ONLY with valid JSON matching the strict schema.`;
 
+  const comparatorQueryNote =
+    !activeResolved.isCActive && deterministic.section2.hasComparator
+      ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+      : `active in search query: ${activeResolved.isCActive}`;
+  const outcomeQueryNote =
+    !activeResolved.isOActive && Boolean(activeResolved.o)
+      ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+      : `active in search query: ${activeResolved.isOActive}`;
+
   const prompt = `INPUT PROTOCOL DATA (from MeSHcraft Studio):
 - Review type / framework: "${deterministic.section1.reviewType}"
-- Population (P): "${(picoInputs.p || '').trim() || 'Not specified'}"
-- Intervention / Exposure (I/E): "${(picoInputs.i || '').trim() || 'Not specified'}"
-- Comparator (C): "${(picoInputs.c || '').trim() || 'None specified'}" (active in search query: ${Boolean(settings?.activePico?.c)})
-- Outcome (O): "${outcomeInputForPrompt}" (active in search query: ${Boolean(settings?.activePico?.o ?? true)})
-- Formal Exclusions (NOT): "${(picoInputs.not || '').trim() || 'None specified'}"
+- Population (P): "${activeResolved.p || 'Not specified'}"
+- Intervention / Exposure (I/E): "${activeResolved.i || 'Not specified'}"
+- Comparator (C): "${activeResolved.c || 'None specified'}" (${comparatorQueryNote})
+- Outcome (O): "${outcomeInputForPrompt}" (${outcomeQueryNote})
+- Formal Exclusions (NOT): "${activeResolved.not || 'None specified'}" (active in search query: ${activeResolved.isNotActive})
 ${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (preserve every explicit population or clinical exclusion clause found here in populationExclusion / interventionExclusion): ${JSON.stringify(params.rawClinicalQuestion.trim())}\n` : ''}- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
 - Validated HeTOP/NCBI Intervention tags (I): ${JSON.stringify(deterministic.section2.defaultInterventionTags)}
 - Validated HeTOP/NCBI Comparator tags (C): ${JSON.stringify(deterministic.section2.defaultComparatorTags)}
@@ -896,6 +1006,9 @@ export function exportProsperoMarkdown(
     '## Section 6 - Searching and screening',
     `- **Published studies**: ${deterministic.section6.unpublishedStudies.join(' ; ')} (${deterministic.section6.unpublishedOptionalNote})`,
     `- **Main sources**: ${deterministic.section6.mainSources.join(', ') || '[None]'}`,
+    ...(deterministic.section6.searchStrategyCaveats.length > 0
+      ? [`- **Database translation notes**: ${deterministic.section6.searchStrategyCaveats.join(' | ')}`]
+      : []),
     `- **Language restrictions**: ${deterministic.section6.languageRestrictions}`,
     `- **Date restrictions**: ${deterministic.section6.dateRestrictions}`,
     `- **Link to search strategy**: ${deterministic.section6.linkToSearchStrategy}`,

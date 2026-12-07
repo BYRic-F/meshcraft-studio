@@ -649,7 +649,9 @@ describe('Lot 8 — Expansion pharmacologique déterministe (ANSM/BDPM × NLM Me
       );
       expect(getActivePharmaExpansionForClass(blocks[1], cls.meshUi)).toEqual({
         terms: [],
-        customTerms: []
+        internationalTerms: [],
+        customTerms: [],
+        scope: 'FR_BDPM'
       });
       built = buildQuerySyntax(blocks, { approach: 'pico', strategy: 'balanced', useTruncation: true });
       expect(built.pubmedQuery).not.toContain('"adalimumab"[tiab]');

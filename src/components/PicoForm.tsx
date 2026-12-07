@@ -169,19 +169,13 @@ export default function PicoForm({
     setNlpError(null);
     if (sample === 'fasting') {
       setFrameworkMode('pico');
-      setRawNlpText(
-        "Évaluation de l'effet du jeûne intermittent sans restriction calorique prescrite sur la perte de poids et l'IMC chez les adultes en surpoids ou obésité, comparé à une alimentation habituelle. Exclusion du diabète de type 1."
-      );
+      setRawNlpText(t.step1.sampleFastingText);
     } else if (sample === 'sglt2') {
       setFrameworkMode('pico');
-      setRawNlpText(
-        "Chez les adultes atteints de diabète de type 2 et d'insuffisance rénale chronique, évaluation des inhibiteurs du SGLT2 (empagliflozine, dapagliflozine) comparés au placebo sur la mortalité cardiovasculaire et l'hospitalisation pour insuffisance cardiaque."
-      );
+      setRawNlpText(t.step1.sampleSglt2Text);
     } else {
       setFrameworkMode('peco');
-      setRawNlpText(
-        "Le syndrome parkinsonien médicamenteux peut conduire à une erreur diagnostique, à une cascade de prescriptions et à une perte fonctionnelle. La revue vise à produire une synthèse utile au médecin généraliste, centrée sur les médicaments encore commercialisés en France, en distinguant estimation du risque, signal de pharmacovigilance et observation clinique. Chez l’adulte, quels médicaments actuellement commercialisés en France et utilisés en soins primaires sont associés à la survenue d’un syndrome parkinsonien, avec quelle ampleur du risque et quel niveau de certitude des preuves publiées entre le 29 octobre 2006 et le 28 octobre 2026 ?"
-      );
+      setRawNlpText(t.step1.sampleParkinsonText);
     }
   };
 

@@ -13,6 +13,10 @@ export interface TranslationDictionary {
     readonly step2Short: string;
     readonly step3Short: string;
     readonly step4Short: string;
+    readonly picoStaleBannerTitle: string;
+    readonly picoStaleBannerDesc: string;
+    readonly picoStaleRegenerateBtn: string;
+    readonly picoStaleStepBlockedTitle: string;
   };
   readonly step1: {
     readonly badge: string;
@@ -47,6 +51,9 @@ export interface TranslationDictionary {
     readonly sampleFasting: string;
     readonly sampleSglt2: string;
     readonly sampleParkinson: string;
+    readonly sampleFastingText: string;
+    readonly sampleSglt2Text: string;
+    readonly sampleParkinsonText: string;
     readonly expertRefinementTitle: string;
     readonly expertActiveSingle: string;
     readonly expertActivePlural: string;
@@ -141,6 +148,13 @@ export interface TranslationDictionary {
     readonly savedBtn: string;
     readonly pharmaDrawerTitle: string;
     readonly pharmaCytokineDrawerTitle: string;
+    readonly pharmaAtc4DrawerTitle: string;
+    readonly pharmaFranceScopeBannerTitle: string;
+    readonly pharmaFranceScopeBannerHint: string;
+    readonly pharmaIntlScopeBannerTitle: string;
+    readonly pharmaIncludeInternationalToggle: string;
+    readonly pharmaOutsideFranceBadge: string;
+    readonly pharmaExcludedSuperclassNotice: string;
     readonly pharmaSelectedSummary: string;
     readonly pharmaSelectAllBtn: string;
     readonly pharmaClearAllBtn: string;
@@ -150,9 +164,16 @@ export interface TranslationDictionary {
     readonly pharmaCustomInputPlaceholder: string;
     readonly pharmaCustomAddBtn: string;
     readonly pharmaSnapshotTraceBadge: string;
+    readonly pharmaSnapshotTraceIntlBadge: string;
     readonly pharmaSnapshotStaleWarning: string;
     readonly pharmaScopeHint: string;
     readonly applyEditedQueryBtn: string;
+    readonly pubmedCountStaleBadge: string;
+    readonly pubmedRecountingBeforeStep3: string;
+    readonly pubmedRecountRequiredForStep3: string;
+    readonly pubmedRecountRequiredForAudit: string;
+    readonly step3BlockedRecountHint: string;
+    readonly refineDefaultChangesSummary: string;
     readonly rerunAiAuditBtn: string;
     readonly rerunningAiAuditBtn: string;
     readonly aiAuditStaleHint: string;
@@ -233,6 +254,9 @@ export interface TranslationDictionary {
     readonly multiBaseImportEmpty: string;
     readonly multiBaseImportDuplicate: string;
     readonly multiBaseImportSuccess: string;
+    readonly importFileTooLargeError: string;
+    readonly screeningBatchErrorFallback: string;
+    readonly screeningBatchPartialPending: string;
     readonly sourceAllLabel: string;
     readonly sourcePubmedLabel: string;
     readonly sourceEmbaseLabel: string;
@@ -322,6 +346,9 @@ export interface TranslationDictionary {
     readonly robLevelUnassessed: string;
     readonly robLevelNa: string;
     readonly robNaNote: string;
+    readonly robReviewNaNote: string;
+    readonly robManualJustification: string;
+    readonly robManualEvaluator: string;
     readonly designRctTag: string;
     readonly designReviewTag: string;
     readonly designObsTag: string;
@@ -341,6 +368,7 @@ export interface TranslationDictionary {
     readonly reportMatrixMoreRows: string;
     readonly reportMatrixOpenTabBtn: string;
     readonly reportMatrixEmptyNote: string;
+    readonly reportMatrixMarkdownHeading: string;
     readonly copyReportBtn: string;
     readonly downloadReportBtn: string;
     readonly backToStep3: string;
@@ -393,6 +421,7 @@ export interface TranslationDictionary {
     readonly savedFeedback: string;
     readonly importJsonBtn: string;
     readonly importSuccessFeedback: string;
+    readonly importFileTooLargeError: string;
     readonly newReviewBtn: string;
     readonly confirmNewReviewText: string;
     readonly confirmNewReviewApply: string;
@@ -511,7 +540,11 @@ export const frDictionary: TranslationDictionary = {
     step1Short: 'Question & PICO',
     step2Short: 'MeSH & Équations',
     step3Short: 'Sélection & Rayyan',
-    step4Short: 'Synthèse & Thèse'
+    step4Short: 'Synthèse & Thèse',
+    picoStaleBannerTitle: 'Cadrage PICO modifié',
+    picoStaleBannerDesc: 'Cadrage PICO modifié — régénérez l\'équation pour mettre à jour les résultats et accéder aux Étapes 2 à 4.',
+    picoStaleRegenerateBtn: 'Régénérer l\'équation',
+    picoStaleStepBlockedTitle: 'Cadrage PICO modifié : régénérez l\'équation à l\'Étape 1 pour continuer'
   },
   step1: {
     badge: 'Étape 1 sur 4 · Cadrage Clinique',
@@ -546,6 +579,9 @@ export const frDictionary: TranslationDictionary = {
     sampleFasting: 'Exemple : Jeûne intermittent',
     sampleSglt2: 'Exemple : Inhibiteurs SGLT2',
     sampleParkinson: 'Exemple : Parkinsonisme médicamenteux (PECO)',
+    sampleFastingText: "Évaluation de l'effet du jeûne intermittent sans restriction calorique prescrite sur la perte de poids et l'IMC chez les adultes en surpoids ou obésité, comparé à une alimentation habituelle. Exclusion du diabète de type 1.",
+    sampleSglt2Text: "Chez les adultes atteints de diabète de type 2 et d'insuffisance rénale chronique, évaluation des inhibiteurs du SGLT2 (empagliflozine, dapagliflozine) comparés au placebo sur la mortalité cardiovasculaire et l'hospitalisation pour insuffisance cardiaque.",
+    sampleParkinsonText: "Le syndrome parkinsonien médicamenteux peut conduire à une erreur diagnostique, à une cascade de prescriptions et à une perte fonctionnelle. La revue vise à produire une synthèse utile au médecin généraliste, centrée sur les médicaments encore commercialisés en France, en distinguant estimation du risque, signal de pharmacovigilance et observation clinique. Chez l'adulte, quels médicaments actuellement commercialisés en France et utilisés en soins primaires sont associés à la survenue d'un syndrome parkinsonien, avec quelle ampleur du risque et quel niveau de certitude des preuves publiées entre le 29 octobre 2006 et le 28 octobre 2026 ?",
     expertRefinementTitle: 'Affinage expert (optionnel)',
     expertActiveSingle: 'filtre actif',
     expertActivePlural: 'filtres actifs',
@@ -657,6 +693,13 @@ export const frDictionary: TranslationDictionary = {
     savedBtn: 'Sauvegardé',
     pharmaDrawerTitle: 'DCI commercialisées en France (ANSM/BDPM)',
     pharmaCytokineDrawerTitle: 'Inhibiteurs de cette cible (L04AC) commercialisés en France',
+    pharmaAtc4DrawerTitle: 'DCI de la sous-classe {label} ({atc4})',
+    pharmaFranceScopeBannerTitle: 'Périmètre France uniquement (ANSM / BDPM)',
+    pharmaFranceScopeBannerHint: 'Pour une revue internationale, activez les DCI hors France (OMS ATC) ci-dessous ou vérifiez les molécules absentes du marché français.',
+    pharmaIntlScopeBannerTitle: 'Périmètre étendu : France (ANSM/BDPM) + International (OMS ATC)',
+    pharmaIncludeInternationalToggle: 'Inclure DCI hors France (OMS ATC) ({count})',
+    pharmaOutsideFranceBadge: 'Hors marché FR',
+    pharmaExcludedSuperclassNotice: 'Classe trop large ({label}, > 35 DCI — {count} DCI recensées) : affinez en sous-classe thérapeutique pour l\'expansion DCI.',
     pharmaSelectedSummary: '{selected} / {total} sélectionnées',
     pharmaSelectAllBtn: 'Tout sélectionner',
     pharmaClearAllBtn: 'Tout décocher',
@@ -666,9 +709,16 @@ export const frDictionary: TranslationDictionary = {
     pharmaCustomInputPlaceholder: 'Ajouter une DCI hors France (anglais, ex. edoxaban)...',
     pharmaCustomAddBtn: '+ Ajouter',
     pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + OMS ATC · {month}',
     pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
     pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
     applyEditedQueryBtn: 'Recalculer le volume PubMed',
+    pubmedCountStaleBadge: 'Volume à recalculer',
+    pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
+    pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
+    pubmedRecountRequiredForAudit: 'Le volume PubMed doit être recalculé pour l\'équation modifiée avant de relancer l\'audit IA.',
+    step3BlockedRecountHint: 'Équation PubMed modifiée : recalculez le volume PubMed avant de passer à la sélection des études.',
+    refineDefaultChangesSummary: 'Ajustement des paramètres/axes actifs',
     rerunAiAuditBtn: 'Relancer l\'audit IA',
     rerunningAiAuditBtn: 'Audit IA en cours...',
     aiAuditStaleHint: 'Équation modifiée depuis le dernier audit qualitatif IA.',
@@ -756,7 +806,10 @@ export const frDictionary: TranslationDictionary = {
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL ou Embase (déduplication automatique par fusion)',
     multiBaseImportEmpty: 'Aucune notice RIS exploitable détectée dans {file}.',
     multiBaseImportDuplicate: 'Fichier déjà importé dans ce corpus (aucun doublon ajouté).',
-    multiBaseImportSuccess: '{added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s) depuis {source}.',
+    multiBaseImportSuccess: 'Dernier import ({source}) : {added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s).',
+    importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
+    screeningBatchErrorFallback: 'Erreur de dépouillement IA.',
+    screeningBatchPartialPending: '{n} notice(s) restée(s) en attente — les autres lots ont été enregistrés.',
     sourceAllLabel: 'Toutes sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -766,8 +819,8 @@ export const frDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Registres d\'essais',
     trialRegistryBadge: 'Registre d\'essai',
     trialRegistryAuthorsFallback: 'Enregistrement de protocole (registre)',
-    dedupDuplicateSingular: 'doublon retiré',
-    dedupDuplicatePlural: 'doublons retirés',
+    dedupDuplicateSingular: 'doublon retiré (cumulé)',
+    dedupDuplicatePlural: 'doublons retirés (cumulés)',
     dedupSummaryBanner: '{total} identifiées → {dups} → {unique} uniques',
     dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques'
   },
@@ -846,6 +899,9 @@ export const frDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Non évalué',
     robLevelNa: 'Hors grille (N/A)',
     robNaNote: 'Format hors grille d\'évaluation des biais (revue narrative, recommandation ou autre).',
+    robReviewNaNote: 'Revue systématique / méta-analyse : hors grille RoB 2 — évaluation requise via AMSTAR 2 sur texte intégral.',
+    robManualJustification: 'Évaluation ajustée manuellement par le lecteur.',
+    robManualEvaluator: 'Manuel',
     designRctTag: 'ECR (RoB 2)',
     designReviewTag: 'Revue syst. (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
@@ -865,6 +921,7 @@ export const frDictionary: TranslationDictionary = {
     reportMatrixMoreRows: '+ {n} autre(s) étude(s) incluse(s) dans l\'export complet (.md)',
     reportMatrixOpenTabBtn: 'Voir la matrice complète',
     reportMatrixEmptyNote: 'Aucune étude retenue dans le périmètre actuel (aucun tableau joint).',
+    reportMatrixMarkdownHeading: '## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES',
     copyReportBtn: 'Copier le chapitre',
     downloadReportBtn: 'Télécharger (.md)',
     backToStep3: 'Retour à la sélection des articles'
@@ -917,6 +974,7 @@ export const frDictionary: TranslationDictionary = {
     savedFeedback: 'Revue sauvegardée localement.',
     importJsonBtn: 'Importer (.json)',
     importSuccessFeedback: 'Revue importée et restaurée avec succès.',
+    importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
     newReviewBtn: 'Nouvelle revue',
     confirmNewReviewText: 'Réinitialiser la session en cours pour démarrer une nouvelle revue ?',
     confirmNewReviewApply: 'Réinitialiser',
@@ -1035,7 +1093,11 @@ export const enDictionary: TranslationDictionary = {
     step1Short: 'Clinical PICO',
     step2Short: 'MeSH & Queries',
     step3Short: 'Screening & Rayyan',
-    step4Short: 'PRISMA & Matrix'
+    step4Short: 'PRISMA & Matrix',
+    picoStaleBannerTitle: 'PICO framing modified',
+    picoStaleBannerDesc: 'PICO framing modified — regenerate the query to update results and access Steps 2 to 4.',
+    picoStaleRegenerateBtn: 'Regenerate query',
+    picoStaleStepBlockedTitle: 'PICO framing modified: regenerate the query in Step 1 to continue'
   },
   step1: {
     badge: 'Step 1 of 4 · Clinical Framing',
@@ -1070,6 +1132,9 @@ export const enDictionary: TranslationDictionary = {
     sampleFasting: 'Sample: Intermittent Fasting',
     sampleSglt2: 'Sample: SGLT2 Inhibitors',
     sampleParkinson: 'Sample: Drug-Induced Parkinsonism (PECO)',
+    sampleFastingText: 'Evaluation of the effect of intermittent fasting without prescribed caloric restriction on weight loss and BMI in adults with overweight or obesity, compared with usual diet. Excluding type 1 diabetes.',
+    sampleSglt2Text: 'In adults with type 2 diabetes and chronic kidney disease, evaluation of SGLT2 inhibitors (empagliflozin, dapagliflozin) compared with placebo on cardiovascular mortality and heart failure hospitalization.',
+    sampleParkinsonText: 'Drug-induced parkinsonism can lead to diagnostic error, prescribing cascades, and functional decline. In adults in primary care, which medications currently marketed in France are associated with secondary parkinsonism, with what magnitude of risk and certainty of evidence published between October 29, 2006 and October 28, 2026?',
     expertRefinementTitle: 'Expert refinement (optional)',
     expertActiveSingle: 'active filter',
     expertActivePlural: 'active filters',
@@ -1181,6 +1246,13 @@ export const enDictionary: TranslationDictionary = {
     savedBtn: 'Saved',
     pharmaDrawerTitle: 'INNs marketed in France (ANSM/BDPM)',
     pharmaCytokineDrawerTitle: 'Inhibitors of this target (L04AC) marketed in France',
+    pharmaAtc4DrawerTitle: 'INNs in subclass {label} ({atc4})',
+    pharmaFranceScopeBannerTitle: 'France market scope only (ANSM / BDPM)',
+    pharmaFranceScopeBannerHint: 'For an international review, enable non-France INNs (WHO ATC) below or check molecules not marketed in France.',
+    pharmaIntlScopeBannerTitle: 'Extended scope: France (ANSM/BDPM) + International (WHO ATC)',
+    pharmaIncludeInternationalToggle: 'Include non-France INNs (WHO ATC) ({count})',
+    pharmaOutsideFranceBadge: 'Outside FR market',
+    pharmaExcludedSuperclassNotice: 'Class too broad ({label}, > 35 INNs — {count} INNs found): narrow to a therapeutic subclass to enable INN expansion.',
     pharmaSelectedSummary: '{selected} / {total} selected',
     pharmaSelectAllBtn: 'Select all',
     pharmaClearAllBtn: 'Clear all',
@@ -1190,9 +1262,16 @@ export const enDictionary: TranslationDictionary = {
     pharmaCustomInputPlaceholder: 'Add an INN outside France (English, e.g. edoxaban)...',
     pharmaCustomAddBtn: '+ Add',
     pharmaSnapshotTraceBadge: 'ANSM/BDPM · {month}',
+    pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + WHO ATC · {month}',
     pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
     pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
     applyEditedQueryBtn: 'Recalculate PubMed volume',
+    pubmedCountStaleBadge: 'Count out of date',
+    pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
+    pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',
+    pubmedRecountRequiredForAudit: 'PubMed volume must be recalculated for the modified query before re-running the AI audit.',
+    step3BlockedRecountHint: 'PubMed query modified: recalculate PubMed volume before proceeding to study screening.',
+    refineDefaultChangesSummary: 'Adjustment of active axes or search settings',
     rerunAiAuditBtn: 'Re-run AI audit',
     rerunningAiAuditBtn: 'Running AI audit...',
     aiAuditStaleHint: 'Query modified since the last AI qualitative audit.',
@@ -1280,7 +1359,10 @@ export const enDictionary: TranslationDictionary = {
     multiBaseImportHint: 'Cochrane Reviews, CENTRAL or Embase (automatic merge deduplication)',
     multiBaseImportEmpty: 'No valid RIS records found in {file}.',
     multiBaseImportDuplicate: 'File already imported in this corpus (no duplicates added).',
-    multiBaseImportSuccess: 'Added {added} new record(s) and merged {merged} duplicate(s) from {source}.',
+    multiBaseImportSuccess: 'Latest import ({source}): {added} new record(s) added and {merged} duplicate(s) merged.',
+    importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
+    screeningBatchErrorFallback: 'AI screening error.',
+    screeningBatchPartialPending: '{n} record(s) remained pending — other batches were saved.',
     sourceAllLabel: 'All sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -1290,8 +1372,8 @@ export const enDictionary: TranslationDictionary = {
     trialRegistryFilterLabel: 'Trial registries',
     trialRegistryBadge: 'Trial registry',
     trialRegistryAuthorsFallback: 'Trial registry record (protocol)',
-    dedupDuplicateSingular: 'duplicate removed',
-    dedupDuplicatePlural: 'duplicates removed',
+    dedupDuplicateSingular: 'duplicate removed (total)',
+    dedupDuplicatePlural: 'duplicates removed (total)',
     dedupSummaryBanner: '{total} identified → {dups} → {unique} unique',
     dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique'
   },
@@ -1370,6 +1452,9 @@ export const enDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Unassessed',
     robLevelNa: 'Not applicable (N/A)',
     robNaNote: 'Format outside bias appraisal checklists (narrative review, guideline or other).',
+    robReviewNaNote: 'Systematic review / meta-analysis: outside RoB 2 checklist — appraisal required via AMSTAR 2 on full text.',
+    robManualJustification: 'Appraisal manually adjusted by reviewer.',
+    robManualEvaluator: 'Manual',
     designRctTag: 'RCT (RoB 2)',
     designReviewTag: 'Syst. review (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
@@ -1389,6 +1474,7 @@ export const enDictionary: TranslationDictionary = {
     reportMatrixMoreRows: '+ {n} more study(ies) included in the full export (.md)',
     reportMatrixOpenTabBtn: 'Open full matrix',
     reportMatrixEmptyNote: 'No studies retained in the current scope (no table attached).',
+    reportMatrixMarkdownHeading: '## INCLUDED STUDIES SYNTHESIS MATRIX',
     copyReportBtn: 'Copy section',
     downloadReportBtn: 'Download (.md)',
     backToStep3: 'Back to study selection'
@@ -1441,6 +1527,7 @@ export const enDictionary: TranslationDictionary = {
     savedFeedback: 'Review saved locally.',
     importJsonBtn: 'Import (.json)',
     importSuccessFeedback: 'Review imported and restored successfully.',
+    importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
     newReviewBtn: 'New review',
     confirmNewReviewText: 'Reset the current session to start a new review?',
     confirmNewReviewApply: 'Reset',

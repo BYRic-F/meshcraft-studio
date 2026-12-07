@@ -37,6 +37,39 @@ const DB_VERSION = 1;
 const STORE_NAME = 'reviews';
 export const ACTIVE_DRAFT_ID = '__active_draft__';
 
+export const MAX_IMPORT_FILE_SIZE_MB = 25;
+export const MAX_IMPORT_FILE_SIZE_BYTES = MAX_IMPORT_FILE_SIZE_MB * 1024 * 1024;
+
+export type ImportFileSizeCheck =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly fileName: string;
+      readonly actualSizeMb: string;
+      readonly maxSizeMb: number;
+    };
+
+/**
+ * Vérifie que la taille d'un fichier importé (`.json`, `.ris`, `.nbib`, `.csv`, `.txt`)
+ * respecte le plafond de sécurité avant tout chargement en mémoire via `file.text()`.
+ */
+export function validateImportFileSize(
+  file: { readonly name: string; readonly size: number },
+  maxBytes: number = MAX_IMPORT_FILE_SIZE_BYTES
+): ImportFileSizeCheck {
+  if (typeof file.size === 'number' && Number.isFinite(file.size) && file.size > maxBytes) {
+    const actualSizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    const maxSizeMb = Math.round(maxBytes / (1024 * 1024));
+    return {
+      ok: false,
+      fileName: file.name || 'fichier',
+      actualSizeMb,
+      maxSizeMb
+    };
+  }
+  return { ok: true };
+}
+
 export type ReviewWizardStep = 1 | 2 | 3 | 4;
 
 export interface SavedReviewSummary {
@@ -54,6 +87,8 @@ export interface SavedReviewResultData {
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
+  readonly lastCountedPubMedQuery?: string;
+  readonly picoFingerprint?: string;
   readonly liveResult: PubMedResponse;
   readonly critiqueReport: CritiqueReport;
   readonly usedFallback?: boolean;

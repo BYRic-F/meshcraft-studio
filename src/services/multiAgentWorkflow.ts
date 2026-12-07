@@ -23,16 +23,20 @@ import {
   StructuredAxis,
   CompiledAxisInventory,
   ConceptGroup,
+  InnClassExpansionEntry,
   InnExpansionMeta,
   QueryPatchProposal,
-  PatchApplicationResult
+  PatchApplicationResult,
+  getNormalizedInnExpansionsByClass,
+  summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
 import {
   applyQueryPatchTransaction,
-  reconcileGroupFreeTermsWithPharmaClass,
+  reconcileGroupFreeTermsWithPharmaClasses,
   resolveDirtyGroupsIncrementalWithMetadata
 } from './queryPatchEngine';
 import {
+  lookupPharmaClassesForBlock,
   lookupPharmaClassesForDescriptors,
   shouldOfferPharmaExpansionForClass,
   type PharmaClassLookupResult
@@ -42,6 +46,7 @@ import {
   aiNormalizePicoConcepts,
   aiAuditAndCritiqueQuery,
   AxisMeshResolutionSummary,
+  DEFAULT_REASONING_MODEL,
   PreviousAuditContext,
   ClinicalPicoExtractionResult,
   PicoSemanticQualifications,
@@ -110,6 +115,7 @@ export interface MappedBlock {
   entryTerms: string[];
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: InnExpansionMeta;
+  readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
   truncationTerms?: string[];
   selectedQualifiers?: string[];
   allowedSubheadings?: string[];
@@ -269,6 +275,8 @@ export interface PipelineExecutionResult {
   readonly pubmedQuery: string;
   readonly embaseQuery: string;
   readonly cochraneQuery: string;
+  readonly lastCountedPubMedQuery?: string;
+  readonly picoFingerprint?: string;
   readonly mappedBlocks: MappedBlock[];
   readonly structuredAxes: StructuredAxis[];
   readonly compiledInventory: CompiledAxisInventory[];
@@ -276,6 +284,222 @@ export interface PipelineExecutionResult {
   readonly liveResult: Awaited<ReturnType<typeof queryPubMedLive>>;
   readonly usedFallback: boolean;
   readonly critiqueReport: CritiqueReport;
+}
+
+export interface LocalQuerySyncPayload {
+  readonly mappedBlocks: MappedBlock[];
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+  readonly compiledInventory?: CompiledAxisInventory[];
+}
+
+/**
+ * Construit une copie complète et normalisée des paramètres de compilation pipeline
+ * en préservant explicitement `approach` et toutes les options actives.
+ */
+export function buildEffectivePipelineSettings(settings?: PipelineSettings): PipelineSettings {
+  return {
+    ...(settings?.approach ? { approach: settings.approach } : {}),
+    strategy: settings?.strategy ?? 'balanced',
+    useTruncation: settings?.useTruncation ?? true,
+    ...(settings?.noExplode !== undefined ? { noExplode: settings.noExplode } : {}),
+    ...(settings?.filters ? { filters: [...settings.filters] } : {}),
+    ...(settings?.qualifiers ? { qualifiers: [...settings.qualifiers] } : {}),
+    ...(settings?.dateRange ? { dateRange: { ...settings.dateRange } } : {}),
+    ...(settings?.activePico ? { activePico: { ...settings.activePico } } : {}),
+    ...(settings?.qualifications ? { qualifications: { ...settings.qualifications } } : {}),
+    ...(settings?.screeningMode ? { screeningMode: settings.screeningMode } : {})
+  };
+}
+
+/**
+ * Calcule une empreinte déterministe du cadrage PICO/PECO et des paramètres de recherche
+ * utilisés lors de la génération, afin de détecter toute désynchronisation Étape 1 → Étapes 2–4.
+ */
+export function computePicoGenerationFingerprint(
+  picoInputs: PicoInputs,
+  settings?: PipelineSettings
+): string {
+  const active = settings?.activePico;
+  const normalizedActive = active
+    ? {
+        p: Boolean(active.p),
+        i: Boolean(active.i),
+        c: Boolean(active.c),
+        o: Boolean(active.o),
+        not: Boolean(active.not)
+      }
+    : { p: true, i: true, c: false, o: true, not: false };
+
+  const normalizedFilters = Array.from(new Set((settings?.filters ?? []).map((f) => f.trim()))).sort();
+  const normalizedQualifiers = Array.from(
+    new Set((settings?.qualifiers ?? []).map((q) => q.trim()))
+  ).sort();
+
+  const dr = settings?.dateRange;
+  const normalizedDateRange = {
+    enabled: Boolean(dr?.enabled),
+    startYear: String(dr?.startYear ?? '').trim(),
+    endYear: String(dr?.endYear ?? '').trim(),
+    startDate: (dr?.startDate || '').trim(),
+    endDate: (dr?.endDate || '').trim()
+  };
+
+  return JSON.stringify({
+    p: (picoInputs.p || '').trim(),
+    i: (picoInputs.i || '').trim(),
+    c: (picoInputs.c || '').trim(),
+    o: (picoInputs.o || '').trim(),
+    not: (picoInputs.not || '').trim(),
+    activePico: normalizedActive,
+    approach: settings?.approach ?? 'pico',
+    strategy: settings?.strategy ?? 'balanced',
+    useTruncation: settings?.useTruncation !== false,
+    noExplode: Boolean(settings?.noExplode),
+    filters: normalizedFilters,
+    qualifiers: normalizedQualifiers,
+    dateRange: normalizedDateRange
+  });
+}
+
+/**
+ * Source de vérité unique pour savoir si le volume PubMed affiché est périmé par rapport
+ * à l'équation PubMed actuellement active.
+ */
+export function isPubMedCountStaleForResult(
+  resultData: Pick<PipelineExecutionResult, 'pubmedQuery' | 'lastCountedPubMedQuery'> | null | undefined
+): boolean {
+  const currentQuery = (resultData?.pubmedQuery || '').trim();
+  if (!currentQuery) return false;
+  const countedQuery = (resultData?.lastCountedPubMedQuery || '').trim();
+  return currentQuery !== countedQuery;
+}
+
+export interface WizardStepAccessState {
+  readonly hasResults: boolean;
+  readonly isGenerating: boolean;
+  readonly isPicoStale: boolean;
+  readonly isPubMedCountStale: boolean;
+  readonly isUpdatingQuery: boolean;
+  readonly isRefiningAudit?: boolean;
+  readonly currentStep?: 1 | 2 | 3 | 4;
+}
+
+/**
+ * Règle canonique d'accessibilité des 4 étapes du parcours :
+ * - Étape 1 : toujours accessible hors génération / affinage en cours.
+ * - Étape 2 : accessible dès que des résultats existent et que le PICO n'est pas périmé.
+ * - Étapes 3 et 4 : verrouillées tant que le volume PubMed est périmé (`isPubMedCountStale`)
+ *   ou qu'un recomptage est en cours (`isUpdatingQuery`), sans jamais déclencher de recomptage silencieux.
+ */
+export function canAccessWizardStep(
+  targetStep: 1 | 2 | 3 | 4,
+  state: WizardStepAccessState
+): boolean {
+  if (state.isGenerating) {
+    return targetStep === 1 && state.currentStep === 1;
+  }
+  if (state.isRefiningAudit) {
+    return false;
+  }
+  if (targetStep === 1) {
+    return true;
+  }
+  if (!state.hasResults || state.isPicoStale) {
+    return false;
+  }
+  if (targetStep === 2) {
+    return true;
+  }
+  return !state.isPubMedCountStale && !state.isUpdatingQuery;
+}
+
+/**
+ * Recompile localement et de manière purement synchrone (zéro appel réseau) les équations multi-bases
+ * après une édition de bloc (ajout/retrait de synonyme, bascule :NoExp / [Majr], tiroir DCI).
+ */
+export function recompileBlockMutation(
+  blocks: readonly MappedBlock[],
+  settings?: PipelineSettings
+): {
+  readonly mappedBlocks: MappedBlock[];
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+  readonly compiledInventory: CompiledAxisInventory[];
+} {
+  const mutableBlocks = [...blocks];
+  const effectiveSettings = buildEffectivePipelineSettings(settings);
+  const rebuilt = buildQuerySyntax(mutableBlocks, effectiveSettings);
+  return {
+    mappedBlocks: mutableBlocks,
+    pubmedQuery: rebuilt.pubmedQuery,
+    embaseQuery: rebuilt.embaseQuery,
+    cochraneQuery: rebuilt.cochraneQuery,
+    compiledInventory: rebuilt.compiledInventory
+  };
+}
+
+/**
+ * Applique une mutation locale d'équation/blocs sur `resultData` :
+ * - met à jour `pubmedQuery` et les requêtes secondaires immédiatement,
+ * - ne touche jamais `lastCountedPubMedQuery` (seul `queryPubMedLive` réussi la met à jour),
+ * - invalide immédiatement les PMID/articles périmés (`liveResult.idList = []`, `articles = []`)
+ *   dès que `pubmedQuery` diverge de la dernière requête comptée.
+ */
+export function applyLocalQueryUpdateToResult(
+  prev: PipelineExecutionResult,
+  payload: LocalQuerySyncPayload
+): { readonly nextResult: PipelineExecutionResult; readonly pubmedChanged: boolean } {
+  const prevPubmed = (prev.pubmedQuery || '').trim();
+  const nextPubmed = payload.pubmedQuery.trim();
+  const pubmedChanged = prevPubmed !== nextPubmed;
+  const isStaleVsCounted = nextPubmed !== (prev.lastCountedPubMedQuery || '').trim();
+
+  const nextStructuredAxes = payload.mappedBlocks
+    .map((b) => b.structuredAxis)
+    .filter((axis): axis is StructuredAxis => Boolean(axis));
+
+  const nextLiveResult =
+    prev.liveResult && (pubmedChanged || isStaleVsCounted)
+      ? {
+          ...prev.liveResult,
+          idList: [],
+          articles: [],
+          stratifiedSample: undefined
+        }
+      : prev.liveResult;
+
+  const nextResult: PipelineExecutionResult = {
+    ...prev,
+    mappedBlocks: payload.mappedBlocks,
+    structuredAxes: nextStructuredAxes.length > 0 ? nextStructuredAxes : prev.structuredAxes,
+    compiledInventory: payload.compiledInventory ?? prev.compiledInventory,
+    pubmedQuery: payload.pubmedQuery,
+    embaseQuery: payload.embaseQuery,
+    cochraneQuery: payload.cochraneQuery,
+    liveResult: nextLiveResult
+  };
+
+  return { nextResult, pubmedChanged };
+}
+
+/**
+ * Calcule la valeur de `loadedQueryRef` lors d'un changement de session de revue (`reviewSessionId`).
+ * Réinitialise systématiquement à `''` lorsqu'aucun corpus hydraté n'est présent pour la nouvelle
+ * session, afin qu'une nouvelle revue partageant la même `pubmedQuery` ne reste jamais bloquée
+ * sur un corpus vide.
+ */
+export function resolveSessionLoadedQueryReset(
+  hydratedForQuery?: string,
+  loadedArticleCount = 0
+): string {
+  const trimmedHydrated = (hydratedForQuery || '').trim();
+  if (trimmedHydrated && loadedArticleCount > 0) {
+    return trimmedHydrated;
+  }
+  return '';
 }
 
 export async function runMultiAgentPipeline(
@@ -552,6 +776,8 @@ export async function runMultiAgentPipeline(
     pubmedQuery,
     embaseQuery,
     cochraneQuery,
+    lastCountedPubMedQuery: liveResult.error ? undefined : pubmedQuery,
+    picoFingerprint: computePicoGenerationFingerprint(picoInputs, settings),
     mappedBlocks: deduplicatedBlocks,
     structuredAxes,
     compiledInventory,
@@ -732,7 +958,7 @@ async function evaluateQueryPressAndAudit(params: {
 
   const sourceLabel =
     critiqueReport?.source === 'openai'
-      ? `OpenAI (${critiqueReport.evaluatorModel || 'gpt-4.1'})`
+      ? `OpenAI (${critiqueReport.evaluatorModel || DEFAULT_REASONING_MODEL})`
       : 'Contrôles PRESS';
 
   const statusText =
@@ -835,10 +1061,21 @@ function buildUpdatedMappedBlocksFromAxes(
       descriptors[0]?.meshId ||
       (groupsForSummary.some((g) => g.scrTerms.length > 0) ? 'Concept-SCR' : 'Concept-Libre');
 
-    const aggregatedExpandedInns = Array.from(
-      new Set(groupsForSummary.flatMap((g) => g.expandedInnTerms ?? []))
-    );
-    const firstGroupExpansionMeta = groupsForSummary.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+    const mergedByClass: Record<string, InnClassExpansionEntry> = {};
+    for (const g of groupsForSummary) {
+      const groupEntries = getNormalizedInnExpansionsByClass(g);
+      for (const [ui, entry] of Object.entries(groupEntries)) {
+        mergedByClass[ui] = entry;
+      }
+    }
+    const groupExpansionSummary = summarizeInnExpansionsByClass(mergedByClass);
+    const existingExpansionSummary =
+      !groupExpansionSummary.expandedInnTerms && existingBlock
+        ? summarizeInnExpansionsByClass(getNormalizedInnExpansionsByClass(existingBlock))
+        : {};
+    const effectiveExpansionSummary = groupExpansionSummary.expandedInnTerms
+      ? groupExpansionSummary
+      : existingExpansionSummary;
 
     updatedBlocks.push({
       picoType: axis.picoType,
@@ -847,16 +1084,15 @@ function buildUpdatedMappedBlocksFromAxes(
       meshId: primaryMeshId,
       descriptors,
       entryTerms,
-      ...(aggregatedExpandedInns.length > 0
-        ? { expandedInnTerms: aggregatedExpandedInns }
-        : existingBlock?.expandedInnTerms && existingBlock.expandedInnTerms.length > 0
-          ? { expandedInnTerms: [...existingBlock.expandedInnTerms] }
-          : {}),
-      ...(firstGroupExpansionMeta
-        ? { innExpansionMeta: firstGroupExpansionMeta }
-        : existingBlock?.innExpansionMeta
-          ? { innExpansionMeta: existingBlock.innExpansionMeta }
-          : {}),
+      ...(effectiveExpansionSummary.expandedInnTerms
+        ? { expandedInnTerms: effectiveExpansionSummary.expandedInnTerms }
+        : {}),
+      ...(effectiveExpansionSummary.innExpansionMeta
+        ? { innExpansionMeta: effectiveExpansionSummary.innExpansionMeta }
+        : {}),
+      ...(effectiveExpansionSummary.innExpansionsByClass
+        ? { innExpansionsByClass: effectiveExpansionSummary.innExpansionsByClass }
+        : {}),
       truncationTerms: existingBlock?.truncationTerms || [],
       selectedQualifiers: mergedQualifiers,
       allowedSubheadings: existingBlock?.allowedSubheadings || [],
@@ -893,7 +1129,7 @@ export async function applyIncrementalPatchPipeline(
 
   onStepProgress?.(2, 'running', 'Application du patch atomique & résolution incrémentale NLM...');
 
-  const pharmaClassesByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(
+  const pharmaClassesByGroupId = await resolveAllPharmaClassesByGroupIdFromBlocks(
     currentResult.mappedBlocks,
     settings.approach
   );
@@ -953,6 +1189,18 @@ export async function applyIncrementalPatchPipeline(
   const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
   const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
+  const enrichedPreviousAudit: PreviousAuditContext | undefined = settings.previousAudit
+    ? {
+        ...settings.previousAudit,
+        appliedOps: patchResult.appliedOps,
+        rejectedOps: patchResult.rejectedOps,
+        rolledBackGroupIds
+      }
+    : undefined;
+  const auditSettings: PipelineSettings = enrichedPreviousAudit
+    ? { ...settings, previousAudit: enrichedPreviousAudit }
+    : settings;
+
   const critiqueReport = await evaluateQueryPressAndAudit({
     pubmedQuery,
     embaseQuery,
@@ -964,7 +1212,7 @@ export async function applyIncrementalPatchPipeline(
     totalSynonyms,
     picoInputs,
     activeBlocks,
-    settings,
+    settings: auditSettings,
     activeUserAxes: deduplicatedBlocks.map((b) => ({ picoType: b.picoType, text: b.originalText })),
     onStepProgress
   });
@@ -974,6 +1222,8 @@ export async function applyIncrementalPatchPipeline(
       pubmedQuery,
       embaseQuery,
       cochraneQuery,
+      lastCountedPubMedQuery: liveResult.error ? undefined : pubmedQuery,
+      picoFingerprint: computePicoGenerationFingerprint(picoInputs, settings),
       mappedBlocks: deduplicatedBlocks,
       structuredAxes: finalStructuredAxes,
       compiledInventory,
@@ -1274,7 +1524,9 @@ function stripCollidingDescriptorsFromBlock(
     );
     const meshRemoved = filteredMesh.length !== g.meshDescriptors.length;
     const filteredFree = g.freeTermsEn.filter((t) => !isBareColliding(t));
-    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length) {
+    const broaderNorm = (g.broaderMeshRoot || '').trim().toLowerCase();
+    const broaderCollides = Boolean(broaderNorm && collidingNorms.has(broaderNorm));
+    if (!meshRemoved && filteredFree.length === g.freeTermsEn.length && !broaderCollides) {
       return g;
     }
     const nextState: 'mesh' | 'supplementary_concept' | 'free_text' =
@@ -1283,12 +1535,17 @@ function stripCollidingDescriptorsFromBlock(
         : g.scrTerms.length > 0
           ? 'supplementary_concept'
           : 'free_text';
-    return {
+    const updatedGroup: ConceptGroup = {
       ...g,
       meshDescriptors: filteredMesh,
       freeTermsEn: filteredFree,
-      resolutionState: nextState
+      resolutionState: nextState,
+      ...(broaderCollides ? { broaderMeshRoot: undefined } : {})
     };
+    if (broaderCollides) {
+      delete (updatedGroup as { broaderMeshRoot?: string }).broaderMeshRoot;
+    }
+    return updatedGroup;
   });
 
   return {
@@ -1638,6 +1895,15 @@ export function updateBlockPharmaExpansion(
         .filter((t) => t.length >= 2 && !t.includes(',') && !t.includes('*'))
     )
   );
+  const cleanInternational = meta?.internationalTerms
+    ? Array.from(
+        new Set(
+          meta.internationalTerms
+            .map((t) => t.trim().toLowerCase().replace(/\s+/g, ' '))
+            .filter((t) => t.length >= 2 && !t.includes(',') && !t.includes('*'))
+        )
+      )
+    : [];
   const cleanCustom = meta?.customTerms
     ? Array.from(
         new Set(
@@ -1648,21 +1914,35 @@ export function updateBlockPharmaExpansion(
       )
     : [];
 
+  const resolvedScope =
+    meta?.scope === 'INTL_ATC_MESH' || cleanInternational.length > 0 || cleanCustom.length > 0
+      ? 'INTL_ATC_MESH'
+      : 'FR_BDPM';
+
   const nextMeta: InnExpansionMeta | undefined =
     cleanTerms.length > 0 && meta
       ? {
           meshUi: normalizedUi,
-          scope: 'FR_BDPM',
+          scope: resolvedScope,
           generatedAt: meta.generatedAt,
+          ...(cleanInternational.length > 0 ? { internationalTerms: cleanInternational } : {}),
           ...(cleanCustom.length > 0 ? { customTerms: cleanCustom } : {})
         }
       : undefined;
 
   if (!block.structuredAxis || block.structuredAxis.groups.length === 0) {
+    const byClass = getNormalizedInnExpansionsByClass(block);
+    if (cleanTerms.length > 0 && nextMeta) {
+      byClass[normalizedUi] = { terms: cleanTerms, meta: nextMeta };
+    } else {
+      delete byClass[normalizedUi];
+    }
+    const summary = summarizeInnExpansionsByClass(byClass);
     const nextBlock: MappedBlock = {
       ...block,
-      ...(cleanTerms.length > 0 ? { expandedInnTerms: cleanTerms } : { expandedInnTerms: undefined }),
-      ...(nextMeta ? { innExpansionMeta: nextMeta } : { innExpansionMeta: undefined })
+      expandedInnTerms: summary.expandedInnTerms,
+      innExpansionMeta: summary.innExpansionMeta,
+      innExpansionsByClass: summary.innExpansionsByClass
     };
     return nextBlock;
   }
@@ -1689,7 +1969,7 @@ export function updateBlockPharmaExpansion(
 
   let targetIdx = block.structuredAxis.groups.findIndex(
     (g) =>
-      g.innExpansionMeta?.meshUi.trim().toUpperCase() === normalizedUi ||
+      Boolean(getNormalizedInnExpansionsByClass(g)[normalizedUi]) ||
       g.meshDescriptors.some((d) => matchingDescriptorNames.has(d.trim().toLowerCase()))
   );
   if (targetIdx < 0) {
@@ -1706,33 +1986,35 @@ export function updateBlockPharmaExpansion(
 
   const nextGroups = block.structuredAxis.groups.map((group, idx) => {
     if (idx !== targetIdx) return group;
+    const byClass = getNormalizedInnExpansionsByClass(group);
+    if (cleanTerms.length > 0 && nextMeta) {
+      byClass[normalizedUi] = { terms: cleanTerms, meta: nextMeta };
+    } else {
+      delete byClass[normalizedUi];
+    }
+    const summary = summarizeInnExpansionsByClass(byClass);
     const updatedGroup: ConceptGroup = {
       ...group,
-      ...(cleanTerms.length > 0
-        ? { expandedInnTerms: cleanTerms }
-        : { expandedInnTerms: undefined }),
-      ...(nextMeta ? { innExpansionMeta: nextMeta } : { innExpansionMeta: undefined })
+      expandedInnTerms: summary.expandedInnTerms,
+      innExpansionMeta: summary.innExpansionMeta,
+      innExpansionsByClass: summary.innExpansionsByClass
     };
     return updatedGroup;
   });
 
-  const aggregatedTerms = Array.from(
-    new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
-  );
-  const aggregatedCustom = Array.from(
-    new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
-  );
-  const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+  const blockByClass: Record<string, InnClassExpansionEntry> = {};
+  for (const g of nextGroups) {
+    for (const [ui, entry] of Object.entries(getNormalizedInnExpansionsByClass(g))) {
+      blockByClass[ui] = entry;
+    }
+  }
+  const blockSummary = summarizeInnExpansionsByClass(blockByClass);
 
   return {
     ...block,
-    expandedInnTerms: aggregatedTerms.length > 0 ? aggregatedTerms : undefined,
-    innExpansionMeta: firstActiveMeta
-      ? {
-          ...firstActiveMeta,
-          ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
-        }
-      : undefined,
+    expandedInnTerms: blockSummary.expandedInnTerms,
+    innExpansionMeta: blockSummary.innExpansionMeta,
+    innExpansionsByClass: blockSummary.innExpansionsByClass,
     structuredAxis: {
       ...block.structuredAxis,
       groups: nextGroups
@@ -1741,39 +2023,62 @@ export function updateBlockPharmaExpansion(
 }
 
 /**
- * Lit de façon pure les DCI d'expansion pharmacologique actives pour une classe MeSH donnée
- * sur un `MappedBlock` (compatible blocs structurés et revues sauvegardées pré-Phase 2).
+ * Lit de façon pure les DCI d'expansion pharmacologique actives pour une classe MeSH ou ATC4 donnée
+ * sur un `MappedBlock` (compatible blocs multi-tiroirs, blocs structurés et revues sauvegardées pré-Lot 6).
  */
 export function getActivePharmaExpansionForClass(
   block: MappedBlock,
   meshUi: string
-): { readonly terms: readonly string[]; readonly customTerms: readonly string[] } {
+): {
+  readonly terms: readonly string[];
+  readonly internationalTerms: readonly string[];
+  readonly customTerms: readonly string[];
+  readonly scope: 'FR_BDPM' | 'INTL_ATC_MESH';
+} {
   const normUi = meshUi.trim().toUpperCase();
   if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
+    for (const group of block.structuredAxis.groups) {
+      const entry = getNormalizedInnExpansionsByClass(group)[normUi];
+      if (entry) {
+        return {
+          terms: entry.terms,
+          internationalTerms: entry.meta.internationalTerms ?? [],
+          customTerms: entry.meta.customTerms ?? [],
+          scope: entry.meta.scope
+        };
+      }
+    }
     const matchingDescNames = new Set(
       (block.descriptors || [])
         .filter((d) => d.meshId.trim().toUpperCase() === normUi)
         .map((d) => d.descriptor.trim().toLowerCase())
     );
-    const group = block.structuredAxis.groups.find(
+    const legacyUntaggedGroup = block.structuredAxis.groups.find(
       (g) =>
-        g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+        !g.innExpansionsByClass &&
+        !g.innExpansionMeta &&
+        (g.expandedInnTerms?.length ?? 0) > 0 &&
         g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase()))
     );
-    if (group) {
+    if (legacyUntaggedGroup) {
       return {
-        terms: group.expandedInnTerms ?? [],
-        customTerms: group.innExpansionMeta?.customTerms ?? []
+        terms: legacyUntaggedGroup.expandedInnTerms ?? [],
+        internationalTerms: [],
+        customTerms: [],
+        scope: 'FR_BDPM'
       };
     }
   }
-  if (block.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi) {
+  const blockEntry = getNormalizedInnExpansionsByClass(block)[normUi];
+  if (blockEntry) {
     return {
-      terms: block.expandedInnTerms ?? [],
-      customTerms: block.innExpansionMeta.customTerms ?? []
+      terms: blockEntry.terms,
+      internationalTerms: blockEntry.meta.internationalTerms ?? [],
+      customTerms: blockEntry.meta.customTerms ?? [],
+      scope: blockEntry.meta.scope
     };
   }
-  return { terms: [], customTerms: [] };
+  return { terms: [], internationalTerms: [], customTerms: [], scope: 'FR_BDPM' };
 }
 
 /**
@@ -1798,7 +2103,7 @@ export function getSiblingCoveredInnTermsForClass(
   );
   const ownerIdx = axis.groups.findIndex(
     (g) =>
-      g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+      Boolean(getNormalizedInnExpansionsByClass(g)[normUi]) ||
       g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase()))
   );
 
@@ -1825,23 +2130,45 @@ export function getSiblingCoveredInnTermsForClass(
 }
 
 /**
- * Construit la table `groupId -> PharmaClassLookupResult` pour les groupes `drug_class`
- * des axes `I`/`C` présents dans `blocks` (ne charge l'index BDPM que si un MeSH Dxxxxxx est présent).
+ * Construit la table multi-classes `groupId -> readonly PharmaClassLookupResult[]` pour les groupes
+ * `drug_class` des axes `I`/`C` (permet à un même groupe `AOD` de porter `ATC4:B01AE` ET `ATC4:B01AF`).
  */
-export async function resolvePharmaClassesByGroupIdFromBlocks(
+export async function resolveAllPharmaClassesByGroupIdFromBlocks(
   blocks: readonly MappedBlock[],
   approach?: 'pico' | 'peco'
-): Promise<ReadonlyMap<string, PharmaClassLookupResult>> {
-  const map = new Map<string, PharmaClassLookupResult>();
+): Promise<ReadonlyMap<string, readonly PharmaClassLookupResult[]>> {
+  const map = new Map<string, PharmaClassLookupResult[]>();
+  const appendClass = (groupId: string, cls: PharmaClassLookupResult) => {
+    const normUi = cls.meshUi.trim().toUpperCase();
+    const list = map.get(groupId) ?? [];
+    if (!list.some((item) => item.meshUi.trim().toUpperCase() === normUi)) {
+      list.push(cls);
+      map.set(groupId, list);
+    }
+  };
+
   for (const block of blocks) {
     if (block.picoType !== 'I' && block.picoType !== 'C') continue;
     const axis = block.structuredAxis;
     if (!axis || axis.groups.length === 0) continue;
-    const hasDrugClassGroup = axis.groups.some((g) => g.kind === 'drug_class');
-    if (!hasDrugClassGroup) continue;
+    const activeDrugClassGroups = axis.groups.filter(
+      (g) => !g.excludedByCochraneDefault && g.kind === 'drug_class'
+    );
+    if (activeDrugClassGroups.length === 0 && !axis.groups.some((g) => g.kind === 'drug_class')) {
+      continue;
+    }
 
-    const rawMatches = await lookupPharmaClassesForDescriptors(block.descriptors || []);
-    if (rawMatches.length === 0) continue;
+    // Résout à la fois les descripteurs MeSH Dxxxxxx et les clés secondaires ATC4 (ex. B01AA / B01AE / B01AF
+    // après retrait de D000925 par collision I ∩ C)
+    const rawMatches = await lookupPharmaClassesForBlock(block, {
+      approach,
+      axisText: block.originalText || block.descriptor
+    });
+    if (rawMatches.length === 0) {
+      // Filet de sécurité : tenter un lookup direct sur les descripteurs si présent
+      const descMatches = await lookupPharmaClassesForDescriptors(block.descriptors || []);
+      if (descMatches.length === 0) continue;
+    }
 
     for (const cls of rawMatches) {
       const normUi = cls.meshUi.trim().toUpperCase();
@@ -1867,14 +2194,24 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
           .filter((d) => d.meshId.trim().toUpperCase() === normUi)
           .map((d) => d.descriptor.trim().toLowerCase())
       );
-      const targetGroup = axis.groups.find(
+      let targetGroup = axis.groups.find(
         (g) =>
           g.kind === 'drug_class' &&
-          (g.innExpansionMeta?.meshUi.trim().toUpperCase() === normUi ||
+          (Boolean(getNormalizedInnExpansionsByClass(g)[normUi]) ||
             g.meshDescriptors.some((d) => matchingDescNames.has(d.trim().toLowerCase())))
       );
-      if (targetGroup && !map.has(targetGroup.id)) {
-        map.set(targetGroup.id, cls);
+      // Pour les classes secondaires ATC4 (ex. B01AE + B01AF sur un seul groupe `i-aod`),
+      // associer au groupe `drug_class` correspondant (ou à l'unique groupe `drug_class` actif)
+      if (!targetGroup && cls.classType === 'atc4_secondary') {
+        if (activeDrugClassGroups.length === 1) {
+          targetGroup = activeDrugClassGroups[0];
+        } else {
+          targetGroup =
+            activeDrugClassGroups.find((g) => !map.has(g.id)) ?? activeDrugClassGroups[0];
+        }
+      }
+      if (targetGroup) {
+        appendClass(targetGroup.id, cls);
       }
     }
   }
@@ -1882,15 +2219,33 @@ export async function resolvePharmaClassesByGroupIdFromBlocks(
 }
 
 /**
+ * Construit la table `groupId -> PharmaClassLookupResult` (1re classe par groupe, compatibilité ascendante).
+ * Utiliser `resolveAllPharmaClassesByGroupIdFromBlocks` pour la réconciliation multi-tiroirs (ex. AOD B01AE + B01AF).
+ */
+export async function resolvePharmaClassesByGroupIdFromBlocks(
+  blocks: readonly MappedBlock[],
+  approach?: 'pico' | 'peco'
+): Promise<ReadonlyMap<string, PharmaClassLookupResult>> {
+  const allByGroup = await resolveAllPharmaClassesByGroupIdFromBlocks(blocks, approach);
+  const singleMap = new Map<string, PharmaClassLookupResult>();
+  for (const [groupId, list] of allByGroup.entries()) {
+    if (list.length > 0) {
+      singleMap.set(groupId, list[0]);
+    }
+  }
+  return singleMap;
+}
+
+/**
  * Réconcilie les `MappedBlock` après un patch IA : tout terme libre ajouté sur un groupe `drug_class`
- * correspondant à une DCI (ou un alias) de la classe dans `bdpm-mesh-inn-index.json` est routé
- * automatiquement vers `expandedInnTerms` et retiré de `freeTermsEn` / `entryTerms`.
+ * correspondant à une DCI (ou un alias) de l'une de ses classes dans `bdpm-mesh-inn-index.json` est routé
+ * automatiquement vers `innExpansionsByClass` / `expandedInnTerms` et retiré de `freeTermsEn` / `entryTerms`.
  */
 export async function reconcileMappedBlocksWithPharmaIndex(
   blocks: readonly MappedBlock[],
   approach?: 'pico' | 'peco'
 ): Promise<MappedBlock[]> {
-  const pharmaByGroupId = await resolvePharmaClassesByGroupIdFromBlocks(blocks, approach);
+  const pharmaByGroupId = await resolveAllPharmaClassesByGroupIdFromBlocks(blocks, approach);
   if (pharmaByGroupId.size === 0) {
     return [...blocks];
   }
@@ -1903,9 +2258,9 @@ export async function reconcileMappedBlocksWithPharmaIndex(
 
     let axisChanged = false;
     const nextGroups = axis.groups.map((group) => {
-      const cls = pharmaByGroupId.get(group.id);
-      if (!cls) return group;
-      const reconciled = reconcileGroupFreeTermsWithPharmaClass(group, cls);
+      const classes = pharmaByGroupId.get(group.id);
+      if (!classes || classes.length === 0) return group;
+      const reconciled = reconcileGroupFreeTermsWithPharmaClasses(group, classes);
       if (reconciled !== group) {
         axisChanged = true;
       }
@@ -1921,24 +2276,20 @@ export async function reconcileMappedBlocksWithPharmaIndex(
     const nextEntryTerms = Array.from(
       new Set(groupsForSummary.flatMap((g) => [...g.freeTermsEn, ...g.scrTerms]))
     );
-    const aggregatedTerms = Array.from(
-      new Set(nextGroups.flatMap((g) => g.expandedInnTerms ?? []))
-    );
-    const aggregatedCustom = Array.from(
-      new Set(nextGroups.flatMap((g) => g.innExpansionMeta?.customTerms ?? []))
-    );
-    const firstActiveMeta = nextGroups.find((g) => g.innExpansionMeta)?.innExpansionMeta;
+    const blockByClass: Record<string, InnClassExpansionEntry> = {};
+    for (const g of nextGroups) {
+      for (const [ui, entry] of Object.entries(getNormalizedInnExpansionsByClass(g))) {
+        blockByClass[ui] = entry;
+      }
+    }
+    const blockSummary = summarizeInnExpansionsByClass(blockByClass);
 
     return {
       ...block,
       entryTerms: nextEntryTerms,
-      expandedInnTerms: aggregatedTerms.length > 0 ? aggregatedTerms : undefined,
-      innExpansionMeta: firstActiveMeta
-        ? {
-            ...firstActiveMeta,
-            ...(aggregatedCustom.length > 0 ? { customTerms: aggregatedCustom } : {})
-          }
-        : undefined,
+      expandedInnTerms: blockSummary.expandedInnTerms,
+      innExpansionMeta: blockSummary.innExpansionMeta,
+      innExpansionsByClass: blockSummary.innExpansionsByClass,
       structuredAxis: {
         ...axis,
         groups: nextGroups
@@ -2097,7 +2448,9 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       } else if (f === 'humans') {
         pubmedFilterElements.push(`"Humans"[mh]`);
         embaseFilterElements.push(`'human'/exp`);
-        cochraneFilterElements.push(`[mh "Humans"]`);
+        // P0-7 (Cochrane Handbook) : ne jamais imposer AND [mh "Humans"] sur CENTRAL
+        // afin de ne pas exclure les essais ClinicalTrials.gov / ICTRP / Embase / In-Process non indexés MeSH.
+        cochraneAnimalExclusion = `NOT ([mh "Animals"] NOT [mh "Humans"])`;
       } else if (f === 'humans_cochrane') {
         pubmedAnimalExclusion = `NOT ("Animals"[Mesh] NOT "Humans"[Mesh])`;
         embaseAnimalExclusion = `NOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)`;

@@ -14,7 +14,8 @@ import {
 import {
   SavedReviewSnapshot,
   isQuotaExceededError,
-  serializeReviewToJson
+  serializeReviewToJson,
+  validateImportFileSize
 } from '../services/reviewStorageService';
 import { useTranslation } from '../i18n';
 
@@ -134,6 +135,18 @@ export default function HistoryDrawer({
     const file = e.target.files?.[0];
     if (!file) return;
     setFeedback(null);
+    const sizeCheck = validateImportFileSize(file);
+    if (!sizeCheck.ok) {
+      setFeedback({
+        kind: 'error',
+        text: t.reviewsDrawer.importFileTooLargeError
+          .replace('{file}', sizeCheck.fileName)
+          .replace('{size}', sizeCheck.actualSizeMb)
+          .replace('{max}', String(sizeCheck.maxSizeMb))
+      });
+      e.target.value = '';
+      return;
+    }
     try {
       const rawText = await file.text();
       const res = await onImportReviewJson(rawText);

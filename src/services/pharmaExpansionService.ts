@@ -1,5 +1,6 @@
 /**
- * Service déterministe d'expansion pharmacologique par classe MeSH -> DCI commercialisées en France (ANSM/BDPM).
+ * Service déterministe d'expansion pharmacologique par classe MeSH ou clé secondaire ATC4
+ * -> DCI commercialisées en France (ANSM/BDPM) + DCI internationales optionnelles (OMS ATC × NLM MeSH).
  * Charge le snapshot officiel `src/data/bdpm-mesh-inn-index.json` paresseusement via `import()` dynamique
  * (chunk Vite dédié, coût nul sur le bundle initial) avec cache mémoire singleton.
  */
@@ -7,7 +8,8 @@
 export type PharmaClassType =
   | 'pharmacological_action'
   | 'chemical_tree'
-  | 'cytokine_target_inhibitors';
+  | 'cytokine_target_inhibitors'
+  | 'atc4_secondary';
 
 export type PharmaMarketedStatus = 'monotherapy' | 'combination_only';
 
@@ -16,6 +18,12 @@ export interface PharmaInnEntry {
   readonly marketedStatus: PharmaMarketedStatus;
   readonly atc5: readonly string[];
   readonly aliases: readonly string[];
+}
+
+export interface ExcludedPharmaSuperclassInfo {
+  readonly meshUi: string;
+  readonly meshLabel: string;
+  readonly count: number;
 }
 
 export interface PharmaIndexSourcesMeta {
@@ -43,9 +51,12 @@ export interface PharmaIndexSourcesMeta {
 export interface PharmaClassLookupResult {
   readonly meshUi: string;
   readonly meshLabel: string;
+  readonly labelFr?: string;
+  readonly atc4Key?: string;
   readonly classType: PharmaClassType;
   readonly atcCodes: readonly string[];
   readonly molecules: readonly PharmaInnEntry[];
+  readonly internationalInns: readonly string[];
   readonly isCytokineTarget: boolean;
   readonly generatedAt: string;
   readonly freshnessMonth: string;
@@ -59,6 +70,8 @@ export interface PharmaIndexArtifact {
   readonly freshnessMonth: string;
   readonly sources: PharmaIndexSourcesMeta;
   readonly classes: Readonly<Record<string, PharmaRawClassEntry>>;
+  readonly excludedSuperclasses?: Readonly<Record<string, PharmaRawExcludedSuperclassEntry>>;
+  readonly atc4Classes?: Readonly<Record<string, PharmaRawAtc4ClassEntry>>;
 }
 
 interface PharmaRawMoleculeEntry {
@@ -74,6 +87,55 @@ interface PharmaRawClassEntry {
   readonly classType: string;
   readonly atc4?: readonly string[];
   readonly molecules: readonly PharmaRawMoleculeEntry[];
+  readonly internationalInns?: readonly string[];
+}
+
+interface PharmaRawExcludedSuperclassEntry {
+  readonly meshLabel: string;
+  readonly count: number;
+}
+
+interface PharmaRawAtc4ClassEntry {
+  readonly atc4: string;
+  readonly meshUi?: string;
+  readonly labelEn: string;
+  readonly labelFr?: string;
+  readonly linkedMeshUi?: string;
+  readonly molecules: readonly PharmaRawMoleculeEntry[];
+  readonly internationalInns?: readonly string[];
+}
+
+export interface PharmaBlockResolutionInput {
+  readonly picoType?: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly originalText?: string;
+  readonly descriptor?: string;
+  readonly descriptors?: ReadonlyArray<{
+    readonly meshId: string;
+    readonly descriptor?: string;
+    readonly qualifiers?: readonly string[];
+  }>;
+  readonly entryTerms?: readonly string[];
+  readonly expandedInnTerms?: readonly string[];
+  readonly innExpansionMeta?: { readonly meshUi: string };
+  readonly innExpansionsByClass?: Readonly<Record<string, { readonly meta: { readonly meshUi: string } }>>;
+  readonly selectedQualifiers?: readonly string[];
+  readonly structuredAxis?: {
+    readonly groups: ReadonlyArray<{
+      readonly id: string;
+      readonly labelFr: string;
+      readonly conceptEn: string;
+      readonly kind: string;
+      readonly meshDescriptors: readonly string[];
+      readonly scrTerms: readonly string[];
+      readonly freeTermsEn: readonly string[];
+      readonly expandedInnTerms?: readonly string[];
+      readonly innExpansionMeta?: { readonly meshUi: string };
+      readonly innExpansionsByClass?: Readonly<
+        Record<string, { readonly meta: { readonly meshUi: string } }>
+      >;
+      readonly excludedByCochraneDefault?: boolean;
+    }>;
+  };
 }
 
 export interface PharmaDisplayContext {
@@ -83,9 +145,107 @@ export interface PharmaDisplayContext {
 }
 
 const VALID_MESH_UI_RE = /^D\d{6,}$/i;
+const VALID_ATC4_CODE_RE = /^[A-Z]\d{2}[A-Z]{2}$/i;
+const VALID_ATC4_MESH_KEY_RE = /^ATC4:([A-Z]\d{2}[A-Z]{2})$/i;
 const INHIBITORY_INTENT_RE =
   /\b(?:anti[-\s]?(?:il|interleukin|tnf|cytokine)|inhibit\w*|antagonist\w*|bloc\w*|block\w*|biolog\w*|bioth[eé]rap\w*|anticorps\s+monoclon\w*|monoclonal\s+antibod\w*)/i;
 const INHIBITORY_SUBHEADING_RE = /antagonists\s*(?:&|and)\s*inhibitors/i;
+
+const DOAC_CLASS_SIGNAL_RE =
+  /\b(?:aod|aods|doac|doacs|noac|noacs|anticoagulants?\s+oraux\s+directs?|direct\s+oral\s+anticoagulants?|nouveaux\s+anticoagulants?\s+oraux|non[-\s]?vitamin\s+k\s+oral\s+anticoagulants?)\b/i;
+const VKA_CLASS_SIGNAL_RE =
+  /\b(?:avk|avks|vka|vkas|anti[-\s]?vitamines?\s*k|vitamin\s+k\s+antagonists?)\b/i;
+const FACTOR_XA_CLASS_SIGNAL_RE =
+  /\b(?:inhibiteurs?\s+(?:directs?\s+)?du\s+facteur\s*xa|(?:direct\s+)?factor\s*xa\s+inhibitors?|anti[-\s]?xa)\b/i;
+const DIRECT_THROMBIN_CLASS_SIGNAL_RE =
+  /\b(?:inhibiteurs?\s+directs?\s+de\s+la\s+thrombine|direct\s+thrombin\s+inhibitors?|antithrombins?)\b/i;
+const CLASS_INTENT_TEXT_RE =
+  /\b(?:inhibit\w*|antagonist\w*|agonist\w*|block\w*|bloc\w*|class[es]?|agents?|anticoagulants?|antiplatelets?|antiagr[eé]gants?|statin[es]?|aod|doac|noac|avk|vka|sglt2|dpp[-\s]?4|glp[-\s]?1|iec|ara2|arb|ppi|ipp|ssri|isrs|ains|nsaid)\b/i;
+
+/**
+ * Chapitres ATC3 strictement topiques, locaux ou solutions galéniques :
+ * inéligibles au matching secondaire par libellé nu (étape 3b) afin d'éviter
+ * qu'un concept systémique (ex. « Antibiotiques », « Bêtabloquants », « Myorelaxants »)
+ * n'ouvre un tiroir organe-spécifique (`A07AA`, `S01ED`, `C05AE`, `R02AB`, `S01AA`, etc.).
+ */
+const TOPICAL_OR_LOCAL_ATC3_PREFIXES = new Set<string>([
+  'A01',
+  'A07',
+  'B05',
+  'C05',
+  'D01',
+  'D02',
+  'D03',
+  'D04',
+  'D06',
+  'D07',
+  'D08',
+  'D09',
+  'D10',
+  'D11',
+  'G01',
+  'R01',
+  'R02',
+  'S01',
+  'S02',
+  'S03'
+]);
+
+const NEGATION_PREFIX_TOKENS = new Set<string>([
+  'non',
+  'no',
+  'not',
+  'without',
+  'sans',
+  'except',
+  'hors',
+  'sauf'
+]);
+
+function isPrecededByNegationToken(text: string, matchIndex: number): boolean {
+  if (matchIndex <= 0) return false;
+  const prefix = text.slice(0, matchIndex).replace(/[\s\-/–—]+$/, '');
+  const prevMatch = /([a-zàâäæçéèêëîïôöœùûüÿ]+)$/i.exec(prefix);
+  if (!prevMatch) return false;
+  return NEGATION_PREFIX_TOKENS.has(foldPharmaText(prevMatch[1]));
+}
+
+function hasUnnegatedRegexMatch(text: string, pattern: RegExp): boolean {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const globalRe = new RegExp(pattern.source, flags);
+  for (const match of text.matchAll(globalRe)) {
+    const idx = match.index ?? 0;
+    if (!isPrecededByNegationToken(text, idx)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnnegatedFoldedPhrase(paddedText: string, foldedNeedle: string): boolean {
+  const token = ` ${foldedNeedle} `;
+  let searchFrom = 0;
+  while (searchFrom < paddedText.length) {
+    const foundIdx = paddedText.indexOf(token, searchFrom);
+    if (foundIdx < 0) return false;
+    // Le texte qui précède `foundIdx` se termine par le mot précédent éventuel
+    const before = paddedText.slice(0, foundIdx).trimEnd();
+    const lastSpace = before.lastIndexOf(' ');
+    const prevWord = lastSpace >= 0 ? before.slice(lastSpace + 1) : before;
+    if (!prevWord || !NEGATION_PREFIX_TOKENS.has(prevWord)) {
+      return true;
+    }
+    searchFrom = foundIdx + 1;
+  }
+  return false;
+}
+
+function countMeaningfulLabelWords(foldedLabel: string): number {
+  return foldedLabel
+    .split(/\s+/)
+    .filter((token) => token.length >= 2)
+    .length;
+}
 
 export const PUBMED_GET_URL_MAX_ENCODED_LENGTH = 3800;
 export const PHARMA_SNAPSHOT_STALE_THRESHOLD_DAYS = 90;
@@ -98,10 +258,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeClassType(raw: string): PharmaClassType {
-  if (raw === 'chemical_tree' || raw === 'cytokine_target_inhibitors') {
+  if (
+    raw === 'chemical_tree' ||
+    raw === 'cytokine_target_inhibitors' ||
+    raw === 'atc4_secondary'
+  ) {
     return raw;
   }
   return 'pharmacological_action';
+}
+
+function foldPharmaText(raw: string): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeStringArrayLower(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function mapRawMolecules(rawList: readonly PharmaRawMoleculeEntry[]): PharmaInnEntry[] {
+  return rawList
+    .filter((m) => typeof m?.inn === 'string' && m.inn.trim().length > 0)
+    .map((m) => ({
+      inn: m.inn.trim().toLowerCase(),
+      marketedStatus: normalizeMarketedStatus(m.status),
+      atc5: Array.isArray(m.atc5) ? [...m.atc5] : [],
+      aliases: [...sanitizeStringArrayLower(m.aliases)]
+    }));
 }
 
 function normalizeMarketedStatus(raw: string): PharmaMarketedStatus {
@@ -178,19 +378,7 @@ export function lookupPharmaClassByMeshIdSync(
   }
 
   const classType = normalizeClassType(raw.classType);
-  const molecules: PharmaInnEntry[] = raw.molecules
-    .filter((m) => typeof m?.inn === 'string' && m.inn.trim().length > 0)
-    .map((m) => ({
-      inn: m.inn.trim().toLowerCase(),
-      marketedStatus: normalizeMarketedStatus(m.status),
-      atc5: Array.isArray(m.atc5) ? [...m.atc5] : [],
-      aliases: Array.isArray(m.aliases)
-        ? (m.aliases as readonly unknown[])
-            .filter((a: unknown): a is string => typeof a === 'string')
-            .map((a: string) => a.trim().toLowerCase())
-            .filter(Boolean)
-        : []
-    }));
+  const molecules = mapRawMolecules(raw.molecules);
 
   if (molecules.length === 0) {
     return null;
@@ -202,11 +390,387 @@ export function lookupPharmaClassByMeshIdSync(
     classType,
     atcCodes: Array.isArray(raw.atc4) ? [...raw.atc4] : [],
     molecules,
+    internationalInns: sanitizeStringArrayLower(raw.internationalInns),
     isCytokineTarget: classType === 'cytokine_target_inhibitors',
     generatedAt: artifact.generatedAt || '',
     freshnessMonth: artifact.freshnessMonth || (artifact.generatedAt || '').slice(0, 7),
     sources: artifact.sources || {}
   };
+}
+
+/**
+ * Lookup synchrone d'une super-classe exclue (> 35 DCI) afin d'afficher une note pédagogique à l'utilisateur.
+ */
+export function lookupExcludedSuperclassByMeshIdSync(
+  artifact: PharmaIndexArtifact,
+  meshId: string
+): ExcludedPharmaSuperclassInfo | null {
+  const key = normalizeMeshUiKey(meshId);
+  if (!key) return null;
+  const raw = artifact.excludedSuperclasses?.[key];
+  if (!raw || !raw.meshLabel || typeof raw.count !== 'number') {
+    return null;
+  }
+  return {
+    meshUi: key,
+    meshLabel: raw.meshLabel,
+    count: raw.count
+  };
+}
+
+/**
+ * Lookup asynchrone des super-classes exclues (> 35 DCI) pour une liste de descripteurs d'un bloc.
+ */
+export async function lookupExcludedSuperclassesForDescriptors(
+  descriptors: ReadonlyArray<{ readonly meshId: string; readonly descriptor?: string }>
+): Promise<readonly ExcludedPharmaSuperclassInfo[]> {
+  const validIds: string[] = [];
+  const seen = new Set<string>();
+  for (const desc of descriptors) {
+    const key = normalizeMeshUiKey(desc.meshId);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      validIds.push(key);
+    }
+  }
+  if (validIds.length === 0) {
+    return [];
+  }
+  const artifact = await loadPharmaIndex();
+  const out: ExcludedPharmaSuperclassInfo[] = [];
+  for (const key of validIds) {
+    const found = lookupExcludedSuperclassByMeshIdSync(artifact, key);
+    if (found) {
+      out.push(found);
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalise une clé ATC4 (`B01AA` ou `ATC4:B01AA`) en code ATC4 canonique 5 caractères, ou `null`.
+ */
+export function normalizeAtc4Code(raw: string | undefined | null): string | null {
+  const clean = (raw || '').trim().toUpperCase();
+  if (!clean) return null;
+  const prefixed = VALID_ATC4_MESH_KEY_RE.exec(clean);
+  if (prefixed) {
+    return prefixed[1];
+  }
+  if (VALID_ATC4_CODE_RE.test(clean)) {
+    return clean;
+  }
+  return null;
+}
+
+/**
+ * Lookup synchrone par clé secondaire WHO ATC4 (ex. `B01AA`, `B01AE`, `B01AF`).
+ */
+export function lookupPharmaClassByAtc4Sync(
+  artifact: PharmaIndexArtifact,
+  atc4Input: string
+): PharmaClassLookupResult | null {
+  const code = normalizeAtc4Code(atc4Input);
+  if (!code) return null;
+  const raw = artifact.atc4Classes?.[code];
+  if (!raw || !Array.isArray(raw.molecules) || raw.molecules.length === 0) {
+    return null;
+  }
+  const molecules = mapRawMolecules(raw.molecules);
+  if (molecules.length === 0) {
+    return null;
+  }
+  return {
+    meshUi: raw.meshUi || `ATC4:${code}`,
+    meshLabel: raw.labelEn || code,
+    labelFr: raw.labelFr || raw.labelEn || code,
+    atc4Key: code,
+    classType: 'atc4_secondary',
+    atcCodes: [code],
+    molecules,
+    internationalInns: sanitizeStringArrayLower(raw.internationalInns),
+    isCytokineTarget: false,
+    generatedAt: artifact.generatedAt || '',
+    freshnessMonth: artifact.freshnessMonth || (artifact.generatedAt || '').slice(0, 7),
+    sources: artifact.sources || {}
+  };
+}
+
+/**
+ * Lookup asynchrone par clé secondaire WHO ATC4 (`B01AA`, `B01AE`, `B01AF`, etc.).
+ */
+export async function lookupPharmaClassByAtc4(
+  atc4Input: string
+): Promise<PharmaClassLookupResult | null> {
+  if (!normalizeAtc4Code(atc4Input)) {
+    return null;
+  }
+  const artifact = await loadPharmaIndex();
+  return lookupPharmaClassByAtc4Sync(artifact, atc4Input);
+}
+
+/**
+ * Résout de manière synchrone toutes les classes pharmacologiques pertinentes pour un bloc `I` ou `C` :
+ * 1) Lookup direct par descripteurs MeSH (`Dxxxxxx`)
+ * 2) Repli / complément déterministe par clé secondaire WHO ATC4 (`atc4Classes`, ex. `B01AA` AVK,
+ *    `B01AF` Anti-Xa, `B01AE` Anti-IIa) afin que le tiroir DCI reste disponible même sans descripteur
+ *    MeSH dédié ou après retrait d'un parent commun lors d'une collision `I ∩ C` (ex. `D000925`).
+ */
+export function lookupPharmaClassesForBlockSync(
+  artifact: PharmaIndexArtifact,
+  block: PharmaBlockResolutionInput,
+  context?: PharmaDisplayContext
+): readonly PharmaClassLookupResult[] {
+  const results: PharmaClassLookupResult[] = [];
+  const seenKeys = new Set<string>();
+  const coveredAtc4s = new Set<string>();
+
+  const addResult = (cls: PharmaClassLookupResult) => {
+    const normKey = cls.meshUi.trim().toUpperCase();
+    if (seenKeys.has(normKey)) return;
+    seenKeys.add(normKey);
+    results.push(cls);
+    for (const code of cls.atcCodes) {
+      coveredAtc4s.add(code.trim().toUpperCase());
+    }
+    if (cls.atc4Key) {
+      coveredAtc4s.add(cls.atc4Key.trim().toUpperCase());
+    }
+  };
+
+  // 1. Lookup direct par descripteurs MeSH Dxxxxxx présents sur le bloc
+  for (const desc of block.descriptors || []) {
+    const found = lookupPharmaClassByMeshIdSync(artifact, desc.meshId);
+    if (!found) continue;
+    const qualifiers = [
+      ...(desc.qualifiers ?? []),
+      ...(block.selectedQualifiers ?? [])
+    ];
+    if (
+      shouldOfferPharmaExpansionForClass(found, {
+        approach: context?.approach,
+        axisText: context?.axisText ?? block.originalText ?? block.descriptor,
+        descriptorQualifiers: qualifiers
+      })
+    ) {
+      addResult(found);
+    }
+  }
+
+  // 1b. Identifier les super-classes volontairement exclues (> 35 DCI, ex. D000900 Anti-Bacterial Agents)
+  //     afin de ne jamais contourner leur exclusion via un repli ATC4 secondaire.
+  const excludedSuperclassMap = artifact.excludedSuperclasses;
+  const excludedSuperclassDescNames = new Set<string>();
+  let hasExcludedSuperclassDescriptor = false;
+  if (excludedSuperclassMap) {
+    for (const desc of block.descriptors || []) {
+      const normUi = normalizeMeshUiKey(desc.meshId);
+      if (normUi && excludedSuperclassMap[normUi]) {
+        hasExcludedSuperclassDescriptor = true;
+        if (desc.descriptor) {
+          excludedSuperclassDescNames.add(desc.descriptor.trim().toLowerCase());
+        }
+        const entryLabel = excludedSuperclassMap[normUi]?.meshLabel;
+        if (entryLabel) {
+          excludedSuperclassDescNames.add(entryLabel.trim().toLowerCase());
+        }
+      }
+    }
+  }
+
+  const atc4Map = artifact.atc4Classes;
+  if (!atc4Map) {
+    return results;
+  }
+
+  // 2. Clés secondaires ATC4 explicitement déjà persistées sur le bloc / ses groupes
+  const candidateAtc4Codes = new Set<string>();
+  const addIfAvailable = (code: string | null) => {
+    if (code && atc4Map[code] && !coveredAtc4s.has(code)) {
+      candidateAtc4Codes.add(code);
+    }
+  };
+
+  addIfAvailable(normalizeAtc4Code(block.innExpansionMeta?.meshUi));
+  for (const key of Object.keys(block.innExpansionsByClass ?? {})) {
+    addIfAvailable(normalizeAtc4Code(key));
+  }
+  for (const g of block.structuredAxis?.groups ?? []) {
+    if (g.excludedByCochraneDefault) continue;
+    addIfAvailable(normalizeAtc4Code(g.innExpansionMeta?.meshUi));
+    for (const key of Object.keys(g.innExpansionsByClass ?? {})) {
+      addIfAvailable(normalizeAtc4Code(key));
+    }
+  }
+
+  // 3. Résolution ATC4 lorsque le bloc comporte une classe sans MeSH dédié ou dont le MeSH parent a été retiré (I ∩ C)
+  const activeGroups = (block.structuredAxis?.groups ?? []).filter((g) => !g.excludedByCochraneDefault);
+  const matchedDescNames = new Set(
+    (block.descriptors || [])
+      .filter((d) => {
+        const k = normalizeMeshUiKey(d.meshId);
+        return Boolean(k && seenKeys.has(k));
+      })
+      .map((d) => (d.descriptor || '').trim().toLowerCase())
+  );
+  const isGroupExcludedSuperclass = (g: { readonly meshDescriptors: readonly string[] }): boolean =>
+    g.meshDescriptors.some((md) => excludedSuperclassDescNames.has(md.trim().toLowerCase()));
+
+  const hasDrugClassGroup = activeGroups.some((g) => g.kind === 'drug_class');
+  const hasUnmatchedDrugClassGroup = activeGroups.some((g) => {
+    if (g.kind !== 'drug_class') return false;
+    if (isGroupExcludedSuperclass(g)) return false;
+    if (g.meshDescriptors.length === 0) return true;
+    return !g.meshDescriptors.some((md) => matchedDescNames.has(md.trim().toLowerCase()));
+  });
+
+  const nonExcludedGroups = activeGroups.filter((g) => !isGroupExcludedSuperclass(g));
+  const textSegments: string[] = [];
+  if (!hasExcludedSuperclassDescriptor || nonExcludedGroups.length > 0) {
+    if (block.originalText && !hasExcludedSuperclassDescriptor) textSegments.push(block.originalText);
+    if (block.descriptor && !hasExcludedSuperclassDescriptor) textSegments.push(block.descriptor);
+    for (const g of nonExcludedGroups) {
+      if (g.labelFr) textSegments.push(g.labelFr);
+      if (g.conceptEn) textSegments.push(g.conceptEn);
+      for (const ft of g.freeTermsEn) textSegments.push(ft);
+    }
+    if (!hasExcludedSuperclassDescriptor) {
+      for (const et of block.entryTerms ?? []) {
+        textSegments.push(et);
+      }
+    }
+  }
+  const combinedRawText = textSegments.join(' | ');
+  const combinedFoldedText = foldPharmaText(combinedRawText);
+
+  const shouldTrySecondaryAtc4 =
+    activeGroups.length > 0
+      ? hasDrugClassGroup
+        ? hasUnmatchedDrugClassGroup
+        : results.length === 0 && !hasExcludedSuperclassDescriptor
+      : results.length === 0 && !hasExcludedSuperclassDescriptor;
+
+  if (shouldTrySecondaryAtc4 && combinedFoldedText) {
+    // 3a. Signaux de classe antithrombotique majeurs sujets à collision D000925 (AOD / AVK / Anti-Xa / Anti-IIa)
+    //     Protégés contre la négation (ex. "non-vitamin k antagonist oral anticoagulants" / "non-vka" ne déclenche jamais B01AA)
+    if (hasUnnegatedRegexMatch(combinedRawText, VKA_CLASS_SIGNAL_RE)) {
+      addIfAvailable('B01AA');
+    }
+    if (FACTOR_XA_CLASS_SIGNAL_RE.test(combinedRawText)) {
+      addIfAvailable('B01AF');
+    }
+    if (DIRECT_THROMBIN_CLASS_SIGNAL_RE.test(combinedRawText)) {
+      addIfAvailable('B01AE');
+    }
+    if (DOAC_CLASS_SIGNAL_RE.test(combinedRawText)) {
+      addIfAvailable('B01AF');
+      addIfAvailable('B01AE');
+    }
+
+    // 3b. Correspondance exacte de libellé officiel OMS ATC4 (FR ou EN) dans le texte du bloc,
+    //     protégée algorithmiquement contre les libellés homonymes (≥ 2 codes ATC4),
+    //     les chapitres topiques/locaux et les libellés mono-mots trop génériques.
+    const enLabelFreq = new Map<string, number>();
+    const frLabelFreq = new Map<string, number>();
+    for (const entry of Object.values(atc4Map)) {
+      const enKey = foldPharmaText(entry.labelEn || '');
+      const frKey = foldPharmaText(entry.labelFr || '');
+      if (enKey) enLabelFreq.set(enKey, (enLabelFreq.get(enKey) ?? 0) + 1);
+      if (frKey) frLabelFreq.set(frKey, (frLabelFreq.get(frKey) ?? 0) + 1);
+    }
+
+    const paddedText = ` ${combinedFoldedText} `;
+    for (const [code, entry] of Object.entries(atc4Map)) {
+      if (coveredAtc4s.has(code) || candidateAtc4Codes.has(code)) continue;
+      if (TOPICAL_OR_LOCAL_ATC3_PREFIXES.has(code.slice(0, 3).toUpperCase())) continue;
+
+      const enFold = foldPharmaText(entry.labelEn || '');
+      const frFold = foldPharmaText(entry.labelFr || '');
+      const isUniqueSpecificEn =
+        enFold.length >= 8 &&
+        countMeaningfulLabelWords(enFold) >= 2 &&
+        (enLabelFreq.get(enFold) ?? 0) === 1;
+      const isUniqueSpecificFr =
+        frFold.length >= 8 &&
+        countMeaningfulLabelWords(frFold) >= 2 &&
+        (frLabelFreq.get(frFold) ?? 0) === 1;
+
+      if (
+        (isUniqueSpecificEn && hasUnnegatedFoldedPhrase(paddedText, enFold)) ||
+        (isUniqueSpecificFr && hasUnnegatedFoldedPhrase(paddedText, frFold))
+      ) {
+        addIfAvailable(code);
+      }
+    }
+
+    // 3c. Inférence inverse par DCI présentes sur un bloc exprimant une classe thérapeutique
+    //     (ex. après retrait de D000925 par collision I ∩ C, ou après un patch add_synonyms)
+    const hasClassIntent = hasDrugClassGroup || CLASS_INTENT_TEXT_RE.test(combinedRawText);
+    if (candidateAtc4Codes.size === 0 && hasClassIntent) {
+      const blockTermSet = new Set<string>();
+      const collectTerm = (rawTerm: string | undefined) => {
+        const clean = (rawTerm || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (clean.length >= 4) blockTermSet.add(clean);
+      };
+      if (!hasExcludedSuperclassDescriptor) {
+        for (const et of block.entryTerms ?? []) collectTerm(et);
+        for (const exp of block.expandedInnTerms ?? []) collectTerm(exp);
+      }
+      for (const g of nonExcludedGroups) {
+        collectTerm(g.conceptEn);
+        for (const t of g.freeTermsEn) collectTerm(t);
+        for (const t of g.scrTerms) collectTerm(t);
+        for (const t of g.expandedInnTerms ?? []) collectTerm(t);
+      }
+
+      if (blockTermSet.size > 0) {
+        for (const [code, entry] of Object.entries(atc4Map)) {
+          if (coveredAtc4s.has(code) || candidateAtc4Codes.has(code)) continue;
+          const matchesMol = entry.molecules.some(
+            (m) =>
+              blockTermSet.has(m.inn.trim().toLowerCase()) ||
+              (m.aliases ?? []).some((al) => blockTermSet.has(al.trim().toLowerCase()))
+          );
+          const matchesIntl = (entry.internationalInns ?? []).some((intl) =>
+            blockTermSet.has(intl.trim().toLowerCase())
+          );
+          if (matchesMol || matchesIntl) {
+            addIfAvailable(code);
+          }
+        }
+      }
+    }
+  }
+
+  for (const code of Array.from(candidateAtc4Codes).sort()) {
+    const rawEntry = atc4Map[code];
+    // Si un descripteur MeSH dédié existe dans artifact.classes et n'a pas été retiré, préférer sa fiche MeSH,
+    // sauf pour les classes secondaires ATC4 explicites (on garde la clé ATC4:XXXXX si le MeSH n'est pas sur le bloc).
+    const linkedUi = rawEntry?.linkedMeshUi;
+    if (linkedUi && seenKeys.has(linkedUi.trim().toUpperCase())) {
+      continue;
+    }
+    const foundAtc4 = lookupPharmaClassByAtc4Sync(artifact, code);
+    if (foundAtc4) {
+      addResult(foundAtc4);
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Résolution asynchrone complète pour un bloc `I` ou `C` (MeSH `Dxxxxxx` + clé secondaire `ATC4`).
+ */
+export async function lookupPharmaClassesForBlock(
+  block: PharmaBlockResolutionInput,
+  context?: PharmaDisplayContext
+): Promise<readonly PharmaClassLookupResult[]> {
+  if (block.picoType && block.picoType !== 'I' && block.picoType !== 'C') {
+    return [];
+  }
+  const artifact = await loadPharmaIndex();
+  return lookupPharmaClassesForBlockSync(artifact, block, context);
 }
 
 /**
@@ -315,6 +879,23 @@ export function matchTermToPharmaClassMolecule(
   for (const mol of cls.molecules) {
     if (mol.inn === norm || mol.aliases.includes(norm)) {
       return mol;
+    }
+  }
+  return null;
+}
+
+/**
+ * Vérifie si un terme libre correspond à une DCI internationale OMS ATC de la classe.
+ */
+export function matchTermToPharmaInternationalInn(
+  cls: Pick<PharmaClassLookupResult, 'internationalInns'>,
+  rawTerm: string
+): string | null {
+  const norm = rawTerm.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!norm) return null;
+  for (const intl of cls.internationalInns ?? []) {
+    if (intl === norm) {
+      return intl;
     }
   }
   return null;

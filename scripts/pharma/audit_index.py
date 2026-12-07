@@ -90,6 +90,22 @@ KNOWN_SENTINEL_ANOMALIES: list[tuple[str, str, list[str]]] = [
     ("D018942", "Macrolides (chemical_tree J01FA)", ["ivermectin", "tacrolimus", "everolimus", "trastuzumab emtansine"]),
     ("D006846", "Hydrocarbons, Halogenated (chemical_tree N01AB)", ["rosuvastatin"]),
     ("D013566", "Sympathomimetics (must exclude C07A beta-blockers)", ["acebutolol", "celiprolol", "labetalol"]),
+    (
+        "D005343",
+        "Fibrinolytic Agents (B01AD strictly — must exclude B01AA/AB/AC/AE/AF anticoagulants/antiplatelets)",
+        [
+            "warfarin",
+            "acenocoumarol",
+            "phenprocoumon",
+            "fluindione",
+            "enoxaparin",
+            "clopidogrel",
+            "dabigatran",
+            "apixaban",
+            "rivaroxaban",
+            "edoxaban",
+        ],
+    ),
 ]
 
 INORGANIC_ANION_WORDS = {
@@ -141,19 +157,41 @@ def is_legitimate_inorganic_or_ester(inn: str) -> bool:
     )
 
 
-def run_audit(index_path: Path, cache_dir: Path, fail_on_critical: bool = False) -> int:
+def run_audit(
+    index_path: Path,
+    cache_dir: Path,
+    fail_on_critical: bool = False,
+    offline: bool = False,
+    golden_set_path: Path | None = None,
+) -> int:
     data = json.loads(index_path.read_text(encoding="utf-8"))
     classes: dict[str, dict[str, Any]] = data["classes"]
     mesh_year = int(data.get("sources", {}).get("nlmMesh", {}).get("year", 2026))
     atc_ver = str(data.get("sources", {}).get("ansSmtAtc", {}).get("version", "2026-02"))
     sms_ver = str(data.get("sources", {}).get("ansSmtSms", {}).get("version", "2026-12"))
 
-    desc_trees, _ = load_desc_trees_from_cache(cache_dir, mesh_year)
-    atc_data = builder.load_smt_atc(atc_ver, cache_dir, refresh=False)
-    sms_data = builder.load_smt_sms(sms_ver, cache_dir, refresh=False)
-    bdpm_subs, _ = builder.load_bdpm_active_substances(cache_dir, refresh=False)
-    bdpm_inns, _ = builder.resolve_bdpm_to_english_inn(bdpm_subs, atc_data, sms_data)
-    atc_labels: dict[str, dict[str, str]] = atc_data["atcLabels"]
+    has_local_cache = (
+        not offline
+        and (cache_dir / f"smt_atc_{atc_ver}.zip").exists()
+        and (cache_dir / f"smt_sms_{sms_ver}.zip").exists()
+        and (cache_dir / "CIS_bdpm.txt").exists()
+    )
+
+    desc_trees: dict[str, list[str]] = {}
+    atc_labels: dict[str, dict[str, str]] = {}
+    bdpm_inns: dict[str, dict[str, Any]] = {}
+    if has_local_cache:
+        desc_trees, _ = load_desc_trees_from_cache(cache_dir, mesh_year)
+        atc_data = builder.load_smt_atc(atc_ver, cache_dir, refresh=False)
+        sms_data = builder.load_smt_sms(sms_ver, cache_dir, refresh=False)
+        bdpm_subs, _ = builder.load_bdpm_active_substances(cache_dir, refresh=False)
+        bdpm_inns, _ = builder.resolve_bdpm_to_english_inn(bdpm_subs, atc_data, sms_data)
+        atc_labels = atc_data["atcLabels"]
+    else:
+        print(
+            "[INFO] Mode audit autonome (sans cache local BDPM/SMT/NLM) : contrôles d'hygiène, sentinelles, cohérence ATC1/ATC3/ATC4 et Golden Set actifs.",
+            flush=True,
+        )
 
     # Map every marketed FR INN by ATC4
     bdpm_by_atc4: dict[str, set[str]] = defaultdict(set)
@@ -311,22 +349,28 @@ def run_audit(index_path: Path, cache_dir: Path, fail_on_critical: bool = False)
             elif is_antagonist_class and "agonist" in combined and not any(w in combined for w in ("antagonist", "blocker", "inhibitor")):
                 polarity_conflicts.append((ui, entry["meshLabel"], m["inn"], atc5_list))
 
-    # Generic ATC2-chapter outlier scan across therapeutic classes (>= 4 molecules with ATC5)
+    # Generic ATC1/ATC2 & ATC3-subgroup outlier scan across therapeutic classes (>= 4 molecules with ATC5)
     atc_outliers: list[tuple[str, str, str, float, list[tuple[str, list[str]]]]] = []
+    atc3_outliers: list[tuple[str, str, str, float, list[tuple[str, list[str]]]]] = []
     for ui, entry in sorted(classes.items()):
         mols_with_atc = [m for m in entry["molecules"] if m.get("atc5")]
         if len(mols_with_atc) < 4:
             continue
         atc1_counts: Counter[str] = Counter()
         atc2_counts: Counter[str] = Counter()
+        atc3_counts: Counter[str] = Counter()
         for m in mols_with_atc:
             for ch1 in {c[:1] for c in m["atc5"]}:
                 atc1_counts[ch1] += 1
             for ch2 in {c[:3] for c in m["atc5"]}:
                 atc2_counts[ch2] += 1
+            for ch3 in {c[:4] for c in m["atc5"]}:
+                atc3_counts[ch3] += 1
         top_ch2, top_ch2_n = atc2_counts.most_common(1)[0]
         top_ch1, top_ch1_n = atc1_counts.most_common(1)[0]
+        top_ch3, top_ch3_n = atc3_counts.most_common(1)[0]
         dom_ratio = top_ch1_n / len(mols_with_atc)
+        dom_atc3_ratio = top_ch3_n / len(mols_with_atc)
         # Flag classes where >= 65% share a single ATC1 chapter, and list molecules with ZERO codes in that ATC1 chapter
         # (excluding topical/ophthalmic equivalents S01/D06/D07/R01/R02/A01 when systemic J01/H02/C07/M01 is dominant)
         if dom_ratio >= 0.65:
@@ -340,6 +384,36 @@ def run_audit(index_path: Path, cache_dir: Path, fail_on_critical: bool = False)
                     outliers_in_class.append((m["inn"], m["atc5"]))
             if outliers_in_class:
                 atc_outliers.append((ui, entry["meshLabel"], f"{top_ch1} (top ATC2={top_ch2}:{top_ch2_n}/{len(mols_with_atc)})", round(dom_ratio, 2), outliers_in_class))
+
+        # Flag classes where >= 75% share a single ATC3 subgroup, and list molecules outside that ATC3 subgroup
+        if dom_atc3_ratio >= 0.75:
+            atc3_outliers_in_class: list[tuple[str, list[str]]] = []
+            for m in mols_with_atc:
+                mol_ch3s = {c[:4] for c in m["atc5"]}
+                mol_ch1s = {c[:1] for c in m["atc5"]}
+                if top_ch3 not in mol_ch3s:
+                    if top_ch1 in ("J", "M", "H", "C", "R") and mol_ch1s <= {"S", "D", "A", "R", "G"}:
+                        continue
+                    atc3_outliers_in_class.append((m["inn"], m["atc5"]))
+            if atc3_outliers_in_class:
+                atc3_outliers.append((ui, entry["meshLabel"], f"top ATC3={top_ch3}:{top_ch3_n}/{len(mols_with_atc)}", round(dom_atc3_ratio, 2), atc3_outliers_in_class))
+
+    # [CRITIQUE-11] Strict is_valid_inn_term check on 100% of internationalInns (classes + atc4Classes)
+    critical_invalid_intl_inns: list[tuple[str, str]] = []
+    for ui, entry in sorted(classes.items()):
+        for intl_inn in entry.get("internationalInns", []):
+            if not builder.is_valid_inn_term(intl_inn):
+                critical_invalid_intl_inns.append((ui, str(intl_inn)))
+    for a4_code, a4_entry in sorted((data.get("atc4Classes") or {}).items()):
+        if not isinstance(a4_entry, dict):
+            continue
+        for intl_inn in a4_entry.get("internationalInns", []):
+            if not builder.is_valid_inn_term(intl_inn):
+                critical_invalid_intl_inns.append((f"ATC4:{a4_code}", str(intl_inn)))
+
+    # Golden Set + schema/internationalInns/excludedSuperclasses/atc4Classes circuit-breaker verification
+    effective_golden = golden_set_path if golden_set_path is not None else (SCRIPT_DIR / "golden_set.json")
+    circuit_breaker_errors = builder.run_circuit_breaker(data, effective_golden, previous_artifact_path=None)
 
     # =========================================================================
     # 3. CLINICAL RELEVANCE OF CLASSES (NON-THERAPEUTIC D27.720.* / D27.888.*)
@@ -425,11 +499,25 @@ def run_audit(index_path: Path, cache_dir: Path, fail_on_critical: bool = False)
     for msg in critical_atc5_collisions:
         print(f"  - {msg}")
 
-    print(f"\n[MAJEUR-1] Outliers de chapitre ATC (classes homogènes >=65% avec molécules d'un autre chapitre ATC1) : {len(atc_outliers)}")
+    print(f"\n[CRITIQUE-10] Violations disjoncteur (Schéma / Hygiène / Golden Set / ATC4 / Intl) : {len(circuit_breaker_errors)}")
+    for msg in circuit_breaker_errors:
+        print(f"  - {msg}")
+
+    print(f"\n[CRITIQUE-11] Libellés non-DCI invalides dans internationalInns (classes + atc4Classes) : {len(critical_invalid_intl_inns)}")
+    for owner_key, bad_term in critical_invalid_intl_inns[:40]:
+        print(f"  - {owner_key}: {bad_term!r}")
+
+    print(f"\n[MAJEUR-1] Outliers de chapitre ATC1 (classes homogènes >=65% avec molécules d'un autre chapitre) : {len(atc_outliers)}")
     for ui, label, dom, ratio, outs in atc_outliers[:40]:
         out_str = ", ".join(f"{i}({','.join(c)})" for i, c in outs[:8])
         more = f" +{len(outs) - 8}" if len(outs) > 8 else ""
         print(f"  - {ui} | {label} [dom={dom}, {int(ratio*100)}%] -> {out_str}{more}")
+
+    print(f"\n[MAJEUR-1b] Outliers de sous-classe ATC3 (classes homogènes >=75% dans un même ATC3) : {len(atc3_outliers)}")
+    for ui, label, dom, ratio, outs in atc3_outliers[:40]:
+        out_str = ", ".join(f"{i}({','.join(c)})" for i, c in outs[:8])
+        more = f" +{len(outs) - 8}" if len(outs) > 8 else ""
+        print(f"  - {ui} | {label} [{dom}, {int(ratio*100)}%] -> {out_str}{more}")
 
     print(f"\n[MAJEUR-2] Classes 1-2 DCI sous-couvertes par rapport à leur ATC4 homogène BDPM : {len(undercovered_classes)}")
     for ui, label, n, atc4, atc4_en, present, missing in undercovered_classes[:40]:
@@ -455,6 +543,8 @@ def run_audit(index_path: Path, cache_dir: Path, fail_on_critical: bool = False)
         + len(polarity_conflicts)
         + len(non_therapeutic_d27720_only)
         + len(non_therapeutic_d27888_only)
+        + len(circuit_breaker_errors)
+        + len(critical_invalid_intl_inns)
     )
     print(f"\n=== TOTAL ANOMALIES CRITIQUES : {total_critical} ===")
     if fail_on_critical and total_critical > 0:
@@ -466,9 +556,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Exhaustive audit of bdpm-mesh-inn-index.json")
     parser.add_argument("--index", type=Path, default=Path("src/data/bdpm-mesh-inn-index.json"))
     parser.add_argument("--cache-dir", type=Path, default=Path("scripts/pharma/.cache"))
+    parser.add_argument("--golden-set", type=Path, default=None)
+    parser.add_argument("--offline", action="store_true", help="Skip BDPM/SMT/NLM cache loading (CI PR mode)")
     parser.add_argument("--fail-on-critical", action="store_true")
     args = parser.parse_args()
-    return run_audit(args.index, args.cache_dir, fail_on_critical=args.fail_on_critical)
+    return run_audit(
+        args.index,
+        args.cache_dir,
+        fail_on_critical=args.fail_on_critical,
+        offline=args.offline,
+        golden_set_path=args.golden_set,
+    )
 
 
 if __name__ == "__main__":

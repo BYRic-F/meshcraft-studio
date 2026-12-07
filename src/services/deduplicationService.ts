@@ -529,6 +529,51 @@ function canMatchByTitleFallback(a: CanonicalStudyRecord, b: CanonicalStudyRecor
 }
 
 /**
+ * Garantit qu'un corpus contenant déjà des notices PubMed (ex. restauré depuis « Mes revues »
+ * ou chargé avant l'introduction des `importBatches`) dispose bien d'un lot PubMed cohérent
+ * avant le calcul des compteurs PRISMA 2020, afin de préserver strictement l'invariant :
+ * `totalIdentified (chargées) - duplicatesRemoved === uniqueCorpusCount`.
+ */
+export function ensureBaselinePubMedBatch(
+  records: readonly CanonicalStudyRecord[],
+  importBatches?: readonly SourceImportBatch[],
+  additionalBaselineRecords?: readonly CanonicalStudyRecord[]
+): SourceImportBatch[] {
+  const existingBatches = importBatches ? [...importBatches] : [];
+  const hasPubMedBatch = existingBatches.some(
+    (b) => b.source === 'pubmed' || (b.rawBySource?.pubmed ?? 0) > 0
+  );
+  if (hasPubMedBatch) {
+    return existingBatches;
+  }
+
+  const primaryPubMed = records.filter((rec) => rec.sources.includes('pubmed'));
+  const secondaryPubMed = (additionalBaselineRecords ?? []).filter((rec) =>
+    rec.sources.includes('pubmed')
+  );
+  const pubmedRecords =
+    secondaryPubMed.length > primaryPubMed.length ? secondaryPubMed : primaryPubMed;
+
+  if (pubmedRecords.length === 0) {
+    return existingBatches;
+  }
+
+  const pubmedRegistryCount = pubmedRecords.filter(
+    (rec) => rec.recordKind === 'trial_registry'
+  ).length;
+  const synthesizedBatch: SourceImportBatch = {
+    batchId: 'pubmed:synthesized-baseline',
+    source: 'pubmed',
+    importedAt: Date.now(),
+    rawRecordCount: pubmedRecords.length,
+    registryRecordCount: pubmedRegistryCount,
+    rawBySource: { pubmed: pubmedRecords.length }
+  };
+
+  return [synthesizedBatch, ...existingBatches];
+}
+
+/**
  * Calcule les compteurs PRISMA 2020 exacts (brut par base, bases vs registres, doublons retirés, corpus unique).
  */
 export function computeCorpusDeduplicationStats(
@@ -540,7 +585,8 @@ export function computeCorpusDeduplicationStats(
   let totalIdentifiedRegisters = 0;
 
   if (importBatches && importBatches.length > 0) {
-    for (const batch of importBatches) {
+    const effectiveBatches = ensureBaselinePubMedBatch(uniqueRecords, importBatches);
+    for (const batch of effectiveBatches) {
       if (batch.rawBySource && Object.keys(batch.rawBySource).length > 0) {
         for (const [src, count] of Object.entries(batch.rawBySource) as Array<
           [BibliographicSource, number | undefined]
@@ -768,7 +814,11 @@ export function deduplicateAndMergeCorpus(
     insertOrMerge(incoming, true);
   }
 
-  const stats = computeCorpusDeduplicationStats(mergedList, importBatches);
+  const effectiveBatches =
+    importBatches && importBatches.length > 0
+      ? ensureBaselinePubMedBatch(mergedList, importBatches, existingRecords)
+      : importBatches;
+  const stats = computeCorpusDeduplicationStats(mergedList, effectiveBatches);
   const fullyOverlapping =
     isFullyOverlappingReimport(incomingRecords.length, addedRecordsCount, mergedDuplicatesCount) &&
     sameSourceDuplicatesCount === incomingRecords.length;

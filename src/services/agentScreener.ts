@@ -1,5 +1,5 @@
 /**
- * Agent de Dépouillement Clinique — OpenAI Cloud (Tier 'batch' : gpt-4.1-mini -> gpt-4o-mini)
+ * Agent de Dépouillement Clinique — OpenAI Cloud (Tier 'batch' : gpt-5-mini -> gpt-5-nano)
  *
  * L'analyse sémantique est effectuée par le modèle OpenAI haut-débit (Tier 'batch')
  * qui lit le titre, le résumé compressé et les descripteurs MeSH réels de chaque notice bibliographique.
@@ -7,6 +7,7 @@
 
 import {
   aiScreenBatchArticles,
+  allowsSecondaryLiterature,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
   ScreeningContext,
@@ -99,10 +100,13 @@ const NARRATIVE_OR_EDITORIAL_PUBTYPE_SET = new Set([
   'guideline'
 ]);
 
-const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
+const EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET = new Set([
   'systematic review',
   'meta-analysis',
-  'network meta-analysis',
+  'network meta-analysis'
+]);
+
+const PRIMARY_STUDY_PUBTYPE_SET = new Set([
   'randomized controlled trial',
   'controlled clinical trial',
   'pragmatic clinical trial',
@@ -113,8 +117,106 @@ const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
   'cohort studies'
 ]);
 
+const PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET = new Set([
+  ...EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET,
+  ...PRIMARY_STUDY_PUBTYPE_SET
+]);
+
 const PRIMARY_OR_SYSTEMATIC_TEXT_RE =
   /\b(?:systematic\s+review|meta[\s-]analysis|randomi[sz]ed|clinical\s+trial|cohort|case[\s-]control|observational|multicenter\s+study)\b/i;
+
+const PURE_NON_ORIGINAL_PUBTYPE_SET = new Set([
+  'editorial',
+  'comment',
+  'letter'
+]);
+
+const ELIGIBLE_STUDY_PUBTYPE_RE =
+  /\b(?:randomized\s+controlled\s+trial|controlled\s+clinical\s+trial|pragmatic\s+clinical\s+trial|clinical\s+trial|clinical\s+study|observational\s+study|comparative\s+study|multicenter\s+study|cohort\s+studies|systematic\s+review|meta[\s-]analysis|equivalence\s+trial|evaluation\s+study|validation\s+study|case\s+reports)\b/i;
+
+const RESEARCH_LETTER_OR_BRIEF_REPORT_RE =
+  /\b(?:research\s+letter|brief\s+(?:report|communication)|short\s+(?:report|communication)|original\s+investigation)\b/i;
+
+export interface DeterministicScreeningPreFilterDecision {
+  readonly status: 'maybe' | 'excluded';
+  readonly exclusionReason?: string;
+  readonly evidenceSnippet: string;
+  readonly evaluatedBy: 'local_guardrail';
+}
+
+/**
+ * Pré-filtre déterministe avant tout appel LLM (`aiScreenBatchArticles`) :
+ * court-circuite avec 0 token les notices déjà caractérisables par leurs métadonnées structurées
+ * (protocoles/registres, abstracts de congrès, types purement non originaux Editorial/Comment/Letter
+ * hors Clinical Trial / RCT / Research Letter, et résumés absents).
+ */
+export function evaluateDeterministicScreeningPreFilter(
+  record: {
+    readonly id?: string;
+    readonly pmid?: string;
+    readonly doi?: string;
+    readonly url?: string;
+    readonly source?: string;
+    readonly title?: string;
+    readonly abstract?: string;
+    readonly recordKind?: StudyRecordKind;
+    readonly publicationTypes?: readonly string[];
+    readonly identifiers?: StudyIdentifiers;
+  }
+): DeterministicScreeningPreFilterDecision | null {
+  if (isTrialRegistryOrProtocolRecord(record)) {
+    return {
+      status: 'maybe',
+      evidenceSnippet:
+        "Protocole ou fiche de registre d'essai sans résultats publiés : retenu par précaution pour vérification (directive Cochrane / PRISMA 2020).",
+      evaluatedBy: 'local_guardrail'
+    };
+  }
+
+  if (isConferenceAbstractRecord(record)) {
+    return {
+      status: 'maybe',
+      evidenceSnippet:
+        "Abstract de congrès isolé : à vérifier pour rechercher une publication complète (directive Cochrane / PRISMA 2020).",
+      evaluatedBy: 'local_guardrail'
+    };
+  }
+
+  const rawPubTypes = (record.publicationTypes ?? []).map((pt) => pt.trim()).filter(Boolean);
+  const normalizedPubTypes = rawPubTypes.map((pt) => pt.toLowerCase());
+  const matchedNonOriginal = rawPubTypes.filter((pt) =>
+    PURE_NON_ORIGINAL_PUBTYPE_SET.has(pt.toLowerCase())
+  );
+
+  if (matchedNonOriginal.length > 0) {
+    const hasEligibleStudyType = normalizedPubTypes.some(
+      (pt) => PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET.has(pt) || ELIGIBLE_STUDY_PUBTYPE_RE.test(pt)
+    );
+    const isResearchLetter =
+      RESEARCH_LETTER_OR_BRIEF_REPORT_RE.test(record.title || '') ||
+      normalizedPubTypes.some((pt) => RESEARCH_LETTER_OR_BRIEF_REPORT_RE.test(pt));
+
+    if (!hasEligibleStudyType && !isResearchLetter) {
+      return {
+        status: 'excluded',
+        exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
+        evidenceSnippet: `Type de publication non original (${matchedNonOriginal.join(', ')}) : exclu de façon déterministe avant dépouillement IA.`,
+        evaluatedBy: 'local_guardrail'
+      };
+    }
+  }
+
+  if (hasMissingOrEmptyAbstract(record.abstract)) {
+    return {
+      status: 'maybe',
+      evidenceSnippet:
+        "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
+      evaluatedBy: 'local_guardrail'
+    };
+  }
+
+  return null;
+}
 
 /**
  * Garde-fou déterministe de précaution Cochrane au dépouillement :
@@ -135,14 +237,17 @@ export function applyScreeningPrecautionGuardrail(
     readonly publicationTypes?: readonly string[];
     readonly identifiers?: StudyIdentifiers;
   },
-  aiDecision: Pick<BatchScreenItemResult, 'status' | 'evidenceSnippet'>
+  aiDecision: Pick<BatchScreenItemResult, 'status' | 'evidenceSnippet' | 'exclusionCategory'>,
+  screeningContext?: ScreeningContext
 ): {
   readonly status: BatchScreenItemResult['status'];
+  readonly exclusionCategory?: BatchScreenItemResult['exclusionCategory'];
   readonly evidenceSnippet?: string;
 } {
   if (aiDecision.status !== 'included') {
     return {
       status: aiDecision.status,
+      ...(aiDecision.exclusionCategory ? { exclusionCategory: aiDecision.exclusionCategory } : {}),
       ...(aiDecision.evidenceSnippet ? { evidenceSnippet: aiDecision.evidenceSnippet } : {})
     };
   }
@@ -164,6 +269,24 @@ export function applyScreeningPrecautionGuardrail(
   const normalizedPubTypes = (record.publicationTypes ?? [])
     .map((pt) => pt.trim().toLowerCase())
     .filter(Boolean);
+
+  if (!allowsSecondaryLiterature(screeningContext)) {
+    const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
+      EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
+    );
+    const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
+      PRIMARY_STUDY_PUBTYPE_SET.has(pt)
+    );
+    if (hasExplicitSecondarySynthesis && !hasPrimaryStudyType) {
+      return {
+        status: 'excluded',
+        exclusionCategory: 'study_design',
+        evidenceSnippet:
+          'Revue systématique / méta-analyse / NMA exclue en revue d\'études primaires (utile pour recoupement bibliographique / snowballing).'
+      };
+    }
+  }
+
   const hasNarrativeOrEditorialType = normalizedPubTypes.some((pt) =>
     NARRATIVE_OR_EDITORIAL_PUBTYPE_SET.has(pt)
   );
@@ -172,7 +295,11 @@ export function applyScreeningPrecautionGuardrail(
       PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET.has(pt)
     );
     const combinedText = `${record.title || ''} ${record.abstract || ''}`;
-    if (!hasPrimaryOrSystematicType && !PRIMARY_OR_SYSTEMATIC_TEXT_RE.test(combinedText)) {
+    if (
+      !hasPrimaryOrSystematicType &&
+      !PRIMARY_OR_SYSTEMATIC_TEXT_RE.test(combinedText) &&
+      !RESEARCH_LETTER_OR_BRIEF_REPORT_RE.test(record.title || '')
+    ) {
       return {
         status: 'maybe',
         evidenceSnippet: 'Revue narrative / éditorial probable : vérifier l\'existence de données primaires.'
@@ -486,13 +613,16 @@ export async function runAgentScreeningDeep(
         continue;
       }
 
-      const guarded = applyScreeningPrecautionGuardrail(base, aiRes);
+      const guarded = applyScreeningPrecautionGuardrail(base, aiRes, screeningContext);
       const screened: ScreenedArticle = {
         ...base,
         status: guarded.status,
         exclusionReason:
           guarded.status === 'excluded'
-            ? formatPrismaExclusionReason(aiRes.exclusionCategory, aiRes.exclusionReason)
+            ? formatPrismaExclusionReason(
+                guarded.exclusionCategory ?? aiRes.exclusionCategory,
+                aiRes.exclusionReason
+              )
             : undefined,
         evidenceSnippet:
           guarded.evidenceSnippet ||
@@ -526,57 +656,77 @@ export async function runAgentScreeningDeep(
     }
   };
 
-  // 1. Filtrer AVANT le découpage en lots : les notices sans résumé passent immédiatement en 'maybe' par paquets de 20 sans appel LLM
-  const articlesWithAbstract: IndexedArticle[] = [];
-  let noAbstractBatch: ScreenedArticle[] = [];
+  // 1. Pré-filtrage déterministe AVANT le découpage en lots (0 appel LLM) :
+  //    protocoles/registres, abstracts de congrès, types purement non originaux (Editorial/Comment/Letter hors RCT/Research Letter) et notices sans résumé.
+  const articlesForLlm: IndexedArticle[] = [];
+  let preFilteredBatch: ScreenedArticle[] = [];
   for (let i = 0; i < total; i++) {
     const article = articles[i];
-    if (hasMissingOrEmptyAbstract(article.abstract)) {
-      const base = buildCanonicalBase(article);
+    const base = buildCanonicalBase(article);
+    const deterministicDecision = evaluateDeterministicScreeningPreFilter(base);
+    if (deterministicDecision) {
       const screened: ScreenedArticle = {
         ...base,
-        status: 'maybe',
-        evidenceSnippet:
-          "Résumé absent dans la notice : retenu par précaution pour vérification sur texte intégral (directive Cochrane / PRISMA 2020).",
-        evaluatedBy: 'local_guardrail'
+        status: deterministicDecision.status,
+        ...(deterministicDecision.exclusionReason
+          ? { exclusionReason: deterministicDecision.exclusionReason }
+          : {}),
+        evidenceSnippet: deterministicDecision.evidenceSnippet,
+        evaluatedBy: deterministicDecision.evaluatedBy
       };
       recordScreenedSlot(i, screened);
-      noAbstractBatch.push(screened);
-      if (noAbstractBatch.length >= BATCH_SIZE) {
-        onArticlesScreenedBatch?.(noAbstractBatch, completedCount, total);
-        noAbstractBatch = [];
+      preFilteredBatch.push(screened);
+      if (preFilteredBatch.length >= BATCH_SIZE) {
+        onArticlesScreenedBatch?.(preFilteredBatch, completedCount, total);
+        preFilteredBatch = [];
       }
     } else {
-      articlesWithAbstract.push({ slotIndex: i, article });
+      articlesForLlm.push({ slotIndex: i, article });
     }
   }
-  if (noAbstractBatch.length > 0) {
-    onArticlesScreenedBatch?.(noAbstractBatch, completedCount, total);
+  if (preFilteredBatch.length > 0) {
+    onArticlesScreenedBatch?.(preFilteredBatch, completedCount, total);
   }
 
-  const totalWithAbstract = articlesWithAbstract.length;
+  const totalForLlm = articlesForLlm.length;
+  const preFilteredCount = total - totalForLlm;
+  const formatUnifiedProgressMessage = (): string => {
+    const preFilterSuffix =
+      preFilteredCount > 0 ? ` (${preFilteredCount} pré-filtrées localement)` : '';
+    if (completedCount >= total) {
+      return `Dépouillement terminé : ${completedCount} / ${total} notices traitées${preFilterSuffix}.`;
+    }
+    return `Analyse IA par ${providerLabel} : ${completedCount} / ${total} notices traitées${preFilterSuffix}...`;
+  };
+
+  if (preFilteredCount > 0 && !isCancelled()) {
+    onProgress?.(completedCount, total, formatUnifiedProgressMessage());
+  }
+
   const batches: Array<{ startIdx: number; items: readonly IndexedArticle[] }> = [];
-  for (let i = 0; i < totalWithAbstract; i += BATCH_SIZE) {
+  for (let i = 0; i < totalForLlm; i += BATCH_SIZE) {
     batches.push({
       startIdx: i,
-      items: articlesWithAbstract.slice(i, i + BATCH_SIZE)
+      items: articlesForLlm.slice(i, i + BATCH_SIZE)
     });
   }
 
   const processBatch = async (batchEntry: { startIdx: number; items: readonly IndexedArticle[] }) => {
-    const { startIdx, items: batch } = batchEntry;
-    const batchStart = startIdx + 1;
-    const batchEnd = Math.min(startIdx + batch.length, totalWithAbstract);
+    const { items: batch } = batchEntry;
 
     if (isCancelled()) {
       markItemsPending(batch, false);
       return;
     }
 
-    onProgress?.(completedCount + 1, total, `Analyse du lot (${batchStart} à ${batchEnd} / ${totalWithAbstract}) par ${providerLabel}...`);
+    onProgress?.(completedCount, total, formatUnifiedProgressMessage());
 
     // 2. Traitement résilient du sous-lot avec retry + bisection
     await screenAbstractSubBatch(batch, true);
+
+    if (!isCancelled()) {
+      onProgress?.(completedCount, total, formatUnifiedProgressMessage());
+    }
   };
 
   for (let b = 0; b < batches.length; b += CONCURRENCY) {

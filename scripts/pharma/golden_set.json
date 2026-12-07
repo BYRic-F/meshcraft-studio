@@ -44,6 +44,7 @@
       "meshUi": "D000097789",
       "name": "Glucagon-Like Peptide-1 Receptor Agonists (GLP-1 RA / A10BJ+A10BX)",
       "mustInclude": ["dulaglutide", "liraglutide", "semaglutide", "tirzepatide"],
+      "mustIncludeIntl": ["lixisenatide", "exenatide", "albiglutide"],
       "minCount": 4,
       "maxCount": 7
     },
@@ -52,6 +53,7 @@
       "name": "Factor Xa Inhibitors (DOACs / B01AF)",
       "mustInclude": ["apixaban", "rivaroxaban"],
       "mustExclude": ["edoxaban"],
+      "mustIncludeIntl": ["edoxaban", "betrixaban"],
       "minCount": 2,
       "maxCount": 4
     },
@@ -147,7 +149,7 @@
     },
     {
       "meshUi": "D000075242",
-      "name": "Janus Kinase Inhibitors (JAKi / L04AF+L01EJ)",
+      "name": "Janus Kinase Inhibitors (JAKi / L04AF+L01EJ — zero L04AA/D11AH intl leakage)",
       "mustInclude": [
         "baricitinib",
         "deucravacitinib",
@@ -156,6 +158,16 @@
         "ruxolitinib",
         "tofacitinib",
         "upadacitinib"
+      ],
+      "mustIncludeIntl": ["peficitinib", "pacritinib"],
+      "mustExcludeIntl": [
+        "alemtuzumab",
+        "ozanimod",
+        "siponimod",
+        "avacopan",
+        "pimecrolimus",
+        "crisaborole",
+        "muromonab-cd3"
       ],
       "minCount": 7,
       "maxCount": 14
@@ -419,11 +431,41 @@
     },
     {
       "meshUi": "D018942",
-      "name": "Macrolides (chemical_tree strictly denoised to J01FA)",
+      "name": "Macrolides (chemical_tree strictly denoised to J01FA — zero S01AA/D10AF intl leakage)",
       "mustInclude": ["azithromycin", "clarithromycin", "erythromycin", "roxithromycin", "spiramycin"],
       "mustExclude": ["ivermectin", "tacrolimus", "everolimus", "trastuzumab emtansine"],
+      "mustExcludeIntl": [
+        "chloramphenicol",
+        "cefmenoxime",
+        "kanamycin",
+        "natamycin",
+        "nadifloxacin",
+        "sulfacetamide"
+      ],
       "minCount": 5,
       "maxCount": 8
+    },
+    {
+      "meshUi": "D010406",
+      "name": "Penicillins (zero S01AA intl leakage)",
+      "mustExcludeIntl": ["chloramphenicol", "cefmenoxime", "kanamycin", "natamycin"]
+    },
+    {
+      "meshUi": "D024841",
+      "name": "Fluoroquinolones (zero S01AA/S02AA intl leakage)",
+      "mustExcludeIntl": ["chloramphenicol", "cefmenoxime", "aluminium acetotartrate", "nitrofural"]
+    },
+    {
+      "meshUi": "D000925",
+      "name": "Anticoagulants (includes edoxaban & phenprocoumon in intl, excludes magnesium citrate)",
+      "mustInclude": ["apixaban", "rivaroxaban", "dabigatran", "warfarin", "enoxaparin"],
+      "mustIncludeIntl": ["edoxaban", "phenprocoumon"],
+      "mustExcludeIntl": ["magnesium citrate"]
+    },
+    {
+      "meshUi": "D000068776",
+      "name": "Sleep Aids, Pharmaceutical (zero N06AA TCA intl leakage)",
+      "mustExcludeIntl": ["nortriptyline", "desipramine", "amoxapine", "lofepramine"]
     },
     {
       "meshUi": "D006846",
@@ -454,6 +496,25 @@
       "mustInclude": ["granisetron", "ondansetron", "palonosetron", "clozapine", "risperidone"],
       "minCount": 10,
       "maxCount": 20
+    },
+    {
+      "meshUi": "D005343",
+      "name": "Fibrinolytic Agents (B01AD enzymatic thrombolytics strictly — no B01AA/AB/AC/AE/AF anticoagulants/antiplatelets)",
+      "mustInclude": ["alteplase", "tenecteplase"],
+      "mustExclude": [
+        "warfarin",
+        "acenocoumarol",
+        "phenprocoumon",
+        "fluindione",
+        "enoxaparin",
+        "clopidogrel",
+        "dabigatran",
+        "apixaban",
+        "rivaroxaban",
+        "edoxaban"
+      ],
+      "minCount": 2,
+      "maxCount": 8
     },
     {
       "meshUi": "D000900",

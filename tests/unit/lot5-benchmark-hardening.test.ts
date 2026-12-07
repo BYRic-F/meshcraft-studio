@@ -634,7 +634,7 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       expect(narrativeRes.status).toBe('maybe');
       expect(narrativeRes.evidenceSnippet).toMatch(/Revue narrative/i);
 
-      const sysRevRes = applyScreeningPrecautionGuardrail(
+      const sysRevDefaultRes = applyScreeningPrecautionGuardrail(
         {
           id: 'pmid:41111112',
           pmid: '41111112',
@@ -644,7 +644,21 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
         },
         { status: 'included', evidenceSnippet: 'Revue systématique éligible' }
       );
-      expect(sysRevRes.status).toBe('included');
+      expect(sysRevDefaultRes.status).toBe('excluded');
+      expect(sysRevDefaultRes.exclusionCategory).toBe('study_design');
+
+      const sysRevAllowedRes = applyScreeningPrecautionGuardrail(
+        {
+          id: 'pmid:41111112',
+          pmid: '41111112',
+          title: 'Proton pump inhibitors and acute interstitial nephritis: a systematic review',
+          abstract: 'Systematic review and meta-analysis of 14 observational studies.',
+          publicationTypes: ['Journal Article', 'Review', 'Systematic Review']
+        },
+        { status: 'included', evidenceSnippet: 'Revue systématique éligible' },
+        { activeFilters: ['systematic'] }
+      );
+      expect(sysRevAllowedRes.status).toBe('included');
 
       const cohortRes = applyScreeningPrecautionGuardrail(
         {

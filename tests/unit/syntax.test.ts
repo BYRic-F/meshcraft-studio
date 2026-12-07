@@ -1257,14 +1257,16 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       );
     });
 
-    it('doit court-circuiter (Hard Drop) "Absence d\'exposition" / "Adultes en soins primaires" et purger "Pharmacovigilance" de l\'Axe O', async () => {
+    it('doit court-circuiter (Hard Drop) "Absence d\'exposition" / "Adultes", préserver "soins primaires" et purger "Pharmacovigilance" de l\'Axe O', async () => {
       expect(isPassiveComparatorConcept("Absence d'exposition")).toBe(true);
       expect(isPassiveComparatorConcept('Placebo ou soins courants')).toBe(true);
-      expect(isUnrestrictedDemographicConcept('Adultes en soins primaires')).toBe(true);
+      expect(isUnrestrictedDemographicConcept('Adultes')).toBe(true);
+      expect(isUnrestrictedDemographicConcept('Population générale')).toBe(true);
+      expect(isUnrestrictedDemographicConcept('Adultes en soins primaires')).toBe(false);
 
       // Court-circuit strict avant tout appel réseau NLM/HeTOP (empêche l'hallucination "Exhibition"[Mesh])
       expect(await searchNcbiMesh("Absence d'exposition")).toBeNull();
-      expect(await searchNcbiMesh('Adultes en soins primaires')).toBeNull();
+      expect(await searchNcbiMesh('Adultes')).toBeNull();
 
       // Purge stricte de Pharmacovigilance / Iatrogénie égarés dans l'Axe O
       expect(stripIatrogenicTermsFromOutcome('Syndrome parkinsonien, Pharmacovigilance')).toBe('Syndrome parkinsonien');
