@@ -114,7 +114,7 @@ function isPipelineSettingsCandidate(value: unknown): value is PipelineSettings 
 }
 
 function MeSHcraftStudioShell() {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
 
   const [wizardStep, setWizardStep] = useState<WizardStepNumber>(1);
   const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
@@ -369,7 +369,7 @@ function MeSHcraftStudioShell() {
       previousAudit: {
         iteration: nextCount + 1,
         previousWarnings,
-        changesSummary: diffParts.length > 0 ? diffParts.join(' ; ') : 'Ajustement des paramètres/axes actifs'
+        changesSummary: diffParts.length > 0 ? diffParts.join(' ; ') : t.step2.refineDefaultChangesSummary
       }
     };
 
@@ -1143,10 +1143,11 @@ function MeSHcraftStudioShell() {
             resultData.mappedBlocks,
             picoInputs,
             screenedArticles,
-            deduplicationStats
+            deduplicationStats,
+            locale
           )
         : null,
-    [resultData, picoInputs, screenedArticles, deduplicationStats]
+    [resultData, picoInputs, screenedArticles, deduplicationStats, locale]
   );
 
   const reviewProgress: ProsperoReviewProgress = useMemo(() => {

@@ -2280,7 +2280,9 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       } else if (f === 'humans') {
         pubmedFilterElements.push(`"Humans"[mh]`);
         embaseFilterElements.push(`'human'/exp`);
-        cochraneFilterElements.push(`[mh "Humans"]`);
+        // P0-7 (Cochrane Handbook) : ne jamais imposer AND [mh "Humans"] sur CENTRAL
+        // afin de ne pas exclure les essais ClinicalTrials.gov / ICTRP / Embase / In-Process non indexés MeSH.
+        cochraneAnimalExclusion = `NOT ([mh "Animals"] NOT [mh "Humans"])`;
       } else if (f === 'humans_cochrane') {
         pubmedAnimalExclusion = `NOT ("Animals"[Mesh] NOT "Humans"[Mesh])`;
         embaseAnimalExclusion = `NOT (('animal'/exp OR 'nonhuman'/exp) NOT 'human'/exp)`;

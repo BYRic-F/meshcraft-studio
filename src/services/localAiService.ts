@@ -1064,7 +1064,15 @@ export function isPassiveComparatorConcept(rawText: string): boolean {
 export function isUnrestrictedDemographicConcept(rawText: string): boolean {
   const clean = (rawText || '').trim();
   if (!clean) return true;
-  return /^(?:adultes?(?:\s+(?:de\s+)?(?:18\s+ans\s+(?:et|ou)\s+plus|[≥>=]+\s*18\s+ans))?(?:\s+en\s+soins?\s+primaires?|\s+en\s+m[ée]decine\s+g[ée]n[ée]rale|\s+ambulatoires?|\s+tout\s+pays)?|population\s+g[ée]n[ée]rale(?:\s+adulte)?|patients?(?:\s+adultes?)?(?:\s+en\s+soins?\s+primaires?|\s+en\s+m[ée]decine\s+g[ée]n[ée]rale|\s+expos[ée]s?|\s+trait[ée]s?)?|sujets?\s+adultes?|tout\s+[âa]ge|humains?)$/i.test(
+  // Un contexte de soins primaires / médecine générale / ambulatoire est un vrai critère de cadrage clinique
+  if (
+    /\b(?:soins?\s+primaires?|m[ée]decine\s+g[ée]n[ée]rale|ambulatoires?|primary\s+care|general\s+practice|ambulatory|outpatients?)\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return /^(?:adultes?(?:\s+(?:de\s+)?(?:18\s+ans\s+(?:et|ou)\s+plus|[≥>=]+\s*18\s+ans))?(?:\s+tout\s+pays)?|population\s+g[ée]n[ée]rale(?:\s+adulte)?|patients?(?:\s+adultes?)?(?:\s+expos[ée]s?|\s+trait[ée]s?)?|sujets?\s+adultes?|tout\s+[âa]ge|humains?)$/i.test(
     clean
   );
 }
@@ -3938,6 +3946,53 @@ function isFatalAuthErrorMessage(err: unknown): boolean {
  * - bissection automatique en cas d'erreur de parsing JSON (`Rob2JsonParseError`) ;
  * - relance ciblée en cas d'omissions partielles dans un lot JSON par ailleurs valide.
  */
+/**
+ * Construit une évaluation déterministe sans appel LLM pour les formats non éligibles à la grille RoB 2
+ * (revues systématiques / méta-analyses relevant d'AMSTAR 2, revues narratives/éditoriaux `other` et registres d'essais).
+ */
+export function buildDeterministicNonRob2Evaluation(
+  art: Rob2BatchArticleInput
+): Rob2ArticleEvaluation | null {
+  const inferredDesign = inferStudyDesignFromText(
+    art.title || '',
+    art.abstract || '',
+    art.publicationTypes,
+    art.recordKind,
+    art
+  );
+  if (
+    inferredDesign !== 'review' &&
+    inferredDesign !== 'other' &&
+    inferredDesign !== 'trial_registry'
+  ) {
+    return null;
+  }
+
+  const recordKey = getArticleKey(art);
+  const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
+  const pmid = art.pmid?.trim() || mapKey;
+  const justification =
+    inferredDesign === 'review'
+      ? "Revue systématique / méta-analyse détectée : grille RoB 2 (essais randomisés) non applicable — évaluation requise via AMSTAR 2 sur texte intégral."
+      : inferredDesign === 'trial_registry'
+        ? "Registre ou protocole d'essai sans résultats publiés : hors grille d'évaluation des biais RoB 2 (N/A)."
+        : "Format hors grille RoB 2 (revue narrative, éditorial, recommandation ou autre) : non éligible au pré-repérage RoB 2 (N/A).";
+
+  return {
+    recordId: recordKey,
+    pmid,
+    d1: 'moderate',
+    d2: 'moderate',
+    d3: 'moderate',
+    d4: 'moderate',
+    d5: 'moderate',
+    overall: 'moderate',
+    studyDesign: inferredDesign,
+    justification,
+    evaluatedBy: 'Garde-fou local (Hors grille RoB 2)'
+  };
+}
+
 export async function runRoB2BatchEvaluationIsolated(
   articles: readonly Rob2BatchArticleInput[],
   options?: {
@@ -3964,14 +4019,24 @@ export async function runRoB2BatchEvaluationIsolated(
   const abortSignal = options?.abortSignal;
   const totalCount = articles.length;
 
-  // 1. Court-circuit local déterministe pour les notices sans résumé exploitable (< 25 car.) : 0 appel LLM
+  // 1. Court-circuit local déterministe :
+  //    - types d'études hors grille RoB 2 (`review`, `other`, `trial_registry`) : 0 appel LLM
+  //    - notices sans résumé exploitable (< 25 car.) : 0 appel LLM
   const withAbstractArticles: Rob2BatchArticleInput[] = [];
   const localGuardrailMap = new Map<string, Rob2ArticleEvaluation>();
 
   for (const art of articles) {
+    const recordKey = getArticleKey(art);
+    const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
+    const nonRob2Eval = buildDeterministicNonRob2Evaluation(art);
+    if (nonRob2Eval) {
+      results.set(mapKey, nonRob2Eval);
+      localGuardrailMap.set(mapKey, nonRob2Eval);
+      processedCount += 1;
+      continue;
+    }
+
     if (hasMissingOrShortAbstractForRob(art.abstract)) {
-      const recordKey = getArticleKey(art);
-      const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
       const pmid = art.pmid?.trim() || mapKey;
       const evalEntry: Rob2ArticleEvaluation = {
         recordId: recordKey,

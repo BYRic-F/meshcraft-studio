@@ -753,7 +753,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       if (sessionIdRef.current === activeSession && report.failedPendingCount && report.failedPendingCount > 0) {
         setFeedbackBanner({
           kind: 'error',
-          text: `${report.lastErrorMessage || 'Erreur de dépouillement IA.'} (${report.failedPendingCount} notice(s) restée(s) en attente — les autres lots ont été enregistrés.)`
+          text: `${report.lastErrorMessage || t.step3.screeningBatchErrorFallback} (${t.step3.screeningBatchPartialPending.replace('{n}', String(report.failedPendingCount))})`
         });
       }
     } catch (err: unknown) {
@@ -998,8 +998,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       d5: 'moderate' as const,
       overall: 'moderate' as const,
       studyDesign: effectiveDesign,
-      justification: 'Évaluation ajustée manuellement par le lecteur.',
-      evaluatedBy: 'Manuel'
+      justification: t.step4.robManualJustification,
+      evaluatedBy: t.step4.robManualEvaluator
     };
 
     const order: ReadonlyArray<'low' | 'moderate' | 'high'> = ['low', 'moderate', 'high'];
@@ -1009,7 +1009,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       ...existing,
       recordId: artKey,
       [domainKey]: nextVal,
-      evaluatedBy: 'Manuel'
+      evaluatedBy: t.step4.robManualEvaluator
     };
     updated.overall = computeCochraneOverallRating(updated.d1, updated.d2, updated.d3, updated.d4, updated.d5);
 
@@ -1190,10 +1190,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
     return (
       methodsReportText +
-      '\n\n## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES\n\n' +
+      `\n\n${t.step4.reportMatrixMarkdownHeading}\n\n` +
       readingMatrixMarkdown
     );
-  }, [wizardMode, step4Tab, methodsReportText, readingMatrixMarkdown]);
+  }, [wizardMode, step4Tab, methodsReportText, readingMatrixMarkdown, t.step4.reportMatrixMarkdownHeading]);
 
   const handleCopyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);

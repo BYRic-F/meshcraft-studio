@@ -105,7 +105,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     vi.restoreAllMocks();
   });
 
-  it('1. buildDeterministicProsperoData : tags PICO HeTOP/NCBI, exclusion stricte des blocs NOT, sources, dates/langues, radio Comparator même si activePico.c=false, outils RoB et jalons stage', () => {
+  it('1. buildDeterministicProsperoData : tags PICO HeTOP/NCBI, filtrage strict activePico, exclusion blocs NOT, sources conditionnelles, dates/langues, outils RoB et jalons stage', () => {
     const settings: PipelineSettings = {
       strategy: 'balanced',
       filters: ['humans_cochrane'],
@@ -129,12 +129,12 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
 
-    // Tags PICO & exclusion stricte des blocs NOT et axes inactifs en Section 12.3
+    // Tags PICO & exclusion stricte des blocs NOT et axes inactifs en Section 2 / Section 12.3
     expect(beforeScreening.section1.defaultConditionTags).toEqual(['Heart Failure']);
     expect(beforeScreening.section2.defaultInterventionTags).toEqual([
       'Sodium-Glucose Transporter 2 Inhibitors'
     ]);
-    expect(beforeScreening.section2.defaultComparatorTags).toEqual(['Placebos']);
+    expect(beforeScreening.section2.defaultComparatorTags).toEqual([]);
     expect(beforeScreening.section12.meshHeadings).toEqual([
       'Heart Failure',
       'Sodium-Glucose Transporter 2 Inhibitors'
@@ -143,18 +143,20 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     expect(beforeScreening.section12.meshHeadings).not.toContain('Child');
     expect(beforeScreening.section12.meshHeadings).not.toContain('Pediatrics');
 
-    // Comparator radio reste actif car picoInputs.c est non vide, même si activePico.c === false
-    expect(beforeScreening.section2.hasComparator).toBe(true);
+    // Comparator radio filtré strictement par activePico.c === false
+    expect(beforeScreening.section2.hasComparator).toBe(false);
     expect(beforeScreening.section2.comparatorMode).toBe(
-      'This review compares intervention(s) with a control or other intervention(s)'
+      'This review does not have any comparator(s) or control(s)'
     );
 
-    // Sources, langue, dates, published vs unpublished optionnel et préfixe Section 12
-    expect(beforeScreening.section6.mainSources).toEqual([
-      'PubMed',
-      'Embase',
-      'CENTRAL - Cochrane Central Register of Controlled Trials'
-    ]);
+    // Sources conditionnelles (Embase/CENTRAL traduits signalés à confirmer tant que non sélectionnés/importés)
+    expect(beforeScreening.section6.mainSources[0]).toBe('PubMed');
+    expect(beforeScreening.section6.mainSources[1]).toContain('Embase');
+    expect(beforeScreening.section6.mainSources[1]).toContain('to be confirmed');
+    expect(beforeScreening.section6.mainSources[2]).toContain('CENTRAL');
+    expect(beforeScreening.section6.mainSources[2]).toContain('to be confirmed');
+    expect(beforeScreening.section6.searchStrategyCaveats.join(' ')).toContain('Emtree');
+    expect(beforeScreening.section6.searchStrategyCaveats.join(' ')).toContain('date');
     expect(beforeScreening.section6.unpublishedStudies).toEqual([
       'We will search for published studies'
     ]);
@@ -228,7 +230,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     expect(afterScreening.section10.hasProspectiveWarning).toBe(true);
   });
 
-  it('2. Préserve picoInputs.o lorsque activePico.o === false et gère sans crash picoInputs.o === ""', async () => {
+  it('2. Préserve picoInputs.o dans le protocole PROSPERO lorsque activePico.o === false (Cochrane/PRESS) et gère sans crash picoInputs.o === ""', async () => {
     saveAiConfig({ provider: 'openai', apiKey: 'sk-test-prospero-1234567890' });
 
     const capturedPrompts: string[] = [];
@@ -278,7 +280,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       })
     );
 
-    // Cas A : activePico.o === false mais picoInputs.o est renseigné -> transmis intégralement au prompt et à originalLanguageNote
+    // Cas A : activePico.o === false mais picoInputs.o est renseigné -> conservé dans le protocole clinique PROSPERO
     const draftWithUncheckedO = await generateProsperoEnglishDraft({
       picoInputs: samplePico,
       settings: { activePico: { p: true, i: true, c: false, o: false, not: false } },
@@ -287,6 +289,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
     expect(capturedPrompts[0]).toContain(samplePico.o);
+    expect(capturedPrompts[0]).toContain('(active in search query: false)');
     expect(draftWithUncheckedO.fields.mainOutcomes).toContain('Heart failure hospitalizations - cardiovascular mortality');
     expect(draftWithUncheckedO.fields.mainOutcomes).not.toContain('\u2014');
     // Vérifie l'espace garanti avant '[' et le retrait du préfixe méta [Default: ...] sur context
@@ -297,7 +300,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     );
     expect(countWords(draftWithUncheckedO.fields.mainOutcomes)).toBeGreaterThanOrEqual(5);
 
-    // Cas B : picoInputs.o === '' (et même si l'IA renvoyait "") -> fallback >= 5 mots sans crash
+    // Cas B : picoInputs.o === '' -> fallback >= 5 mots sans crash
     const draftWithEmptyO = await generateProsperoEnglishDraft({
       picoInputs: { ...samplePico, o: '' },
       settings: { activePico: { p: true, i: true, c: false, o: false, not: false } },
@@ -696,7 +699,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
 
     const draft = await generateProsperoEnglishDraft({
       picoInputs: picoWithExclusions,
-      settings: { activePico: { p: true, i: true, c: true, o: false, not: false } },
+      settings: { activePico: { p: true, i: true, c: true, o: false, not: true } },
       mappedBlocks: sampleBlocks,
       pubmedQuery: '("Migraine Disorders"[Mesh]) AND ("Topiramate"[Mesh])',
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }

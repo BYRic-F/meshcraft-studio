@@ -13,13 +13,37 @@ import type { PicoInputs, PipelineSettings } from './multiAgentWorkflow';
 
 /**
  * Normalise les glyphes Unicode hors WinAnsi (Latin-1) pour les polices standard PDF
- * (Helvetica / Courier) tout en préservant les accents français Latin-1 (`é, è, ê, à, ç, ù, î, ô`, etc.).
+ * (Helvetica / Courier) tout en préservant les accents français Latin-1 (`é, è, ê, à, ç, ù, î, ô`, etc.),
+ * en translittérant les symboles grecs biomédicaux courants (`α, β, γ, δ, μ/µ, ...`)
+ * et en normalisant tous les retours à la ligne (`\r\n` / `\r` -> `\n`).
  */
 export function sanitizePdfWinAnsi(text: string): string {
   if (!text) return '';
-  let out = String(text)
+  const out = String(text)
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00AD/g, '')
     .replace(/\u0153/g, 'oe')
     .replace(/\u0152/g, 'OE')
+    .replace(/\u03B1/g, 'alpha')
+    .replace(/\u0391/g, 'Alpha')
+    .replace(/\u03B2/g, 'beta')
+    .replace(/\u0392/g, 'Beta')
+    .replace(/\u03B3/g, 'gamma')
+    .replace(/\u0393/g, 'Gamma')
+    .replace(/\u03B4/g, 'delta')
+    .replace(/\u0394/g, 'Delta')
+    .replace(/\u03B5/g, 'epsilon')
+    .replace(/\u0395/g, 'Epsilon')
+    .replace(/\u03BA/g, 'kappa')
+    .replace(/\u039A/g, 'Kappa')
+    .replace(/\u03BB/g, 'lambda')
+    .replace(/\u039B/g, 'Lambda')
+    .replace(/[\u03BC\u00B5]/g, 'u')
+    .replace(/\u039C/g, 'U')
+    .replace(/\u03C3/g, 'sigma')
+    .replace(/\u03A3/g, 'Sigma')
+    .replace(/\u03C9/g, 'omega')
+    .replace(/\u03A9/g, 'Omega')
     .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
     .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB]/g, '"')
     .replace(/[\u2013\u2014\u2015\u2212]/g, '-')
@@ -33,14 +57,13 @@ export function sanitizePdfWinAnsi(text: string): string {
     .replace(/\u2194/g, '<->')
     .replace(/[\u00A0\u202F\u2009\u2002\u2003]/g, ' ');
 
-  // Remplacer tout caractère résiduel hors plage Latin-1 imprimable (sauf \n, \r, \t)
+  // Remplacer tout caractère résiduel hors plage Latin-1 imprimable (sauf \n et \t)
   let safe = '';
   for (let i = 0; i < out.length; i += 1) {
     const code = out.charCodeAt(i);
     if (
       code === 9 ||
       code === 10 ||
-      code === 13 ||
       (code >= 32 && code <= 126) ||
       (code >= 160 && code <= 255)
     ) {
@@ -50,6 +73,90 @@ export function sanitizePdfWinAnsi(text: string): string {
     }
   }
   return safe;
+}
+
+/**
+ * Découpe une équation booléenne (PubMed, Embase, Cochrane CENTRAL) en lignes respectant
+ * `maxCharsPerLine` sans JAMAIS casser un token syntaxique atomique (`[mh "..."]`, `"..."[Mesh]`,
+ * `"..."[tiab]`, `'...'\/exp`, `...:ti,ab,kw`, ni les parenthèses adjacentes).
+ */
+export function wrapBooleanQueryForPdf(query: string, maxCharsPerLine = 94): string[] {
+  const safeMax = Math.max(24, Math.floor(maxCharsPerLine));
+  const clean = sanitizePdfWinAnsi(query).trim();
+  if (!clean) return [];
+
+  // Tokeniseur atomique : capture en une seule unité non sécable les clauses [mh "..."],
+  // les chaînes entre guillemets doubles/simples + leurs balises de champ, les bornes de dates
+  // Embase [DD-MM-YYYY to DD-MM-YYYY]/pd, ou tout autre token non-blanc.
+  const atomicTokenRe =
+    /\(*(?:\[mh\s+\^?"[^"]+"(?:\/[A-Za-z0-9_-]+)?\]|\[[^\]]+\]\/[a-z]+|"[^"]+"(?:\[[A-Za-z0-9:_-]+\]|:[A-Za-z,]+)?|'[^']+'(?:\/[a-z]+|:[A-Za-z,]+)?|\S+)\)*|\S+/g;
+
+  const outputLines: string[] = [];
+
+  for (const rawLine of clean.split('\n')) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine) {
+      outputLines.push('');
+      continue;
+    }
+
+    const tokens = trimmedLine.match(atomicTokenRe) ?? [trimmedLine];
+    let current = '';
+
+    for (const token of tokens) {
+      if (!current) {
+        if (token.length <= safeMax) {
+          current = token;
+        } else {
+          // Cas rare : un unique token dépasse la largeur de boîte -> couper uniquement sur un espace interne
+          // afin de ne jamais couper au milieu d'un suffixe `[Mesh]`, `[tiab]`, `:ti,ab,kw` ou `[mh "..."]`.
+          const words = token.split(/\s+/);
+          let sub = '';
+          for (const word of words) {
+            if (!sub) {
+              sub = word;
+            } else if (sub.length + 1 + word.length <= safeMax) {
+              sub = `${sub} ${word}`;
+            } else {
+              outputLines.push(sub);
+              sub = word;
+            }
+          }
+          current = sub;
+        }
+        continue;
+      }
+
+      if (current.length + 1 + token.length <= safeMax) {
+        current = `${current} ${token}`;
+      } else {
+        outputLines.push(current);
+        if (token.length <= safeMax) {
+          current = token;
+        } else {
+          const words = token.split(/\s+/);
+          let sub = '';
+          for (const word of words) {
+            if (!sub) {
+              sub = word;
+            } else if (sub.length + 1 + word.length <= safeMax) {
+              sub = `${sub} ${word}`;
+            } else {
+              outputLines.push(sub);
+              sub = word;
+            }
+          }
+          current = sub;
+        }
+      }
+    }
+
+    if (current) {
+      outputLines.push(current);
+    }
+  }
+
+  return outputLines;
 }
 
 export interface ProsperoSearchStrategyPdfParams {
@@ -130,7 +237,7 @@ export async function downloadProsperoSearchStrategyPdf(
     y += 5;
   };
 
-  const writeMonospaceBox = (label: string, queryText: string) => {
+  const writeMonospaceBox = (label: string, queryText: string, note?: string) => {
     ensureSpace(18);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
@@ -138,14 +245,27 @@ export async function downloadProsperoSearchStrategyPdf(
     doc.text(sanitizePdfWinAnsi(label), marginX, y);
     y += 4;
 
+    if (note) {
+      writeWrappedText(note, {
+        font: 'helvetica',
+        style: 'normal',
+        size: 8,
+        color: [71, 85, 105],
+        lineHeight: 3.8
+      });
+      y += 1;
+    }
+
     doc.setFont('courier', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
 
     const boxPadding = 3;
     const lineHeight = 3.8;
-    const clean = sanitizePdfWinAnsi(queryText.trim());
-    const wrapped = doc.splitTextToSize(clean, contentWidth - boxPadding * 2) as string[];
+    const innerWidth = contentWidth - boxPadding * 2;
+    const charWidthMm = Math.max(1.5, doc.getTextWidth('M'));
+    const maxCharsPerLine = Math.max(40, Math.floor(innerWidth / charWidthMm) - 1);
+    const wrapped = wrapBooleanQueryForPdf(queryText, maxCharsPerLine);
 
     let lineIdx = 0;
     while (lineIdx < wrapped.length) {
@@ -266,10 +386,18 @@ export async function downloadProsperoSearchStrategyPdf(
     writeMonospaceBox('PubMed / MEDLINE (NLM)', pubmedQuery);
   }
   if (embaseQuery) {
-    writeMonospaceBox('Embase.com (Elsevier)', embaseQuery);
+    writeMonospaceBox(
+      'Embase.com (Elsevier)',
+      embaseQuery,
+      'Note: /exp descriptors mapped from MeSH must be verified in the official Emtree thesaurus on Embase.com prior to execution.'
+    );
   }
   if (cochraneQuery) {
-    writeMonospaceBox('Cochrane CENTRAL (Cochrane Library)', cochraneQuery);
+    writeMonospaceBox(
+      'Cochrane CENTRAL (Cochrane Library)',
+      cochraneQuery,
+      'Note: exported CENTRAL syntax does not embed publication date bounds natively; apply date limits directly in Cochrane Library filters. Human filtering uses non-destructive NOT ([mh "Animals"] NOT [mh "Humans"]).'
+    );
   }
 
   // 5. Pied de page avec pagination (Page X / Y)

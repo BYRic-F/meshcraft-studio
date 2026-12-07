@@ -1940,24 +1940,51 @@ export default function EquationOutput({
         ) : <div />}
 
         {onGoToStep3 && (
-          <button
-            type="button"
-            disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-            onClick={onGoToStep3}
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-xs cursor-pointer"
-          >
-            {isUpdatingQuery ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>{t.step2.pubmedRecountingBeforeStep3}</span>
-              </>
-            ) : (
-              <>
-                <span>{t.step2.goToStep3}</span>
-                <ArrowRight className="w-4 h-4" />
-              </>
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {isPubMedQueryModified && (
+              <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>{t.step2.step3BlockedRecountHint}</span>
+                {onUpdatePubMedQuery && (
+                  <button
+                    type="button"
+                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                    onClick={() => {
+                      void onUpdatePubMedQuery(customPubMedQuery, {
+                        mappedBlocks: editableBlocks,
+                        embaseQuery: customEmbaseQuery,
+                        cochraneQuery: customCochraneQuery,
+                        compiledInventory: resultData.compiledInventory
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
+                    <span>{t.step2.applyEditedQueryBtn}</span>
+                  </button>
+                )}
+              </div>
             )}
-          </button>
+            <button
+              type="button"
+              disabled={Boolean(isPubMedQueryModified || isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+              title={isPubMedQueryModified ? t.step2.step3BlockedRecountHint : undefined}
+              onClick={onGoToStep3}
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-xs cursor-pointer"
+            >
+              {isUpdatingQuery ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>{t.step2.pubmedRecountingBeforeStep3}</span>
+                </>
+              ) : (
+                <>
+                  <span>{t.step2.goToStep3}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </div>
         )}
       </div>
     </section>

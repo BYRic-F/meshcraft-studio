@@ -102,8 +102,11 @@ export function reconcileExclusionBreakdown(
     });
 }
 
-function formatDuplicatesRemovedFr(count: number): string {
-  const formatted = count.toLocaleString('fr-FR');
+function formatDuplicatesRemovedLocalized(count: number, locale: PrismaReportLocale = 'fr'): string {
+  const formatted = count.toLocaleString(locale === 'en' ? 'en-US' : 'fr-FR');
+  if (locale === 'en') {
+    return count <= 1 ? `${formatted} duplicate removed` : `${formatted} duplicates removed`;
+  }
   return count <= 1 ? `${formatted} doublon éliminé` : `${formatted} doublons éliminés`;
 }
 
@@ -333,7 +336,9 @@ export function generateThesisMethodologyText(
   settings?: PipelineSettings,
   mappedBlocks?: readonly MappedBlock[]
 ): string {
-  const dateStr = new Date().toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' });
+  const isEn = locale === 'en';
+  const numLocale = isEn ? 'en-US' : 'fr-FR';
+  const dateStr = new Date().toLocaleDateString(numLocale, { year: 'numeric', month: 'long', day: 'numeric' });
   const pendingFullText = prisma.eligibility.pendingFullText ?? 0;
   const reconciledScreeningBreakdown = reconcileExclusionBreakdown(
     prisma.eligibility.exclusionBreakdown,
@@ -358,10 +363,14 @@ export function generateThesisMethodologyText(
 
   const embaseSection = embaseQuery && embaseQuery.trim().length > 0
     ? embaseQuery
-    : 'Non renseignée dans cet export.';
+    : isEn
+      ? 'Not provided in this export.'
+      : 'Non renseignée dans cet export.';
 
   const cochraneSection = cochraneQuery && cochraneQuery.trim().length > 0
-    ? `\n\nÉquation de recherche Cochrane CENTRAL :\n${cochraneQuery}`
+    ? isEn
+      ? `\n\nCochrane CENTRAL search strategy:\n${cochraneQuery}`
+      : `\n\nÉquation de recherche Cochrane CENTRAL :\n${cochraneQuery}`
     : '';
 
   const hasPubmed = prisma.identification.pubmedHits > 0;
@@ -386,7 +395,32 @@ export function generateThesisMethodologyText(
   const pendingScreening = prisma.screening.recordsPending ?? 0;
 
   let databasesParagraph = '';
-  if (!hasEmbase && !hasCochrane && !hasOtherRis) {
+  if (isEn) {
+    if (!hasEmbase && !hasCochrane && !hasOtherRis) {
+      databasesParagraph =
+        'PubMed / MEDLINE (National Library of Medicine) was searched using controlled MeSH descriptors combined with title/abstract free-text terms [TiAb] linked by Boolean operators AND, OR, and NOT. Translated strategies for Embase (Elsevier) and Cochrane CENTRAL are provided below for multi-database extension.';
+    } else {
+      const queriedDbs = [
+        ...(hasPubmed ? ['PubMed / MEDLINE (National Library of Medicine)'] : []),
+        ...(hasEmbase ? ['Embase (Elsevier)'] : []),
+        ...(hasCochrane ? ['Cochrane Library (Reviews & CENTRAL)'] : []),
+        ...(hasOtherRis ? ['Additional bibliographic imports (.ris)'] : [])
+      ];
+      const joinedDbs =
+        queriedDbs.length <= 1
+          ? queriedDbs[0] || 'PubMed / MEDLINE (National Library of Medicine)'
+          : queriedDbs.length === 2
+            ? `${queriedDbs[0]} and ${queriedDbs[1]}`
+            : `${queriedDbs.slice(0, -1).join(', ')}, and ${queriedDbs[queriedDbs.length - 1]}`;
+      const remainingNote =
+        !hasEmbase
+          ? ' The translated strategy for Embase (Elsevier) is provided below for optional extension.'
+          : !hasCochrane
+            ? ' The translated strategy for Cochrane CENTRAL is provided below for optional extension.'
+            : '';
+      databasesParagraph = `${joinedDbs} were searched. Strategies combine controlled vocabulary descriptors (MeSH for PubMed/Cochrane${hasEmbase ? ', Emtree for Embase' : ''}) and title/abstract free-text terms [TiAb] linked by Boolean operators AND, OR, and NOT.${remainingNote}`;
+    }
+  } else if (!hasEmbase && !hasCochrane && !hasOtherRis) {
     databasesParagraph =
       "La base de données PubMed / MEDLINE (National Library of Medicine) a été interrogée. L'équation combine les descripteurs contrôlés MeSH et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens AND, OR et NOT. Les équations traduites pour Embase (Elsevier) et Cochrane CENTRAL sont fournies ci-dessous pour une extension multi-bases.";
   } else {
@@ -411,138 +445,347 @@ export function generateThesisMethodologyText(
     databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens AND, OR et NOT.${remainingNote}`;
   }
 
+  // Filtrage strict de C et NOT selon settings.activePico ;
+  // l'axe O reste conservé dans le protocole clinique (Sections A & B) même s'il n'est pas intersecté par AND dans l'équation (Cochrane/PRESS).
+  const isPActive = settings?.activePico ? Boolean(settings.activePico.p) : true;
+  const isIActive = settings?.activePico ? Boolean(settings.activePico.i) : true;
+  const isCActive = settings?.activePico ? Boolean(settings.activePico.c) : true;
+  const isOActive = settings?.activePico ? Boolean(settings.activePico.o) : true;
+  const isNotActive = settings?.activePico ? Boolean(settings.activePico.not) : true;
+
+  const effectiveP = isPActive ? (pico.p || '').trim() : '';
+  const effectiveI = isIActive ? (pico.i || '').trim() : '';
+  const effectiveC = isCActive ? (pico.c || '').trim() : '';
+  const effectiveO = (pico.o || '').trim();
+  const isOutcomeOmittedFromQuery = !isOActive && effectiveO.length > 0;
+  const effectiveNot = isNotActive ? (pico.not || '').trim() : '';
+
+  const activeFilters = settings?.filters ?? [];
+  const translationCaveatNotes: string[] = [];
+  if (isOutcomeOmittedFromQuery) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Search recall optimization (Cochrane / PRESS): the Outcome axis (O) is not intersected with AND in the electronic search query in order to maximize sensitivity; outcomes are evaluated during title/abstract and full-text screening.'
+        : '- Sensibilité de la requête (Cochrane / PRESS) : l\'axe Critère de jugement (Outcome) n\'est pas intersecté par AND dans l\'équation électronique afin de préserver la sensibilité ; les critères de jugement sont évalués lors du dépouillement titre/résumé et sur texte intégral.'
+    );
+  }
+  if (embaseQuery && embaseQuery.trim().length > 0) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Embase.com verification: /exp descriptors mapped from MeSH must be verified in the official Emtree thesaurus on Embase.com prior to execution.'
+        : '- Vérification Embase.com : les descripteurs /exp issus du mapping MeSH doivent être vérifiés dans le thésaurus Emtree officiel sur Embase.com avant exécution.'
+    );
+  }
+  if (cochraneQuery && cochraneQuery.trim().length > 0) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Cochrane CENTRAL date filters: the exported CENTRAL syntax does not embed publication date bounds natively; apply date limits directly in the Cochrane Library interface filters.'
+        : '- Filtres de dates Cochrane CENTRAL : la syntaxe CENTRAL exportée n\'inclut pas nativement les bornes de dates ; celles-ci doivent être appliquées dans les filtres de l\'interface Cochrane Library.'
+    );
+    if (activeFilters.includes('humans')) {
+      translationCaveatNotes.push(
+        isEn
+          ? '- Non-destructive human filter on CENTRAL: even when the strict "humans" option is enabled, Cochrane CENTRAL applies NOT ([mh "Animals"] NOT [mh "Humans"]) instead of AND [mh "Humans"] to avoid silently dropping unindexed ClinicalTrials.gov, WHO ICTRP, Embase, and In-Process records.'
+          : '- Filtre Humains non destructif sur CENTRAL : même lorsque l\'option « humains » est cochée, Cochrane CENTRAL applique exclusivement NOT ([mh "Animals"] NOT [mh "Humans"]) (jamais AND [mh "Humans"]) afin de ne pas exclure silencieusement les essais ClinicalTrials.gov, WHO ICTRP, Embase et In-Process non indexés MeSH.'
+      );
+    }
+  }
+  const translationCaveatsBlock =
+    translationCaveatNotes.length > 0
+      ? `\n\n${isEn ? 'Multi-database methodological notices (PRISMA-S):' : 'Avertissements méthodologiques multi-bases (PRISMA-S) :'}\n${translationCaveatNotes.join('\n')}`
+      : '';
+
+  const refUnit = isEn ? 'records' : 'références';
   const identificationDetailLines: string[] = [
     isPartialPubmed
-      ? `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString('fr-FR')} références (${pubmedLoadedCount.toLocaleString('fr-FR')} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString('fr-FR')} non chargées)`
-      : `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString('fr-FR')} références`,
-    `   - Embase (Elsevier) : ${prisma.identification.embaseEstimatedHits.toLocaleString('fr-FR')} références`
+      ? isEn
+        ? `   - PubMed / MEDLINE: ${prisma.identification.pubmedHits.toLocaleString(numLocale)} ${refUnit} (${pubmedLoadedCount.toLocaleString(numLocale)} loaded in preview; ${pubmedUnloadedCount.toLocaleString(numLocale)} not loaded)`
+        : `   - PubMed / MEDLINE : ${prisma.identification.pubmedHits.toLocaleString(numLocale)} ${refUnit} (${pubmedLoadedCount.toLocaleString(numLocale)} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString(numLocale)} non chargées)`
+      : `   - PubMed / MEDLINE${isEn ? ':' : ' :'} ${prisma.identification.pubmedHits.toLocaleString(numLocale)} ${refUnit}`,
+    `   - Embase (Elsevier)${isEn ? ':' : ' :'} ${prisma.identification.embaseEstimatedHits.toLocaleString(numLocale)} ${refUnit}`
   ];
   if ((prisma.identification.cochraneReviewsHits ?? 0) > 0 || (prisma.identification.cochraneCentralHits ?? 0) > 0) {
     identificationDetailLines.push(
-      `   - Cochrane Reviews : ${(prisma.identification.cochraneReviewsHits ?? 0).toLocaleString('fr-FR')} références`,
-      `   - Cochrane CENTRAL : ${(prisma.identification.cochraneCentralHits ?? 0).toLocaleString('fr-FR')} références`
+      `   - Cochrane Reviews${isEn ? ':' : ' :'} ${(prisma.identification.cochraneReviewsHits ?? 0).toLocaleString(numLocale)} ${refUnit}`,
+      `   - Cochrane CENTRAL${isEn ? ':' : ' :'} ${(prisma.identification.cochraneCentralHits ?? 0).toLocaleString(numLocale)} ${refUnit}`
     );
   } else {
     identificationDetailLines.push(
-      `   - Cochrane Library : ${prisma.identification.cochraneEstimatedHits.toLocaleString('fr-FR')} références`
+      `   - Cochrane Library${isEn ? ':' : ' :'} ${prisma.identification.cochraneEstimatedHits.toLocaleString(numLocale)} ${refUnit}`
     );
   }
   if (hasOtherRis) {
     identificationDetailLines.push(
-      `   - Autres sources RIS : ${(prisma.identification.otherRisHits ?? 0).toLocaleString('fr-FR')} références`
+      `   - ${isEn ? 'Other RIS sources:' : 'Autres sources RIS :'} ${(prisma.identification.otherRisHits ?? 0).toLocaleString(numLocale)} ${refUnit}`
     );
   }
   if (registersHits > 0) {
     identificationDetailLines.push(
-      `   - Ventilation PRISMA 2020 : ${(prisma.identification.databasesTotal ?? Math.max(0, prisma.identification.totalIdentified - registersHits)).toLocaleString('fr-FR')} en bases de données + ${registersHits.toLocaleString('fr-FR')} en registres d'essais`
+      isEn
+        ? `   - PRISMA 2020 breakdown: ${(prisma.identification.databasesTotal ?? Math.max(0, prisma.identification.totalIdentified - registersHits)).toLocaleString(numLocale)} from databases + ${registersHits.toLocaleString(numLocale)} from trial registers`
+        : `   - Ventilation PRISMA 2020 : ${(prisma.identification.databasesTotal ?? Math.max(0, prisma.identification.totalIdentified - registersHits)).toLocaleString(numLocale)} en bases de données + ${registersHits.toLocaleString(numLocale)} en registres d'essais`
     );
   }
   identificationDetailLines.push(
-    `   - Total brut identifié : ${prisma.identification.totalIdentified.toLocaleString('fr-FR')} références`
+    `   - ${isEn ? 'Total identified (raw):' : 'Total brut identifié :'} ${prisma.identification.totalIdentified.toLocaleString(numLocale)} ${refUnit}`
   );
   if (isPartialPubmed) {
     identificationDetailLines.push(
-      `   - Corpus chargé localement : ${loadedRawTotal.toLocaleString('fr-FR')} chargées sur ${prisma.identification.totalIdentified.toLocaleString('fr-FR')} identifiées (${pubmedUnloadedCount.toLocaleString('fr-FR')} notices PubMed non chargées en aperçu)`
+      isEn
+        ? `   - Locally loaded corpus: ${loadedRawTotal.toLocaleString(numLocale)} loaded of ${prisma.identification.totalIdentified.toLocaleString(numLocale)} identified (${pubmedUnloadedCount.toLocaleString(numLocale)} PubMed records not loaded in preview)`
+        : `   - Corpus chargé localement : ${loadedRawTotal.toLocaleString(numLocale)} chargées sur ${prisma.identification.totalIdentified.toLocaleString(numLocale)} identifiées (${pubmedUnloadedCount.toLocaleString(numLocale)} notices PubMed non chargées en aperçu)`
     );
   }
 
   const includedRegistryCount = Math.max(0, includedDesignCounts?.trial_registry ?? 0);
   const includedOtherCount = Math.max(0, includedDesignCounts?.other ?? 0);
 
-  const defaultExclusionBullets = [
-    ...(pico.not ? [`Critère d'exclusion clinique spécifique (Axe NOT) : ${pico.not}`] : []),
-    includedRegistryCount > 0
-      ? 'Études hors périmètre clinique, résumés de congrès isolés sans article complet et éditoriaux d\'opinion (les registres/protocoles d\'essais en cours recensés à titre indicatif sont distingués hors grille d\'évaluation des biais)'
-      : 'Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d\'opinion et protocoles sans résultats exploitables',
-    'Modèles précliniques exclusivement animaux ou in vitro / cellulaires'
-  ].map((line) => `   - ${line.trim()}`).join('\n');
+  const defaultExclusionBullets = (
+    isEn
+      ? [
+          ...(effectiveNot ? [`Specific clinical exclusion criterion (NOT axis): ${effectiveNot}`] : []),
+          includedRegistryCount > 0
+            ? 'Out-of-scope studies, isolated conference abstracts without full report, and opinion editorials (ongoing trial registry records retained for transparency are flagged outside bias appraisal grids)'
+            : 'Out-of-scope studies, isolated conference abstracts without full report, opinion editorials, and protocols without usable results',
+          'Exclusively animal or in vitro / cellular preclinical models'
+        ]
+      : [
+          ...(effectiveNot ? [`Critère d'exclusion clinique spécifique (Axe NOT) : ${effectiveNot}`] : []),
+          includedRegistryCount > 0
+            ? 'Études hors périmètre clinique, résumés de congrès isolés sans article complet et éditoriaux d\'opinion (les registres/protocoles d\'essais en cours recensés à titre indicatif sont distingués hors grille d\'évaluation des biais)'
+            : 'Études hors périmètre clinique, résumés de congrès isolés sans article complet, éditoriaux d\'opinion et protocoles sans résultats exploitables',
+          'Modèles précliniques exclusivement animaux ou in vitro / cellulaires'
+        ]
+  ).map((line) => `   - ${line.trim()}`).join('\n');
 
   const sectionBCoherenceParts: string[] = [];
   if (includedRegistryCount > 0) {
     sectionBCoherenceParts.push(
-      includedRegistryCount === 1
-        ? '1 registre/protocole d\'essai'
-        : `${includedRegistryCount} registres/protocoles d'essai`
+      isEn
+        ? includedRegistryCount === 1
+          ? '1 trial registry/protocol record'
+          : `${includedRegistryCount} trial registry/protocol records`
+        : includedRegistryCount === 1
+          ? '1 registre/protocole d\'essai'
+          : `${includedRegistryCount} registres/protocoles d'essai`
     );
   }
   if (includedOtherCount > 0) {
     sectionBCoherenceParts.push(
-      includedOtherCount === 1
-        ? '1 revue narrative/recommandation/autre'
-        : `${includedOtherCount} revues narratives/recommandations/autres`
+      isEn
+        ? includedOtherCount === 1
+          ? '1 narrative review/guideline/other record'
+          : `${includedOtherCount} narrative reviews/guidelines/other records`
+        : includedOtherCount === 1
+          ? '1 revue narrative/recommandation/autre'
+          : `${includedOtherCount} revues narratives/recommandations/autres`
     );
   }
   const sectionBCoherenceNote =
     sectionBCoherenceParts.length > 0
-      ? `\n\n3. Note de cohérence méthodologique (sélection après tri titre/résumé) :\n   - La sélection actuelle comporte ${sectionBCoherenceParts.join(' et ')} classé(s) hors grille d'évaluation des biais (N/A) ; leur maintien ou exclusion définitive devra être confirmé lors de la lecture sur texte intégral conformément au protocole retenu.`
+      ? isEn
+        ? `\n\n3. Methodological consistency note (title/abstract selection):\n   - Current selection includes ${sectionBCoherenceParts.join(' and ')} flagged outside bias appraisal grids (N/A); final retention or exclusion must be confirmed on full text per protocol.`
+        : `\n\n3. Note de cohérence méthodologique (sélection après tri titre/résumé) :\n   - La sélection actuelle comporte ${sectionBCoherenceParts.join(' et ')} classé(s) hors grille d'évaluation des biais (N/A) ; leur maintien ou exclusion définitive devra être confirmé lors de la lecture sur texte intégral conformément au protocole retenu.`
       : '';
 
   const dedupLine = isPartialPubmed
-    ? `   - ${formatDuplicatesRemovedFr(prisma.identification.duplicatesRemoved)} sur le corpus chargé (${loadedRawTotal.toLocaleString('fr-FR')} chargées → ${uniqueAfterDedup.toLocaleString('fr-FR')} uniques)`
-    : `   - ${formatDuplicatesRemovedFr(prisma.identification.duplicatesRemoved)}`;
+    ? isEn
+      ? `   - ${formatDuplicatesRemovedLocalized(prisma.identification.duplicatesRemoved, locale)} on loaded corpus (${loadedRawTotal.toLocaleString(numLocale)} loaded → ${uniqueAfterDedup.toLocaleString(numLocale)} unique)`
+      : `   - ${formatDuplicatesRemovedLocalized(prisma.identification.duplicatesRemoved, locale)} sur le corpus chargé (${loadedRawTotal.toLocaleString(numLocale)} chargées → ${uniqueAfterDedup.toLocaleString(numLocale)} uniques)`
+    : `   - ${formatDuplicatesRemovedLocalized(prisma.identification.duplicatesRemoved, locale)}`;
 
   const screenedLine = pendingScreening > 0
-    ? `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées (${pendingScreening.toLocaleString('fr-FR')} en attente)`
-    : `   - ${prisma.screening.recordsScreened.toLocaleString('fr-FR')} références examinées`;
+    ? isEn
+      ? `   - ${prisma.screening.recordsScreened.toLocaleString(numLocale)} records screened (${pendingScreening.toLocaleString(numLocale)} pending)`
+      : `   - ${prisma.screening.recordsScreened.toLocaleString(numLocale)} références examinées (${pendingScreening.toLocaleString(numLocale)} en attente)`
+    : isEn
+      ? `   - ${prisma.screening.recordsScreened.toLocaleString(numLocale)} records screened`
+      : `   - ${prisma.screening.recordsScreened.toLocaleString(numLocale)} références examinées`;
 
   const cleanProsperoId = (prosperoId || '').trim();
   const prosperoHeaderLine = cleanProsperoId
-    ? `\nEnregistrement PROSPERO : ${cleanProsperoId}`
+    ? isEn
+      ? `\nPROSPERO registration: ${cleanProsperoId}`
+      : `\nEnregistrement PROSPERO : ${cleanProsperoId}`
     : '';
   const prosperoSectionALine = cleanProsperoId
-    ? `\n• Enregistrement du protocole (PRISMA 2020, item 24) : PROSPERO [${cleanProsperoId}]`
+    ? isEn
+      ? `\n• Protocol registration (PRISMA 2020, item 24): PROSPERO [${cleanProsperoId}]`
+      : `\n• Enregistrement du protocole (PRISMA 2020, item 24) : PROSPERO [${cleanProsperoId}]`
     : '';
 
   const isPeco = isPecoExposureReview(settings);
-  const activeFilters = settings?.filters ?? [];
-  const hasComparator = (pico.c || '').trim().length > 0;
+  const hasComparator = effectiveC.length > 0;
+  const hasOutcome = effectiveO.length > 0;
   const hasLanguageRestriction = /\[(?:la|lang|language)\]/i.test(pubmedQuery || '');
   const isRctOnly = activeFilters.includes('rct');
   const includeSystematic =
     activeFilters.includes('systematic') || (includedDesignCounts?.review ?? 0) > 0;
 
   const comparatorDisplay = hasComparator
-    ? pico.c.trim()
-    : 'Aucun comparateur spécifié (revue sans groupe contrôle)';
-  const researchQuestionText = hasComparator
-    ? `Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] comparé à [${pico.c.trim()}] sur [${pico.o || 'les critères de jugement'}] ?`
-    : `Chez les patients présentant [${pico.p || 'la pathologie'}], quel est l'effet ou l'association de [${pico.i || "l'intervention ou l'exposition"}] sur [${pico.o || 'les critères de jugement'}] ?`;
+    ? effectiveC
+    : isEn
+      ? 'No comparator specified (single-arm / no comparator axis)'
+      : 'Aucun comparateur spécifié (revue sans groupe contrôle)';
+  const outcomeDisplay = hasOutcome
+    ? isOutcomeOmittedFromQuery
+      ? isEn
+        ? `${effectiveO} (evaluated at screening; not intersected with AND in the electronic query)`
+        : `${effectiveO} (évalué au dépouillement ; non intersecté par AND dans l'équation)`
+      : effectiveO
+    : isEn
+      ? 'Primary and secondary clinical outcomes'
+      : 'Critère de jugement principal et secondaire';
+  const researchQuestionText = isEn
+    ? hasComparator
+      ? `In patients with [${effectiveP || 'target condition'}], what is the effect or association of [${effectiveI || 'intervention or exposure'}] compared with [${effectiveC}]${hasOutcome ? ` on [${effectiveO}]` : ''}?`
+      : `In patients with [${effectiveP || 'target condition'}], what is the effect or association of [${effectiveI || 'intervention or exposure'}]${hasOutcome ? ` on [${effectiveO}]` : ''}?`
+    : hasComparator
+      ? `Chez les patients présentant [${effectiveP || 'la pathologie'}], quel est l'effet ou l'association de [${effectiveI || "l'intervention ou l'exposition"}] comparé à [${effectiveC}]${hasOutcome ? ` sur [${effectiveO}]` : ''} ?`
+      : `Chez les patients présentant [${effectiveP || 'la pathologie'}], quel est l'effet ou l'association de [${effectiveI || "l'intervention ou l'exposition"}]${hasOutcome ? ` sur [${effectiveO}]` : ''} ?`;
 
-  const studyDesignInclusionLine = isRctOnly
-    ? 'Études cliniques contrôlées randomisées (ECR) répondant au cadrage PICO/PECO défini ci-dessus'
-    : isPeco
-      ? 'Études observationnelles / étiologiques non randomisées répondant au cadrage PECO défini ci-dessus'
-      : 'Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)';
+  const studyDesignInclusionLine = isEn
+    ? isRctOnly
+      ? 'Randomized controlled trials (RCTs) matching the PICO/PECO framing defined above'
+      : isPeco
+        ? 'Non-randomized observational / etiological studies matching the PECO framing defined above'
+        : 'Original clinical studies matching the PICO/PECO framing defined above (controlled trials, cohorts, or comparative studies)'
+    : isRctOnly
+      ? 'Études cliniques contrôlées randomisées (ECR) répondant au cadrage PICO/PECO défini ci-dessus'
+      : isPeco
+        ? 'Études observationnelles / étiologiques non randomisées répondant au cadrage PECO défini ci-dessus'
+        : 'Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)';
 
-  const languageEligibilityLine = hasLanguageRestriction
-    ? 'Restrictions linguistiques appliquées dans la stratégie de recherche ([la]/[lang])'
-    : 'Aucune restriction linguistique appliquée à la stratégie de recherche documentaire';
+  const languageEligibilityLine = isEn
+    ? hasLanguageRestriction
+      ? 'Language restrictions applied in the search strategy ([la]/[lang])'
+      : 'No language restrictions applied to the literature search strategy'
+    : hasLanguageRestriction
+      ? 'Restrictions linguistiques appliquées dans la stratégie de recherche ([la]/[lang])'
+      : 'Aucune restriction linguistique appliquée à la stratégie de recherche documentaire';
 
   const robSectionLines: string[] = [];
-  if (isPeco) {
-    if (isRctOnly) {
+  if (isEn) {
+    robSectionLines.push(
+      '• Preparatory title/abstract screening indicator (MeSHcraft Studio): harmonized 5-domain pre-appraisal (D1–D5) — selection/randomization, deviations/blinding, missing data, outcome measurement, selective reporting — designed solely as a preparatory triage aid prior to independent full-text adjudication by human reviewers.',
+      '• Non-RCT formats (systematic reviews requiring AMSTAR 2, narrative reviews, editorials, guidelines, and trial registries without results) are deterministically short-circuited outside the RoB 2 randomized-trial grid.'
+    );
+    if (isPeco) {
+      if (isRctOnly) {
+        robSectionLines.push('• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.');
+      }
+      robSectionLines.push('• Definitive full-text appraisal for observational / exposure studies: ROBINS-E / ROBINS-I by two independent human reviewers.');
+    } else if (isRctOnly) {
+      robSectionLines.push('• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.');
+    } else {
       robSectionLines.push(
-        '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).'
+        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.',
+        '• Definitive full-text appraisal for non-randomized studies: ROBINS-I by two independent human reviewers.'
       );
     }
-    robSectionLines.push(
-      '• Pour les études observationnelles / d\'exposition : Outil ROBINS-E / ROBINS-I (Risk Of Bias In Non-randomized Studies of Exposures / Interventions).'
-    );
-  } else if (isRctOnly) {
-    robSectionLines.push(
-      '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).'
-    );
+    if (includeSystematic) {
+      robSectionLines.push('• Definitive full-text appraisal for systematic reviews: AMSTAR 2 checklist.');
+    }
   } else {
     robSectionLines.push(
-      '• Pour les essais contrôlés randomisés : Outil Cochrane RoB 2 (Risk of Bias 2) évaluant 5 domaines (processus de randomisation, déviation des interventions, données manquantes, mesure du critère de jugement, sélection des résultats rapportés).',
-      '• Pour les études non randomisées : Outil ROBINS-I (Risk Of Bias In Non-randomized Studies of Interventions).'
+      '• Pré-repérage indicatif sur titre/résumé (MeSHcraft Studio) : pré-évaluation harmonisée en 5 domaines (D1–D5 : sélection/randomisation, déviations/insu, données manquantes, mesure du critère de jugement, sélection du résultat rapporté), conçue uniquement comme aide préparatoire avant l\'adjudication définitive sur texte intégral par des relecteurs humains indépendants.',
+      '• Court-circuit hors grille RoB 2 : les revues systématiques (relevant d\'AMSTAR 2), les revues narratives, éditoriaux, recommandations (`other`) et registres d\'essais sans résultats sont exclus de manière déterministe de la grille RoB 2 dédiée aux essais randomisés.'
     );
-  }
-  if (includeSystematic) {
-    robSectionLines.push('• Pour les revues systématiques : Grille AMSTAR 2.');
+    if (isPeco) {
+      if (isRctOnly) {
+        robSectionLines.push(
+          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.'
+        );
+      }
+      robSectionLines.push(
+        '• Adjudication définitive sur texte intégral pour les études observationnelles / d\'exposition : outil ROBINS-E / ROBINS-I par double lecture humaine indépendante.'
+      );
+    } else if (isRctOnly) {
+      robSectionLines.push(
+        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.'
+      );
+    } else {
+      robSectionLines.push(
+        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.',
+        '• Adjudication définitive sur texte intégral pour les études non randomisées : outil ROBINS-I par double lecture humaine indépendante.'
+      );
+    }
+    if (includeSystematic) {
+      robSectionLines.push('• Adjudication définitive sur texte intégral pour les revues systématiques : grille AMSTAR 2.');
+    }
   }
 
   const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
+
+  if (isEn) {
+    return `========================================================================
+CHAPTER: MATERIALS AND METHODS — SYSTEMATIC LITERATURE REVIEW
+Methodological protocol: PRISMA 2020 & Cochrane Handbook Standards
+Date generated: ${dateStr}${prosperoHeaderLine}
+========================================================================
+
+A. CLINICAL FRAMING AND RESEARCH QUESTION (PICO / PECO MODEL)
+------------------------------------------------------------------------
+• Population (P)                  : ${effectiveP || 'Not specified'}
+• Intervention / Exposure (I/E)   : ${effectiveI || 'Not specified'}
+• Comparator (C)                  : ${comparatorDisplay}
+• Outcome (O)                     : ${outcomeDisplay}
+• Exclusion (NOT)                 : ${effectiveNot || 'No active clinical exclusion criterion'}${prosperoSectionALine}
+
+Research question:
+"${researchQuestionText}"
+${effectiveNot ? `Formal clinical exclusion criteria: [${effectiveNot}]\n` : ''}
+B. ELIGIBILITY CRITERIA
+------------------------------------------------------------------------
+1. Inclusion criteria:
+${(inclusionCriteria && inclusionCriteria.length > 0)
+  ? inclusionCriteria.map(c => `   - ${c}`).join('\n')
+  : `   - ${studyDesignInclusionLine}
+   - Target population (P): ${effectiveP || 'Per clinical protocol definition'}
+   - Target intervention / exposure (I/E): ${effectiveI || 'Per clinical protocol definition'}
+${hasComparator ? `   - Comparator (C): ${effectiveC}\n` : ''}${hasOutcome ? `   - Outcome (O): ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
+
+2. Exclusion criteria:
+${(exclusionCriteria && exclusionCriteria.length > 0)
+  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n')
+  : defaultExclusionBullets}${sectionBCoherenceNote}
+
+
+C. LITERATURE SEARCH STRATEGY
+------------------------------------------------------------------------
+${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}
+
+PubMed search strategy:
+${pubmedQuery}
+
+Embase search strategy:
+${embaseSection}${cochraneSection}
+
+
+D. STUDY SELECTION PROCESS & PRISMA 2020 FLOW
+------------------------------------------------------------------------
+Study selection followed PRISMA 2020 guidelines:
+1. Identification:
+${identificationDetailLines.join('\n')}
+2. Deduplication:
+${dedupLine}
+3. Title and abstract screening:
+${screenedLine}
+   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} records excluded on title/abstract${screeningReasonsBlock ? `\n   - Exclusion reasons (Title/Abstract):\n${screeningReasonsBlock}` : ''}
+4. Full-text eligibility:
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment
+   - ${pendingFullText.toLocaleString(numLocale)} reports pending full-text verification (Maybe)
+   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} reports excluded after full-text reading${fullTextReasonsBlock ? `\n   - Exclusion reasons (Full text):\n${fullTextReasonsBlock}` : ''}
+5. Final inclusion:
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} studies included in the systematic review
+
+
+E. RISK OF BIAS ASSESSMENT
+------------------------------------------------------------------------
+Methodological quality appraisal combines an indicative title/abstract pre-screening aid (5 domains D1–D5) with definitive full-text adjudication using reference checklists:
+${robSectionLines.join('\n')}
+========================================================================`;
+  }
 
   return `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
@@ -552,26 +795,24 @@ Date de réalisation : ${dateStr}${prosperoHeaderLine}
 
 A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
 ------------------------------------------------------------------------
-• Population (P)                  : ${pico.p || 'Non spécifiée'}
-• Intervention / Exposition (I/E) : ${pico.i || 'Non spécifiée'}
+• Population (P)                  : ${effectiveP || 'Non spécifiée'}
+• Intervention / Exposition (I/E) : ${effectiveI || 'Non spécifiée'}
 • Comparateur (C)                 : ${comparatorDisplay}
-• Outcome (O)                     : ${pico.o || 'Critère de jugement principal et secondaire'}
-• Exclusion (NOT)                 : ${pico.not || 'Aucun critère clinique spécifique'}${prosperoSectionALine}
+• Outcome (O)                     : ${outcomeDisplay}
+• Exclusion (NOT)                 : ${effectiveNot || 'Aucun critère clinique actif spécifique'}${prosperoSectionALine}
 
 Question de recherche formulée :
 "${researchQuestionText}"
-${pico.not ? `Critères formels d'exclusion clinique : [${pico.not}]\n` : ''}
-
+${effectiveNot ? `Critères formels d'exclusion clinique : [${effectiveNot}]\n` : ''}
 B. CRITÈRES D'ÉLIGIBILITÉ
 ------------------------------------------------------------------------
 1. Critères d'inclusion :
 ${(inclusionCriteria && inclusionCriteria.length > 0) 
   ? inclusionCriteria.map(c => `   - ${c}`).join('\n') 
   : `   - ${studyDesignInclusionLine}
-   - Population cible (P) : ${pico.p || 'Selon définition clinique du protocole'}
-   - Intervention / Exposition ciblée (I/E) : ${pico.i || 'Selon définition clinique du protocole'}
-${hasComparator ? `   - Comparateur (C) : ${pico.c.trim()}\n` : ''}   - Critère de jugement (O) : ${pico.o || "Outcomes principaux d'efficacité ou de sécurité"}
-   - ${languageEligibilityLine}`}
+   - Population cible (P) : ${effectiveP || 'Selon définition clinique du protocole'}
+   - Intervention / Exposition ciblée (I/E) : ${effectiveI || 'Selon définition clinique du protocole'}
+${hasComparator ? `   - Comparateur (C) : ${effectiveC}\n` : ''}${hasOutcome ? `   - Critère de jugement (O) : ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
 
 2. Critères d'exclusion :
 ${(exclusionCriteria && exclusionCriteria.length > 0) 
@@ -581,7 +822,7 @@ ${(exclusionCriteria && exclusionCriteria.length > 0)
 
 C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE
 ------------------------------------------------------------------------
-${databasesParagraph}${pharmaExpansionNote}
+${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}
 
 Équation de recherche PubMed :
 ${pubmedQuery}
@@ -599,18 +840,18 @@ ${identificationDetailLines.join('\n')}
 ${dedupLine}
 3. Sélection sur titre et résumé (Screening) :
 ${screenedLine}
-   - ${prisma.screening.recordsExcluded.toLocaleString('fr-FR')} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
+   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
 4. Éligibilité sur texte intégral :
-   - ${prisma.eligibility.fullTextAssessed.toLocaleString('fr-FR')} articles retenus pour évaluation sur texte intégral
-   - ${pendingFullText.toLocaleString('fr-FR')} articles en attente de vérification sur texte intégral (À vérifier)
-   - ${prisma.eligibility.fullTextExcluded.toLocaleString('fr-FR')} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} articles retenus pour évaluation sur texte intégral
+   - ${pendingFullText.toLocaleString(numLocale)} articles en attente de vérification sur texte intégral (À vérifier)
+   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
 5. Inclusion finale :
-   - ${prisma.included.studiesIncluded.toLocaleString('fr-FR')} études incluses dans la revue systématique
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} études incluses dans la revue systématique
 
 
 E. ÉVALUATION DU RISQUE DE BIAIS
 ------------------------------------------------------------------------
-La qualité méthodologique des études incluses est évaluée selon les grilles de référence internationales :
+L'évaluation de la qualité méthodologique combine un pré-repérage indicatif sur titre/résumé en 5 domaines (D1–D5) et une adjudication définitive sur texte intégral selon les grilles de référence internationales :
 ${robSectionLines.join('\n')}
 ========================================================================`;
 }
@@ -734,35 +975,90 @@ export function generatePrismaReportText(
       ? `\n${fullTextExclusionBreakdown.map(b => `   - ${b.reason} (n = ${b.count})`).join('\n')}`
       : '';
 
+  const isEn = locale === 'en';
+  const numLocale = isEn ? 'en-US' : 'fr-FR';
   const pubmedSummaryLine = isPartialPubmed
-    ? `   - PubMed : ${stats.pubmedCount.toLocaleString('fr-FR')} (${pubmedLoadedCount.toLocaleString('fr-FR')} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString('fr-FR')} non chargées)`
-    : `   - PubMed : ${stats.pubmedCount}`;
+    ? isEn
+      ? `   - PubMed: ${stats.pubmedCount.toLocaleString(numLocale)} (${pubmedLoadedCount.toLocaleString(numLocale)} loaded in preview; ${pubmedUnloadedCount.toLocaleString(numLocale)} not loaded)`
+      : `   - PubMed : ${stats.pubmedCount.toLocaleString(numLocale)} (${pubmedLoadedCount.toLocaleString(numLocale)} chargées en aperçu ; ${pubmedUnloadedCount.toLocaleString(numLocale)} non chargées)`
+    : `   - PubMed${isEn ? ':' : ' :'} ${stats.pubmedCount}`;
 
   const sourceSummaryLines = [
     pubmedSummaryLine,
-    `   - Embase : ${stats.embaseCount}`,
+    `   - Embase${isEn ? ':' : ' :'} ${stats.embaseCount}`,
     ...(cochraneEstimatedHits > 0
-      ? [`   - Cochrane Library : ${cochraneEstimatedHits} (Reviews: ${cochraneReviewsHits}, CENTRAL: ${cochraneCentralHits})`]
+      ? [`   - Cochrane Library${isEn ? ':' : ' :'} ${cochraneEstimatedHits} (Reviews: ${cochraneReviewsHits}, CENTRAL: ${cochraneCentralHits})`]
       : []),
-    ...(otherRisHits > 0 ? [`   - Autres sources RIS : ${otherRisHits}`] : []),
-    ...(registersHits > 0 ? [`   - Dont registres d'essais : ${registersHits}`] : []),
+    ...(otherRisHits > 0 ? [`   - ${isEn ? 'Other RIS sources:' : 'Autres sources RIS :'} ${otherRisHits}`] : []),
+    ...(registersHits > 0 ? [`   - ${isEn ? 'Including trial registers:' : 'Dont registres d\'essais :'} ${registersHits}`] : []),
     ...(isPartialPubmed
-      ? [`   - Volume chargé localement : ${loadedRawTotal.toLocaleString('fr-FR')} chargées sur ${stats.identifiedTotal.toLocaleString('fr-FR')} identifiées`]
+      ? [
+          isEn
+            ? `   - Locally loaded volume: ${loadedRawTotal.toLocaleString(numLocale)} loaded of ${stats.identifiedTotal.toLocaleString(numLocale)} identified`
+            : `   - Volume chargé localement : ${loadedRawTotal.toLocaleString(numLocale)} chargées sur ${stats.identifiedTotal.toLocaleString(numLocale)} identifiées`
+        ]
       : [])
   ].join('\n');
 
   const duplicatesLine = isPartialPubmed
-    ? `2. Doublons retirés (corpus chargé) : ${stats.duplicatesRemoved} (${uniqueLoadedCount.toLocaleString('fr-FR')} uniques)`
-    : `2. Doublons retirés : ${stats.duplicatesRemoved}`;
+    ? isEn
+      ? `2. Duplicates removed (loaded corpus): ${stats.duplicatesRemoved} (${uniqueLoadedCount.toLocaleString(numLocale)} unique)`
+      : `2. Doublons retirés (corpus chargé) : ${stats.duplicatesRemoved} (${uniqueLoadedCount.toLocaleString(numLocale)} uniques)`
+    : isEn
+      ? `2. Duplicates removed: ${stats.duplicatesRemoved}`
+      : `2. Doublons retirés : ${stats.duplicatesRemoved}`;
 
   const screenedSummaryLine = pendingScreening > 0
-    ? `3. Références examinées sur titre/résumé : ${stats.screened} (${pendingScreening} en attente)`
-    : `3. Références examinées sur titre/résumé : ${stats.screened}`;
+    ? isEn
+      ? `3. Records screened on title/abstract: ${stats.screened} (${pendingScreening} pending)`
+      : `3. Références examinées sur titre/résumé : ${stats.screened} (${pendingScreening} en attente)`
+    : isEn
+      ? `3. Records screened on title/abstract: ${stats.screened}`
+      : `3. Références examinées sur titre/résumé : ${stats.screened}`;
 
   const cleanProsperoId = (context?.prosperoId || '').trim();
   const topProsperoHeaderLine = cleanProsperoId
-    ? `\nEnregistrement PROSPERO : ${cleanProsperoId}`
+    ? isEn
+      ? `\nPROSPERO registration: ${cleanProsperoId}`
+      : `\nEnregistrement PROSPERO : ${cleanProsperoId}`
     : '';
+
+  const thesisSection = generateThesisMethodologyText(
+    picoInput,
+    pubmedQuery,
+    context?.embaseQuery || '',
+    prismaData,
+    undefined,
+    undefined,
+    context?.cochraneQuery,
+    locale,
+    context?.includedDesignCounts,
+    cleanProsperoId || undefined,
+    context?.settings,
+    context?.mappedBlocks
+  );
+
+  if (isEn) {
+    return `========================================================================
+PRISMA 2020 METHODOLOGICAL REPORT — SYSTEMATIC LITERATURE REVIEW${topProsperoHeaderLine}
+========================================================================
+
+PRIMARY SEARCH STRATEGY (PUBMED):
+${pubmedQuery}
+
+DETAILED SELECTION FLOW:
+1. Total records identified: ${stats.identifiedTotal}
+${sourceSummaryLines}
+${duplicatesLine}
+${screenedSummaryLine}
+4. Records excluded on title/abstract: ${stats.excludedScreening}${screeningReasonsBlock}
+5. Reports assessed / retained for full-text eligibility: ${stats.fullTextAssessed}
+   - Pending full-text verification (Maybe): ${pendingFullText}
+6. Full-text reports excluded: ${stats.excludedFullText}${fullTextReasonsBlock}
+7. Studies included in qualitative / quantitative synthesis: ${stats.includedFinal}
+
+${thesisSection}`;
+  }
 
   return `========================================================================
 RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE${topProsperoHeaderLine}
@@ -782,18 +1078,5 @@ ${screenedSummaryLine}
 6. Textes intégraux exclus : ${stats.excludedFullText}${fullTextReasonsBlock}
 7. Articles inclus définitivement dans la synthèse qualitative / quantitative : ${stats.includedFinal}
 
-${generateThesisMethodologyText(
-    picoInput,
-    pubmedQuery,
-    context?.embaseQuery || '',
-    prismaData,
-    undefined,
-    undefined,
-    context?.cochraneQuery,
-    locale,
-    context?.includedDesignCounts,
-    cleanProsperoId || undefined,
-    context?.settings,
-    context?.mappedBlocks
-  )}`;
+${thesisSection}`;
 }

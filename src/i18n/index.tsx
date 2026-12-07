@@ -51,6 +51,9 @@ export interface TranslationDictionary {
     readonly sampleFasting: string;
     readonly sampleSglt2: string;
     readonly sampleParkinson: string;
+    readonly sampleFastingText: string;
+    readonly sampleSglt2Text: string;
+    readonly sampleParkinsonText: string;
     readonly expertRefinementTitle: string;
     readonly expertActiveSingle: string;
     readonly expertActivePlural: string;
@@ -161,6 +164,8 @@ export interface TranslationDictionary {
     readonly pubmedRecountingBeforeStep3: string;
     readonly pubmedRecountRequiredForStep3: string;
     readonly pubmedRecountRequiredForAudit: string;
+    readonly step3BlockedRecountHint: string;
+    readonly refineDefaultChangesSummary: string;
     readonly rerunAiAuditBtn: string;
     readonly rerunningAiAuditBtn: string;
     readonly aiAuditStaleHint: string;
@@ -242,6 +247,8 @@ export interface TranslationDictionary {
     readonly multiBaseImportDuplicate: string;
     readonly multiBaseImportSuccess: string;
     readonly importFileTooLargeError: string;
+    readonly screeningBatchErrorFallback: string;
+    readonly screeningBatchPartialPending: string;
     readonly sourceAllLabel: string;
     readonly sourcePubmedLabel: string;
     readonly sourceEmbaseLabel: string;
@@ -331,6 +338,8 @@ export interface TranslationDictionary {
     readonly robLevelUnassessed: string;
     readonly robLevelNa: string;
     readonly robNaNote: string;
+    readonly robManualJustification: string;
+    readonly robManualEvaluator: string;
     readonly designRctTag: string;
     readonly designReviewTag: string;
     readonly designObsTag: string;
@@ -350,6 +359,7 @@ export interface TranslationDictionary {
     readonly reportMatrixMoreRows: string;
     readonly reportMatrixOpenTabBtn: string;
     readonly reportMatrixEmptyNote: string;
+    readonly reportMatrixMarkdownHeading: string;
     readonly copyReportBtn: string;
     readonly downloadReportBtn: string;
     readonly backToStep3: string;
@@ -560,6 +570,9 @@ export const frDictionary: TranslationDictionary = {
     sampleFasting: 'Exemple : Jeûne intermittent',
     sampleSglt2: 'Exemple : Inhibiteurs SGLT2',
     sampleParkinson: 'Exemple : Parkinsonisme médicamenteux (PECO)',
+    sampleFastingText: "Évaluation de l'effet du jeûne intermittent sans restriction calorique prescrite sur la perte de poids et l'IMC chez les adultes en surpoids ou obésité, comparé à une alimentation habituelle. Exclusion du diabète de type 1.",
+    sampleSglt2Text: "Chez les adultes atteints de diabète de type 2 et d'insuffisance rénale chronique, évaluation des inhibiteurs du SGLT2 (empagliflozine, dapagliflozine) comparés au placebo sur la mortalité cardiovasculaire et l'hospitalisation pour insuffisance cardiaque.",
+    sampleParkinsonText: "Le syndrome parkinsonien médicamenteux peut conduire à une erreur diagnostique, à une cascade de prescriptions et à une perte fonctionnelle. La revue vise à produire une synthèse utile au médecin généraliste, centrée sur les médicaments encore commercialisés en France, en distinguant estimation du risque, signal de pharmacovigilance et observation clinique. Chez l'adulte, quels médicaments actuellement commercialisés en France et utilisés en soins primaires sont associés à la survenue d'un syndrome parkinsonien, avec quelle ampleur du risque et quel niveau de certitude des preuves publiées entre le 29 octobre 2006 et le 28 octobre 2026 ?",
     expertRefinementTitle: 'Affinage expert (optionnel)',
     expertActiveSingle: 'filtre actif',
     expertActivePlural: 'filtres actifs',
@@ -687,6 +700,8 @@ export const frDictionary: TranslationDictionary = {
     pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
     pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
     pubmedRecountRequiredForAudit: 'Le volume PubMed doit être recalculé pour l\'équation modifiée avant de relancer l\'audit IA.',
+    step3BlockedRecountHint: 'Équation PubMed modifiée : recalculez le volume PubMed avant de passer à la sélection des études.',
+    refineDefaultChangesSummary: 'Ajustement des paramètres/axes actifs',
     rerunAiAuditBtn: 'Relancer l\'audit IA',
     rerunningAiAuditBtn: 'Audit IA en cours...',
     aiAuditStaleHint: 'Équation modifiée depuis le dernier audit qualitatif IA.',
@@ -776,6 +791,8 @@ export const frDictionary: TranslationDictionary = {
     multiBaseImportDuplicate: 'Fichier déjà importé dans ce corpus (aucun doublon ajouté).',
     multiBaseImportSuccess: 'Dernier import ({source}) : {added} nouvelle(s) notice(s) ajoutée(s) et {merged} doublon(s) fusionné(s).',
     importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
+    screeningBatchErrorFallback: 'Erreur de dépouillement IA.',
+    screeningBatchPartialPending: '{n} notice(s) restée(s) en attente — les autres lots ont été enregistrés.',
     sourceAllLabel: 'Toutes sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -865,6 +882,8 @@ export const frDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Non évalué',
     robLevelNa: 'Hors grille (N/A)',
     robNaNote: 'Format hors grille d\'évaluation des biais (revue narrative, recommandation ou autre).',
+    robManualJustification: 'Évaluation ajustée manuellement par le lecteur.',
+    robManualEvaluator: 'Manuel',
     designRctTag: 'ECR (RoB 2)',
     designReviewTag: 'Revue syst. (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
@@ -884,6 +903,7 @@ export const frDictionary: TranslationDictionary = {
     reportMatrixMoreRows: '+ {n} autre(s) étude(s) incluse(s) dans l\'export complet (.md)',
     reportMatrixOpenTabBtn: 'Voir la matrice complète',
     reportMatrixEmptyNote: 'Aucune étude retenue dans le périmètre actuel (aucun tableau joint).',
+    reportMatrixMarkdownHeading: '## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES',
     copyReportBtn: 'Copier le chapitre',
     downloadReportBtn: 'Télécharger (.md)',
     backToStep3: 'Retour à la sélection des articles'
@@ -1094,6 +1114,9 @@ export const enDictionary: TranslationDictionary = {
     sampleFasting: 'Sample: Intermittent Fasting',
     sampleSglt2: 'Sample: SGLT2 Inhibitors',
     sampleParkinson: 'Sample: Drug-Induced Parkinsonism (PECO)',
+    sampleFastingText: 'Evaluation of the effect of intermittent fasting without prescribed caloric restriction on weight loss and BMI in adults with overweight or obesity, compared with usual diet. Excluding type 1 diabetes.',
+    sampleSglt2Text: 'In adults with type 2 diabetes and chronic kidney disease, evaluation of SGLT2 inhibitors (empagliflozin, dapagliflozin) compared with placebo on cardiovascular mortality and heart failure hospitalization.',
+    sampleParkinsonText: 'Drug-induced parkinsonism can lead to diagnostic error, prescribing cascades, and functional decline. In adults in primary care, which medications currently marketed in France are associated with secondary parkinsonism, with what magnitude of risk and certainty of evidence published between October 29, 2006 and October 28, 2026?',
     expertRefinementTitle: 'Expert refinement (optional)',
     expertActiveSingle: 'active filter',
     expertActivePlural: 'active filters',
@@ -1221,6 +1244,8 @@ export const enDictionary: TranslationDictionary = {
     pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
     pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',
     pubmedRecountRequiredForAudit: 'PubMed volume must be recalculated for the modified query before re-running the AI audit.',
+    step3BlockedRecountHint: 'PubMed query modified: recalculate PubMed volume before proceeding to study screening.',
+    refineDefaultChangesSummary: 'Adjustment of active axes or search settings',
     rerunAiAuditBtn: 'Re-run AI audit',
     rerunningAiAuditBtn: 'Running AI audit...',
     aiAuditStaleHint: 'Query modified since the last AI qualitative audit.',
@@ -1310,6 +1335,8 @@ export const enDictionary: TranslationDictionary = {
     multiBaseImportDuplicate: 'File already imported in this corpus (no duplicates added).',
     multiBaseImportSuccess: 'Latest import ({source}): {added} new record(s) added and {merged} duplicate(s) merged.',
     importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
+    screeningBatchErrorFallback: 'AI screening error.',
+    screeningBatchPartialPending: '{n} record(s) remained pending — other batches were saved.',
     sourceAllLabel: 'All sources',
     sourcePubmedLabel: 'PubMed',
     sourceEmbaseLabel: 'Embase',
@@ -1399,6 +1426,8 @@ export const enDictionary: TranslationDictionary = {
     robLevelUnassessed: 'Unassessed',
     robLevelNa: 'Not applicable (N/A)',
     robNaNote: 'Format outside bias appraisal checklists (narrative review, guideline or other).',
+    robManualJustification: 'Appraisal manually adjusted by reviewer.',
+    robManualEvaluator: 'Manual',
     designRctTag: 'RCT (RoB 2)',
     designReviewTag: 'Syst. review (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
@@ -1418,6 +1447,7 @@ export const enDictionary: TranslationDictionary = {
     reportMatrixMoreRows: '+ {n} more study(ies) included in the full export (.md)',
     reportMatrixOpenTabBtn: 'Open full matrix',
     reportMatrixEmptyNote: 'No studies retained in the current scope (no table attached).',
+    reportMatrixMarkdownHeading: '## INCLUDED STUDIES SYNTHESIS MATRIX',
     copyReportBtn: 'Copy section',
     downloadReportBtn: 'Download (.md)',
     backToStep3: 'Back to study selection'
