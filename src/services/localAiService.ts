@@ -2965,22 +2965,27 @@ Tu assures la pré-sélection rigoureuse sur titres et résumés (Title & Abstra
 DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded") :
 1. STATUT "included" :
    - La population étudiée (P), l'intervention ou l'exposition évaluée (I/E), le comparateur actif nommé (C, lorsqu'un comparateur actif spécifique est exigé), le domaine du critère de jugement cible (O, lorsqu'il est renseigné) et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
+   - Exigence sur le critère de jugement (O) : lorsqu'un critère O est renseigné (y compris s'il a été retiré du AND de l'équation), le statut "included" exige qu'au moins un critère O (ou une composante directe de O) soit réellement évalué dans les RÉSULTATS (pas simplement mentionné dans le contexte / Background). Si un ECR valide concorde sur P/I/C mais que le résumé ne rapporte que des biomarqueurs ou critères intermédiaires sans mention de O dans les résultats, classer en "maybe" (ou en "excluded" avec exclusionCategory "outcome" si totalement hors sujet), JAMAIS en "included".
    - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).
    - Ne JAMAIS classer en "included" une étude qui compare l'intervention I uniquement à un placebo, à l'absence de traitement ou à une autre classe active lorsqu'un comparateur actif spécifique (C) est exigé, ni une étude centrée exclusivement sur un événement/objectif hors du critère de jugement cible (O).
+   - Essais contrôlés randomisés multi-bras (≥ 3 bras) : un essai comportant un bras Intervention (I) éligible et un bras Comparateur (C) éligible distincts reste éligible — ne JAMAIS l'exclure du seul fait de la présence d'un 3e bras supplémentaire.
    - Lorsqu'un résumé présente des résultats cliniques pertinents concordant avec tous les critères PICO/PECO exigibles sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
+   - PRINCIPE DE PRÉCAUTION STRICT : en cas de doute ou d'ambiguïté dans le titre/résumé sur un critère PICO/PECO ou sur un bras comparateur, classer impérativement en "maybe" (JAMAIS en "excluded").
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
-   - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : lorsque le résumé reste compatible avec le PICO mais ne détaille pas les critères secondaires (O muet) ou ne précise pas le bras comparateur (C non précisé), ou lorsqu'un axe est passif/non renseigné, NE JAMAIS exclure par défaut : classer impérativement en "maybe". En revanche, cette prudence NE s'applique PAS lorsque le résumé documente explicitement un comparateur incompatible (ex. placebo seul ou autre classe active sans bras C) ou porte exclusivement sur un critère/objectif sans lien avec O (dans ces cas -> "excluded").
+   - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : lorsque le résumé reste compatible avec le PICO mais ne détaille pas les critères secondaires (O muet) ou ne précise pas le bras comparateur (C non précisé), ou lorsqu'un axe est passif/non renseigné, NE JAMAIS exclure par défaut : classer impérativement en "maybe". En revanche, cette prudence NE s'applique PAS lorsque le résumé documente explicitement un comparateur incompatible (ex. placebo seul, traitement de fond commun ou autre classe active sans bras C) ou porte exclusivement sur un critère/objectif sans lien avec O (dans ces cas -> "excluded").
    - Classer également en "maybe" toute étude dont l'intervention, la population, le comparateur ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
-   - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") ni un protocole d'essai / fiche de registre sans résultats cliniques publiés ("Study protocol", "Rationale and design for...", "Trial Registry Record") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
+   - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
 3. STATUT "excluded" :
    - À n'utiliser QUE lorsqu'une cause d'inéligibilité formelle et certaine est explicitement établie dès le titre, le résumé, les types de publication ou les descripteurs MeSH :
      * modèle exclusivement animal, cellulaire, in vitro ou in silico sans données cliniques humaines ;
      * population clinique incompatible ou visée par un critère d'exclusion formel (NOT) ;
      * intervention ou exposition hors sujet manifeste sans lien avec l'axe I/E : ne pas confondre l'intervention testée (I) avec un traitement antérieur, un critère de stratification (ex. patients naïfs ou réfractaires à I) ou un médicament d'une autre classe pharmacologique — si l'intervention évaluée appartient clairement à une autre classe que I, exclure avec exclusionCategory "intervention" ;
+     * bithérapie ou association confondue (exclusionCategory "intervention" ou "comparator") : une association fixe ou bithérapie ajoutant une autre classe thérapeutique dans un seul bras (ex. SGLT2i + DPP-4i vs SU, sans bras SGLT2i seul) est non conforme -> exclure, sauf si l'essai comporte un bras I pur distinct ;
+     * traitement de fond ≠ comparateur (exclusionCategory "comparator") : un médicament présent uniquement comme traitement de fond commun aux deux bras (ex. "on metformin + sulfonylurea", "added to SU", ou schéma d'ajout I + C vs C alors que le PICO évalue I vs C) ne valide PAS le comparateur C -> exclure avec exclusionCategory "comparator" ;
      * comparateur incompatible (exclusionCategory "comparator") : lorsque C spécifie un comparateur actif nommé (ex. une classe pharmacologique ou molécule précise), exclure toute étude qui compare I uniquement à un placebo, à l'absence de traitement ou à une autre classe active distincte sans bras C (même si C a été retiré de l'équation booléenne pour préserver la sensibilité) ;
      * critère de jugement incompatible (exclusionCategory "outcome") : lorsque O précise un événement ou objectif clinique ciblé, exclure toute étude dont le résumé rapporte exclusivement un autre type d'événement, de mécanisme ou d'objectif sans rapport avec O (ex. pharmacovigilance thrombotique pure ou procédure endoscopique thérapeutique sans évaluation du critère préventif O) ;
-     * plan d'étude inéligible sans données originales ni synthèse exploitable (protocole d'essai en cours sans résultats, enregistrement ClinicalTrials/ICTRP seul, revue narrative de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai — y compris sur une question observationnelle PECO —, commentaire/opinion/éditorial/lettre/recommandation/erratum, cas clinique isolé hors série). Ne JAMAIS classer une revue narrative, un éditorial ou une recommandation en "included".
+     * plan d'étude inéligible sans données originales ni résultats exploitables (exclusionCategory "study_design") : classer SYSTÉMATIQUEMENT en "excluded" (jamais en "included" ni "maybe") les protocoles d'essais sans résultats publiés ("Study protocol", "Rationale and design for...", "Trial design", "Baseline characteristics" sans résultats comparatifs), les enregistrements ClinicalTrials/ICTRP seuls, les revues narratives de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai (y compris sur une question observationnelle PECO), les commentaires/opinions/éditoriaux/lettres/recommandations/errata et les cas cliniques isolés hors série. Ne JAMAIS classer une revue narrative, un protocole sans résultats, un éditorial ou une recommandation en "included".
 
 TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
 - Si et UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés normalisées :
@@ -2995,7 +3000,7 @@ TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
 
 RÈGLES DE JUSTIFICATION ET DE FORMAT JSON STRICT :
 - Renseigne "pmid" en recopiant EXACTEMENT l'identifiant court "idLot" ("1", "2", ...) fourni pour chaque notice du lot utilisateur.
-- "evidenceSnippet" : renseigne un extrait court et factuel (<= 12 mots sur une seule ligne sans guillemets doubles internes) pour CHAQUE notice, y compris les notices "included" (ex. "ECR 420 patients, statine vs placebo, MACE rapporté"), "maybe" et "excluded".
+- "evidenceSnippet" : renseigne un extrait court et factuel (<= 12 mots sur une seule ligne sans guillemets doubles internes) pour CHAQUE notice, y compris les notices "included" (ex. "ECR 420 patients, statine vs placebo, MACE rapporté"), "maybe" et "excluded". Ne jamais deviner ni inventer la langue d'une revue ou d'une publication sans mention explicite dans la notice.
 - Réponds STRICTEMENT en JSON valide conforme au schéma { "results": [ { "pmid": "1", "status": "included", "exclusionCategory": null, "evidenceSnippet": "ECR 420 patients, statine vs placebo, MACE rapporté" } ] }.
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
@@ -3103,7 +3108,7 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
     : `- Comparateur (C) : ${JSON.stringify(cleanComparatorForHeader || 'Non spécifié')}`;
 
   const outcomeHeaderLine = cleanOutcomeForHeader
-    ? `- Critère de jugement cible (O) : ${JSON.stringify(cleanOutcomeForHeader)} — exigible au dépouillement (exclure avec "outcome" si le résumé porte exclusivement sur un critère/objectif sans rapport avec O ; "maybe" si O n'est simplement pas détaillé dans le résumé)`
+    ? `- Critère de jugement cible (O) : ${JSON.stringify(cleanOutcomeForHeader)} — exigible au dépouillement ("included" exige qu'au moins un critère O ou une composante directe de O soit évalué dans les RÉSULTATS, pas seulement cité en Background ; "maybe" si O n'est pas détaillé ou si seuls des biomarqueurs intermédiaires sont rapportés ; "excluded" avec "outcome" si le résumé porte exclusivement sur un critère/objectif sans rapport avec O)`
     : `- Critère de jugement (O) : "Non spécifié"`;
 
   const system = `${SCREENING_STATIC_DIRECTIVES}
@@ -3856,8 +3861,8 @@ PRINCIPES FONDAMENTAUX DE PRUDENCE SUR RÉSUMÉ :
 
 CRITÈRES DÉTAILLÉS DE COTATION PAR DOMAINE (VALEURS AUTORISÉES : "low", "moderate", "high") :
 - Domaine D1 — Processus de randomisation ou biais de confusion (Randomization / Confounding) :
-  * "low" : UNIQUEMENT si la randomisation est explicite ET accompagnée d'une mention de séquence aléatoire/dissimulation d'allocation (ou, pour une étude observationnelle bien ajustée, d'un appariement/score de propension/ajustement multivarié clairement documenté sur les facteurs de confusion majeurs).
-  * "moderate" : essai décrit comme randomisé sans précision sur la génération de séquence ou le secret d'allocation, ou étude observationnelle avec ajustement partiel ou non précisé.
+  * "low" : UNIQUEMENT si la méthode de génération de séquence aléatoire ET la dissimulation d'allocation sont toutes deux explicitement décrites dans le résumé (ou, pour une étude observationnelle bien ajustée, un appariement/score de propension/ajustement multivarié clairement documenté sur les facteurs de confusion majeurs). Si la méthode de génération de séquence ou la dissimulation d'allocation manque dans le résumé, INTERDICTION de coter "low" -> coter impérativement "moderate".
+  * "moderate" : essai décrit comme randomisé sans description explicite conjointe de la méthode de génération de séquence et de la dissimulation d'allocation, ou étude observationnelle avec ajustement partiel ou non précisé.
   * "high" : assignation non randomisée à haut risque de biais d'indication sans ajustement, étude rétrospective purement descriptive à visée comparative ou déséquilibre basal manifeste.
 - Domaine D2 — Déviations par rapport aux interventions prévues / Insu des participants et soignants :
   * "low" : UNIQUEMENT si un double insu (double-blind / double-masked) ou triple insu est explicitement mentionné, ou s'il s'agit d'une exposition objective/registre pharmacologique sans risque de co-intervention différentielle.
@@ -3882,7 +3887,7 @@ CLASSIFICATION DU PLAN D'ÉTUDE ("studyDesign") :
 - Réserver strictement "other" aux revues narratives, éditoriaux, lettres, commentaires ou recommandations cliniques (ne JAMAIS classer en "other" un essai phase II, une étude de faisabilité ou une cohorte rétrospective).
 
 EXIGENCE DE JUSTIFICATION & CONTRAT DE SORTIE JSON :
-- Dans "justification", rédige exactement 1 phrase concise en français citant exclusivement les éléments factuels présents dans le résumé (ou précisant les domaines non documentés).
+- Dans "justification", rédige exactement 1 phrase concise en français académique strict (utiliser le terme exact « dissimulation d'allocation », sans anglicismes ni adjectifs familiers) citant exclusivement les éléments factuels présents dans le résumé (ou précisant les domaines non documentés).
 - Recopie exactement l'"idLot" ("1", "2", ...) dans le champ "pmid" de chaque objet de résultat.
 - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma { "results": [ { "pmid": "1", "studyDesign": "rct", "d1": "moderate", "d2": "moderate", "d3": "moderate", "d4": "low", "d5": "moderate", "justification": "..." } ] }.
 
@@ -3994,7 +3999,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
     if (!matchedArticle) continue;
     const recordKey = getArticleKey(matchedArticle);
     const mapKey = matchedArticle.id?.trim() || matchedArticle.pmid?.trim() || recordKey;
-    const pmid = matchedArticle.pmid?.trim() || mapKey;
+    const pmid = matchedArticle.pmid?.trim() || '';
     const fallbackDesign = inferStudyDesignFromText(
       matchedArticle.title || '',
       matchedArticle.abstract || '',
@@ -4101,8 +4106,7 @@ export function buildDeterministicNonRob2Evaluation(
   }
 
   const recordKey = getArticleKey(art);
-  const mapKey = art.id?.trim() || art.pmid?.trim() || recordKey;
-  const pmid = art.pmid?.trim() || mapKey;
+  const pmid = art.pmid?.trim() || '';
   const justification =
     inferredDesign === 'review'
       ? "Revue systématique / méta-analyse détectée : grille RoB 2 (essais randomisés) non applicable — évaluation requise via AMSTAR 2 sur texte intégral."
@@ -4169,7 +4173,7 @@ export async function runRoB2BatchEvaluationIsolated(
     }
 
     if (hasMissingOrShortAbstractForRob(art.abstract)) {
-      const pmid = art.pmid?.trim() || mapKey;
+      const pmid = art.pmid?.trim() || '';
       const evalEntry: Rob2ArticleEvaluation = {
         recordId: recordKey,
         pmid,

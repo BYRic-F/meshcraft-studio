@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   Rob2ArticleEvaluation,
   aiEvaluateBatchRoB2,
+  buildDeterministicNonRob2Evaluation,
   compressAbstractForLlm,
   hasProtocolOrRegistryIdentifier,
   runRoB2BatchEvaluationIsolated,
@@ -450,5 +451,124 @@ describe('LOT 7 — Durcissement Étape 4 (RoB, Contexte PICO, Omissions partiel
     expect(md).toContain('PubMed, Embase');
     expect(md).toContain('D1:Faible / D2:Faible / D3:Modéré / D4:Faible / D5:Élevé');
     expect(md).toContain('Analyse post-hoc suspectée sur D5.');
+  });
+
+  it('7. Notices .ris sans PMID : robEvaluations conserve pmid: "" (jamais doi:...) et recordId comme clé principale (LLM, garde-fou local et matrice)', async () => {
+    let capturedRobSystem = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          messages?: Array<{ role: string; content: string }>;
+        };
+        capturedRobSystem = body.messages?.find((m) => m.role === 'system')?.content || '';
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    results: [
+                      {
+                        pmid: '1',
+                        d1: 'low',
+                        d2: 'low',
+                        d3: 'moderate',
+                        d4: 'low',
+                        d5: 'low',
+                        studyDesign: 'rct',
+                        justification: 'Essai randomisé Embase (NCT05551234).'
+                      }
+                    ]
+                  })
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const risRctNoPmid = {
+      id: 'doi:10.1000/embase-rct-1',
+      pmid: '',
+      doi: '10.1000/embase-rct-1',
+      title: 'SGLT2 inhibitor versus sulfonylurea in T2DM: a randomized controlled trial',
+      abstract:
+        'Randomized double-blind multicenter trial registered on ClinicalTrials.gov (NCT05551234) comparing empagliflozin vs glimepiride over 104 weeks.',
+      publicationTypes: ['Randomized Controlled Trial']
+    };
+    const risShortAbstractNoPmid = {
+      id: 'doi:10.1000/embase-short-2',
+      pmid: '',
+      doi: '10.1000/embase-short-2',
+      title: 'Observational cohort of SGLT2 inhibitors',
+      abstract: '',
+      publicationTypes: ['Journal Article']
+    };
+    const risReviewNoPmid = {
+      id: 'doi:10.1000/embase-review-3',
+      pmid: '',
+      doi: '10.1000/embase-review-3',
+      title: 'Systematic review and meta-analysis of SGLT2 inhibitors',
+      abstract: 'A systematic review and meta-analysis of randomized trials.',
+      publicationTypes: ['Systematic Review']
+    };
+
+    const nonRobEval = buildDeterministicNonRob2Evaluation(risReviewNoPmid);
+    expect(nonRobEval).not.toBeNull();
+    expect(nonRobEval?.recordId).toBe('doi:10.1000/embase-review-3');
+    expect(nonRobEval?.pmid).toBe('');
+
+    const outcome = await runRoB2BatchEvaluationIsolated([
+      risRctNoPmid,
+      risShortAbstractNoPmid,
+      risReviewNoPmid
+    ]);
+
+    const llmEval = outcome.results.get('doi:10.1000/embase-rct-1');
+    expect(llmEval).toBeDefined();
+    expect(llmEval?.recordId).toBe('doi:10.1000/embase-rct-1');
+    expect(llmEval?.pmid).toBe('');
+    expect(llmEval?.overall).toBe('moderate');
+
+    const guardrailEval = outcome.results.get('doi:10.1000/embase-short-2');
+    expect(guardrailEval).toBeDefined();
+    expect(guardrailEval?.recordId).toBe('doi:10.1000/embase-short-2');
+    expect(guardrailEval?.pmid).toBe('');
+
+    const robMap: Record<string, Rob2ArticleEvaluation> = {
+      'doi:10.1000/embase-rct-1': llmEval!
+    };
+    const matrixRows = buildReadingMatrixRows(
+      [
+        {
+          id: 'doi:10.1000/embase-rct-1',
+          pmid: '',
+          doi: '10.1000/embase-rct-1',
+          identifiers: { doi: '10.1000/embase-rct-1' },
+          sources: ['embase'],
+          title: risRctNoPmid.title,
+          authors: 'Dupont A',
+          source: 'Diabetologia',
+          pubDate: '2025',
+          abstract: risRctNoPmid.abstract,
+          meshHeadings: [],
+          publicationTypes: ['Randomized Controlled Trial'],
+          status: 'included',
+          url: 'https://doi.org/10.1000/embase-rct-1'
+        }
+      ],
+      robMap,
+      { includeMaybe: true }
+    );
+    expect(matrixRows).toHaveLength(1);
+    expect(matrixRows[0].recordId).toBe('doi:10.1000/embase-rct-1');
+    expect(matrixRows[0].pmid).toBe('');
+    expect(matrixRows[0].riskOfBiasOverall).toBe('moderate');
+    expect(matrixRows[0].robD3).toBe('moderate');
+    expect(capturedRobSystem).toContain('en français académique strict (utiliser le terme exact « dissimulation d\'allocation »');
+    expect(capturedRobSystem).toContain('méthode de génération de séquence aléatoire ET la dissimulation d\'allocation sont toutes deux explicitement décrites');
   });
 });

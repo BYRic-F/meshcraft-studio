@@ -1974,9 +1974,118 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       expect(report).not.toContain('Population (P)                  : Non spécifiée');
       expect(report).not.toContain('[la pathologie]');
       expect(report).toContain('En attente de vérification sur texte intégral (À vérifier) : 45');
-      expect(report).toContain('6. Textes intégraux exclus : 0');
+      expect(report).toContain('6. Textes intégraux exclus : 0 (adjudication sur texte intégral à compléter)');
+      expect(report).toContain('Références présélectionnées sur titre/résumé avant lecture intégrale');
+      expect(report).not.toContain('Articles inclus définitivement dans la synthèse qualitative / quantitative');
+      expect(report).not.toContain('études incluses dans la revue systématique');
       expect(report).toContain('Population hors périmètre (n = 150)');
       expect(report).not.toContain('Titre/résumé non pertinent');
+    });
+
+    it('nettoie la rédaction PRISMA 2020 (zéro crochet Section A, zéro pléonasme FR, MeSH/ATC FR, NOT conditionnel et Section E au futur)', () => {
+      const reportFrNoNot = generatePrismaReportText(
+        '("Diabetes Mellitus, Type 2"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh])',
+        {
+          identifiedTotal: 35,
+          pubmedCount: 35,
+          embaseCount: 0,
+          duplicatesRemoved: 0,
+          screened: 35,
+          excludedScreening: 20,
+          fullTextAssessed: 15,
+          pendingFullText: 4,
+          excludedFullText: 0,
+          includedFinal: 11
+        },
+        {
+          pico: {
+            p: 'Adultes atteints de diabète de type 2',
+            i: 'inhibiteurs du SGLT2',
+            c: 'sulfonylurées',
+            o: 'événements cardiovasculaires majeurs',
+            not: 'diabète de type 1'
+          },
+          locale: 'fr',
+          mappedBlocks: [
+            {
+              picoType: 'I',
+              originalText: 'inhibiteurs du SGLT2',
+              descriptor: 'Sodium-Glucose Transporter 2 Inhibitors',
+              meshId: 'D000077203',
+              descriptors: [{ descriptor: 'Sodium-Glucose Transporter 2 Inhibitors', meshId: 'D000077203' }],
+              entryTerms: ['sglt2 inhibitors'],
+              expandedInnTerms: ['empagliflozin'],
+              innExpansionMeta: {
+                meshUi: 'D000077203',
+                scope: 'FR_BDPM',
+                generatedAt: '2026-12-08'
+              }
+            },
+            {
+              picoType: 'C',
+              originalText: 'sulfonylurées',
+              descriptor: 'Sulfonylurea Compounds',
+              meshId: 'D013453',
+              descriptors: [{ descriptor: 'Sulfonylurea Compounds', meshId: 'D013453' }],
+              entryTerms: ['sulfonylureas'],
+              expandedInnTerms: ['glimepiride'],
+              innExpansionMeta: {
+                meshUi: 'ATC4:A10BB',
+                scope: 'FR_BDPM',
+                generatedAt: '2026-12-08'
+              }
+            }
+          ]
+        }
+      );
+
+      // Section A : aucun crochet [...] ni pléonasme "Chez les patients présentant Adultes..."
+      expect(reportFrNoNot).toContain('Chez les adultes atteints de diabète de type 2, quel est l\'effet ou l\'association de inhibiteurs du SGLT2 comparé à sulfonylurées sur événements cardiovasculaires majeurs ?');
+      expect(reportFrNoNot).not.toContain('[Adultes');
+      expect(reportFrNoNot).not.toContain('patients présentant adultes');
+      expect(reportFrNoNot).toContain('Critères formels d\'exclusion clinique : diabète de type 1');
+      expect(reportFrNoNot).not.toContain('[diabète de type 1]');
+
+      // Section C : MeSH/ATC en FR et opérateurs "AND et OR" (sans NOT car absent des équations)
+      expect(reportFrNoNot).toContain('descripteurs de classes pharmacologiques MeSH/ATC (D000077203, ATC4:A10BB)');
+      expect(reportFrNoNot).toContain('opérateurs booléens AND et OR.');
+      expect(reportFrNoNot).not.toContain('AND, OR et NOT');
+
+      // Section E : futur
+      expect(reportFrNoNot).toContain('devra être confirmée sur texte intégral par double lecture humaine indépendante.');
+
+      // Variante EN avec NOT présent et fullTextExcluded === 0
+      const reportEnWithNot = generatePrismaReportText(
+        '("Diabetes Mellitus, Type 2"[Mesh]) NOT ("Animals"[Mesh] NOT "Humans"[Mesh])',
+        {
+          identifiedTotal: 35,
+          pubmedCount: 35,
+          embaseCount: 0,
+          duplicatesRemoved: 0,
+          screened: 35,
+          excludedScreening: 20,
+          fullTextAssessed: 15,
+          pendingFullText: 4,
+          excludedFullText: 0,
+          includedFinal: 11
+        },
+        {
+          pico: {
+            p: 'Adults with type 2 diabetes',
+            i: 'SGLT2 inhibitors',
+            c: 'sulfonylureas',
+            o: 'major adverse cardiovascular events'
+          },
+          locale: 'en'
+        }
+      );
+
+      expect(reportEnWithNot).toContain('In adults with type 2 diabetes, what is the effect or association of SGLT2 inhibitors compared with sulfonylureas on major adverse cardiovascular events?');
+      expect(reportEnWithNot).not.toContain('[Adults');
+      expect(reportEnWithNot).toContain('Boolean operators AND, OR, and NOT.');
+      expect(reportEnWithNot).toContain('6. Full-text reports excluded: 0 (full-text adjudication pending)');
+      expect(reportEnWithNot).toContain('Records preselected on title/abstract');
+      expect(reportEnWithNot).toContain('will be confirmed on full text by independent dual human review.');
     });
   });
 
