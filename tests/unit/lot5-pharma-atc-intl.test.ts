@@ -432,4 +432,120 @@ describe('Lot 5 — Référentiel Pharma (ATC3 D005343, International OMS ATC, S
     expect(built.embaseQuery).toContain("'albuterol':ti,ab,kw");
     expect(built.cochraneQuery).toContain('"epinephrine":ti,ab,kw');
   });
+
+  // =========================================================================
+  // 6. Bug 2 (P1) : Repli atc4Classes sur libellé mono-mot unique (sulfonylurées -> A10BB)
+  // =========================================================================
+  it('6. Résout ATC4:A10BB sur le libellé/synonymes sulfonylurées (D013453) sans DCI manuelle, tout en bloquant antibiotiques -> J04AB et les négations', async () => {
+    // 6a. Bloc C = "sulfonylurées" avec D013453 (absent de artifact.classes) et sans aucune DCI dans les synonymes
+    const sulfonylureaBlock: MappedBlock = {
+      picoType: 'C',
+      originalText: 'sulfonylurées',
+      descriptor: 'Sulfonylurea Compounds',
+      meshId: 'D013453',
+      descriptors: [
+        {
+          descriptor: 'Sulfonylurea Compounds',
+          meshId: 'D013453'
+        }
+      ],
+      entryTerms: [
+        'sulfonylurea compounds',
+        'sulfonylurea',
+        'sulfonylureas',
+        'sulphonylurea',
+        'sulphonylureas'
+      ],
+      structuredAxis: {
+        picoType: 'C',
+        active: true,
+        interGroupOperator: 'OR',
+        groups: [
+          {
+            id: 'c-sulfonylureas',
+            labelFr: 'sulfonylurées',
+            conceptEn: 'sulfonylurea compounds',
+            kind: 'drug_class',
+            meshDescriptors: ['Sulfonylurea Compounds'],
+            scrTerms: [],
+            freeTermsEn: [
+              'sulfonylurea compounds',
+              'sulfonylurea',
+              'sulfonylureas',
+              'sulphonylurea',
+              'sulphonylureas'
+            ],
+            resolutionState: 'mesh'
+          }
+        ]
+      }
+    };
+
+    const matches = await lookupPharmaClassesForBlock(sulfonylureaBlock, { approach: 'pico' });
+    expect(matches.map((m) => m.meshUi)).toContain('ATC4:A10BB');
+    const a10bb = matches.find((m) => m.atc4Key === 'A10BB');
+    expect(a10bb?.molecules.map((m) => m.inn)).toEqual(
+      expect.arrayContaining(['glibenclamide', 'gliclazide', 'glimepiride'])
+    );
+
+    // 6b. Contre-test : terme générique "antibiotiques" / "antibiotics" ne doit JAMAIS ouvrir J04AB (antituberculeux)
+    const genericAntibioticsBlock: MappedBlock = {
+      picoType: 'I',
+      originalText: 'antibiotiques',
+      descriptor: 'Antibiotics',
+      meshId: 'Concept-Libre',
+      descriptors: [],
+      entryTerms: ['antibiotics', 'antibiotiques'],
+      structuredAxis: {
+        picoType: 'I',
+        active: true,
+        interGroupOperator: 'OR',
+        groups: [
+          {
+            id: 'i-abx',
+            labelFr: 'antibiotiques',
+            conceptEn: 'antibiotics',
+            kind: 'drug_class',
+            meshDescriptors: [],
+            scrTerms: [],
+            freeTermsEn: ['antibiotics'],
+            resolutionState: 'free_text'
+          }
+        ]
+      }
+    };
+    const abxMatches = await lookupPharmaClassesForBlock(genericAntibioticsBlock, { approach: 'pico' });
+    expect(abxMatches.map((m) => m.atc4Key)).not.toContain('J04AB');
+
+    // 6c. Contre-test anti-négation : "non-sulfonylureas" / "sans sulfonylurées" ne doit JAMAIS ouvrir A10BB
+    const negatedSulfonylureaBlock: MappedBlock = {
+      picoType: 'I',
+      originalText: 'antidiabétiques sans sulfonylurées',
+      descriptor: 'Non-sulfonylureas',
+      meshId: 'Concept-Libre',
+      descriptors: [],
+      entryTerms: ['non-sulfonylureas', 'without sulfonylureas'],
+      structuredAxis: {
+        picoType: 'I',
+        active: true,
+        interGroupOperator: 'OR',
+        groups: [
+          {
+            id: 'i-non-su',
+            labelFr: 'antidiabétiques sans sulfonylurées',
+            conceptEn: 'non-sulfonylureas',
+            kind: 'drug_class',
+            meshDescriptors: [],
+            scrTerms: [],
+            freeTermsEn: ['non-sulfonylureas', 'without sulfonylureas'],
+            resolutionState: 'free_text'
+          }
+        ]
+      }
+    };
+    const negatedMatches = await lookupPharmaClassesForBlock(negatedSulfonylureaBlock, {
+      approach: 'pico'
+    });
+    expect(negatedMatches.map((m) => m.atc4Key)).not.toContain('A10BB');
+  });
 });

@@ -463,6 +463,21 @@ async function putRecord(record: SavedReviewSnapshot): Promise<SavedReviewSnapsh
         ? err
         : new StorageQuotaExceededError(undefined, err);
     }
+    if (normalized.id === ACTIVE_DRAFT_ID) {
+      console.error(
+        '[MeSHcraft Storage] Échec de persistance IndexedDB du brouillon actif ; nettoyage du brouillon périmé tenté :',
+        err
+      );
+      if (db) {
+        db.close();
+        db = null;
+      }
+      try {
+        await deleteRecord(ACTIVE_DRAFT_ID);
+      } catch {
+        // Ignorer si IndexedDB reste inaccessible pendant le nettoyage
+      }
+    }
     memoryStore.set(normalized.id, normalized);
     return normalized;
   } finally {

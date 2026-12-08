@@ -502,6 +502,43 @@ export function resolveSessionLoadedQueryReset(
   return '';
 }
 
+/**
+ * Détermine si une génération lancée depuis l'Étape 1 correspond à une nouvelle revue
+ * (`!isRefinementFallback`) et nettoie alors `previousAudit` pour éviter toute contamination
+ * d'état d'une revue précédente.
+ */
+export function resolveFreshReviewSettings(
+  settings: PipelineSettings,
+  isRefinementFallback: boolean
+): { readonly nextSettings: PipelineSettings; readonly shouldResetReviewIdentity: boolean } {
+  if (isRefinementFallback) {
+    return {
+      nextSettings: settings,
+      shouldResetReviewIdentity: false
+    };
+  }
+  return {
+    nextSettings: settings.previousAudit
+      ? { ...settings, previousAudit: undefined }
+      : settings,
+    shouldResetReviewIdentity: true
+  };
+}
+
+/**
+ * Applique le rapport d'audit IA manuel (`handleRunManualAiAudit`) sur `resultData`
+ * en préservant strictement les blocs MeSH, les équations 3 bases et le comptage PubMed actifs.
+ */
+export function applyManualAiAuditReportToResult(
+  prev: PipelineExecutionResult,
+  critiqueReport: CritiqueReport
+): PipelineExecutionResult {
+  return {
+    ...prev,
+    critiqueReport
+  };
+}
+
 export async function runMultiAgentPipeline(
   picoInputs: PicoInputs,
   settings: PipelineSettings,
