@@ -484,6 +484,11 @@
       "mustBeExcludedAsSuperclass": true
     },
     {
+      "meshUi": "D047090",
+      "name": "beta-Lactams (Curated heterogeneous super-class excluded)",
+      "mustBeExcludedAsSuperclass": true
+    },
+    {
       "meshUi": "D011480",
       "name": "Protease Inhibitors (Curated biochemical super-class excluded)",
       "mustBeExcludedAsSuperclass": true

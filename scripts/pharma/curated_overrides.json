@@ -8,6 +8,11 @@
       "reason": "Super-classe antibactérienne hétérogène (pénicillines, céphalosporines, carbapénèmes, monobactames) artificiellement tronquée à 6 céphalosporines dans pa.xml/ATC ; orienter vers les sous-classes dédiées (D010406, D002511, D015259).",
       "reviewedAt": "2026-12-08"
     },
+    "D047090": {
+      "meshLabel": "beta-Lactams",
+      "reason": "Descripteur chimique MeSH résolu pour la saisie clinique 'Bêta-lactamines' : super-classe antibactérienne hétérogène regroupant pénicillines, céphalosporines, carbapénèmes et monobactames ; orienter vers les sous-classes dédiées (D010406, D002511, D015259).",
+      "reviewedAt": "2026-12-08"
+    },
     "D011480": {
       "meshLabel": "Protease Inhibitors",
       "reason": "Super-classe biochimique transversale mélangeant IEC, AOD, inhibiteurs DPP-4, antiprotéases VIH, inhibiteurs du protéasome et anti-PCSK9 (33 DCI hétérogènes) ; orienter vers les classes cliniques dédiées.",

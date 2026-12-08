@@ -3021,6 +3021,29 @@ def build_index(
             class_payload["internationalInns"] = intl_inns
         classes_out[class_ui] = class_payload
 
+    # Ensure every curated excluded superclass declared in curated_overrides.json is emitted
+    # in excludedSuperclasses even when absent from class_to_inns (e.g. chemical MeSH descriptors
+    # such as D047090 'beta-Lactams' without a direct pa.xml entry).
+    for curated_ui in sorted(curated_super_map.keys()):
+        if curated_ui in excluded_superclasses_out:
+            continue
+        ov_info = curated_super_map[curated_ui]
+        official_label = (
+            desc_names.get(curated_ui)
+            or pa_class_names.get(curated_ui)
+            or str(ov_info.get("meshLabel") or "")
+        ).strip()
+        if not official_label:
+            continue
+        curated_count = len(class_to_inns.get(curated_ui, ()))
+        excluded_superclasses.append((curated_ui, official_label, curated_count))
+        excluded_superclasses_out[curated_ui] = {
+            "meshLabel": official_label,
+            "count": curated_count,
+            "reason": "curated_superclass",
+        }
+    excluded_superclasses_out = dict(sorted(excluded_superclasses_out.items()))
+
     # Build secondary ATC4 index (`atc4Classes`) for systemic clinical WHO ATC4 subclasses
     # (pruning topical/local chapters already excluded on the front-end + diagnostic V04/V06/V08/V09/V10).
     atc4_classes_out: dict[str, dict[str, Any]] = {}

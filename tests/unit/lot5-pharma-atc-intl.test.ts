@@ -344,15 +344,19 @@ describe('Lot 5 — Référentiel Pharma (ATC3 D005343, International OMS ATC, S
   it('5. V2.1 — Expose reason curated_superclass (D000097902/D011480), injecte les alias USAN RxNorm (aspirin, acetaminophen, epinephrine, albuterol) et élague les classes non thérapeutiques', async () => {
     // 5a. Super-classes curatées : absentes de classes, présentes dans excludedSuperclasses avec reason='curated_superclass'
     expect(await lookupPharmaClassByMeshId('D000097902')).toBeNull();
+    expect(await lookupPharmaClassByMeshId('D047090')).toBeNull();
     expect(await lookupPharmaClassByMeshId('D011480')).toBeNull();
 
     const curatedExcluded = await lookupExcludedSuperclassesForDescriptors([
       { meshId: 'D000097902', descriptor: 'beta Lactam Antibiotics' },
+      { meshId: 'D047090', descriptor: 'beta-Lactams' },
       { meshId: 'D011480', descriptor: 'Protease Inhibitors' }
     ]);
-    expect(curatedExcluded.map((e) => e.meshUi)).toEqual(['D000097902', 'D011480']);
+    expect(curatedExcluded.map((e) => e.meshUi)).toEqual(['D000097902', 'D047090', 'D011480']);
     expect(curatedExcluded[0].reason).toBe('curated_superclass');
+    expect(curatedExcluded[1].meshLabel).toBe('beta-Lactams');
     expect(curatedExcluded[1].reason).toBe('curated_superclass');
+    expect(curatedExcluded[2].reason).toBe('curated_superclass');
 
     // 5b. Classes non thérapeutiques élaguées (CYP450, Contrast Media) mais antifongiques azolés D058888 préservés
     expect(await lookupPharmaClassByMeshId('D065607')).toBeNull();
