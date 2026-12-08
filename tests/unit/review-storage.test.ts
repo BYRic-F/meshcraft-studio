@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   ACTIVE_DRAFT_ID,
   SavedReviewSnapshot,
@@ -387,5 +387,84 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     expect(rebuilt.pubmedQuery).toContain('"Atrial Fibrillation"[Mesh]');
     expect(rebuilt.pubmedQuery).toContain('"Aged"[Mesh]');
     expect(rebuilt.pubmedQuery).toMatch(/\)\s*AND\s*\("Aged"\[Mesh\]/);
+  });
+
+  it('Bug 1 (P0) : supprime l\'ancien ACTIVE_DRAFT_ID d\'IndexedDB et journalise l\'erreur si putRecord échoue hors quota', async () => {
+    const deletedKeys: string[] = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const mockIndexedDb = {
+      open: vi.fn(() => {
+        const req: {
+          result?: unknown;
+          error?: unknown;
+          onsuccess: (() => void) | null;
+          onerror: (() => void) | null;
+          onupgradeneeded: (() => void) | null;
+        } = {
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null
+        };
+        queueMicrotask(() => {
+          req.result = {
+            close: vi.fn(),
+            transaction: (_store: string, _mode: string) => {
+              const tx: {
+                error: Error | null;
+                oncomplete: (() => void) | null;
+                onerror: (() => void) | null;
+                onabort: (() => void) | null;
+                objectStore: () => {
+                  put: () => void;
+                  delete: (key: string) => void;
+                };
+              } = {
+                error: null,
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                objectStore: () => ({
+                  put: () => {
+                    tx.error = new Error('Simulated IDB DataCloneError');
+                    queueMicrotask(() => tx.onerror?.());
+                  },
+                  delete: (key: string) => {
+                    deletedKeys.push(key);
+                    queueMicrotask(() => tx.oncomplete?.());
+                  }
+                })
+              };
+              return tx;
+            }
+          };
+          req.onsuccess?.();
+        });
+        return req;
+      })
+    };
+
+    const originalIndexedDb = globalThis.indexedDB;
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: mockIndexedDb,
+      configurable: true,
+      writable: true
+    });
+
+    try {
+      const { id: _unused, ...draftPayload } = buildSampleSnapshot(ACTIVE_DRAFT_ID, 'Revue B');
+      void _unused;
+      const saved = await saveActiveDraft(draftPayload);
+      expect(saved.id).toBe(ACTIVE_DRAFT_ID);
+      expect(deletedKeys).toContain(ACTIVE_DRAFT_ID);
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        value: originalIndexedDb,
+        configurable: true,
+        writable: true
+      });
+      errorSpy.mockRestore();
+    }
   });
 });

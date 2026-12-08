@@ -75,6 +75,23 @@ export function sanitizePdfWinAnsi(text: string): string {
   return safe;
 }
 
+const COCHRANE_CENTRAL_BASE_PDF_NOTE =
+  'Note: exported CENTRAL syntax does not embed publication date bounds natively; apply date limits directly in Cochrane Library filters.';
+
+const COCHRANE_CENTRAL_HUMAN_FILTER_RE =
+  /NOT\s*\(\s*\[mh\s+"Animals"\]\s+NOT\s+\[mh\s+"Humans"\]\s*\)/i;
+
+/**
+ * Construit la note méthodologique Cochrane CENTRAL du PDF PROSPERO.
+ * N'ajoute la phrase sur le filtre humain non destructif que lorsque
+ * `NOT ([mh "Animals"] NOT [mh "Humans"])` est réellement présent dans `cochraneQuery`.
+ */
+export function buildCochraneCentralPdfNote(cochraneQuery: string): string {
+  return COCHRANE_CENTRAL_HUMAN_FILTER_RE.test(cochraneQuery || '')
+    ? `${COCHRANE_CENTRAL_BASE_PDF_NOTE} Human filtering uses non-destructive NOT ([mh "Animals"] NOT [mh "Humans"]).`
+    : COCHRANE_CENTRAL_BASE_PDF_NOTE;
+}
+
 /**
  * Découpe une équation booléenne (PubMed, Embase, Cochrane CENTRAL) en lignes respectant
  * `maxCharsPerLine` sans JAMAIS casser un token syntaxique atomique (`[mh "..."]`, `"..."[Mesh]`,
@@ -396,7 +413,7 @@ export async function downloadProsperoSearchStrategyPdf(
     writeMonospaceBox(
       'Cochrane CENTRAL (Cochrane Library)',
       cochraneQuery,
-      'Note: exported CENTRAL syntax does not embed publication date bounds natively; apply date limits directly in Cochrane Library filters. Human filtering uses non-destructive NOT ([mh "Animals"] NOT [mh "Humans"]).'
+      buildCochraneCentralPdfNote(cochraneQuery)
     );
   }
 

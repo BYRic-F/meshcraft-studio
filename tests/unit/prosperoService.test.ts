@@ -8,7 +8,10 @@ import {
   generateProsperoEnglishDraft,
   isWithinProsperoWordLimit
 } from '../../src/services/prosperoService';
-import { sanitizePdfWinAnsi } from '../../src/services/prosperoPdfExport';
+import {
+  buildCochraneCentralPdfNote,
+  sanitizePdfWinAnsi
+} from '../../src/services/prosperoPdfExport';
 import { generatePrismaReportText } from '../../src/services/prismaReport';
 import {
   SavedReviewSnapshot,
@@ -825,5 +828,69 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     expect(capturedUser).toContain('Observational / Exposure (aetiology) systematic review (human participants)');
     expect(capturedSystem).toContain('NEVER write "versus no specified comparator"');
     expect(capturedSystem).toContain('compared with no specified comparator');
+  });
+
+  it('10. Micro-finitions PROSPERO : noms de bases propres dans Selection process note, note PDF CENTRAL conditionnelle et Markdown 100 % anglais', () => {
+    const detAll = buildDeterministicProsperoData({
+      picoInputs: samplePico,
+      settings: {
+        strategy: 'balanced',
+        filters: [],
+        activePico: { p: true, i: true, c: false, o: true, not: false }
+      },
+      mappedBlocks: sampleBlocks,
+      pubmedQuery: '("Heart Failure"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh])',
+      embaseQuery: "('heart failure'/exp) AND ('sglt2 inhibitor'/exp)",
+      cochraneQuery: '([mh "Heart Failure"]) AND ([mh "Sodium-Glucose Transporter 2 Inhibitors"])',
+      reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
+    });
+
+    // 1. Main sources conserve les annotations détaillées, mais Selection process note utilise des noms propres sans crochets
+    expect(detAll.section6.mainSources.join(' ')).toContain('[translated strategy ready');
+    expect(detAll.section6.selectionProcessNote).toContain(
+      'Records retrieved from PubMed, Embase, and Cochrane CENTRAL will be imported'
+    );
+    expect(detAll.section6.selectionProcessNote).not.toContain('[translated strategy ready');
+
+    // Adaptation dynamique aux bases actives (2 bases -> "PubMed and Embase")
+    const detTwo = buildDeterministicProsperoData({
+      picoInputs: samplePico,
+      settings: { strategy: 'balanced', filters: [] },
+      mappedBlocks: sampleBlocks,
+      pubmedQuery: '("Heart Failure"[Mesh])',
+      embaseQuery: "('heart failure'/exp)",
+      cochraneQuery: '',
+      reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
+    });
+    expect(detTwo.section6.selectionProcessNote).toContain(
+      'Records retrieved from PubMed and Embase will be imported'
+    );
+    expect(detTwo.section6.selectionProcessNote).not.toContain('Cochrane CENTRAL');
+
+    // 2. Note PDF Cochrane CENTRAL conditionnelle selon présence du filtre non destructif
+    const centralWithoutHuman = '([mh "Heart Failure"]) AND ([mh "Sodium-Glucose Transporter 2 Inhibitors"])';
+    const centralWithHuman = `${centralWithoutHuman} NOT ([mh "Animals"] NOT [mh "Humans"])`;
+
+    const noteWithoutHuman = buildCochraneCentralPdfNote(centralWithoutHuman);
+    expect(noteWithoutHuman).toContain('apply date limits directly in Cochrane Library filters.');
+    expect(noteWithoutHuman).not.toContain('NOT ([mh "Animals"] NOT [mh "Humans"])');
+
+    const noteWithHuman = buildCochraneCentralPdfNote(centralWithHuman);
+    expect(noteWithHuman).toContain('apply date limits directly in Cochrane Library filters.');
+    expect(noteWithHuman).toContain(
+      'Human filtering uses non-destructive NOT ([mh "Animals"] NOT [mh "Humans"]).'
+    );
+
+    // 3. Export Markdown PROSPERO sans annotations FR résiduelles
+    const md = exportProsperoMarkdown(detAll, null);
+    expect(md).toContain(
+      '- **Country**: France [To be completed if co-authors are based in other countries]'
+    );
+    expect(md).toContain(
+      '- **Published studies**: We will search for published studies (Optional: tick "We will search for unpublished studies" only if trial registries or grey literature are included)'
+    );
+    expect(md).not.toContain('À compléter');
+    expect(md).not.toContain('Optionnel');
+    expect(md).not.toMatch(/co-auteurs|littérature grise/i);
   });
 });

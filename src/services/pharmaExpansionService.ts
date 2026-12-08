@@ -211,6 +211,22 @@ const NEGATION_PREFIX_TOKENS = new Set<string>([
   'sauf'
 ]);
 
+const GENERIC_BROAD_ATC4_SINGLE_WORDS = new Set<string>([
+  'antibiotics',
+  'antibiotiques',
+  'antimicrobials',
+  'antiinfectives',
+  'antiseptics',
+  'antiseptiques',
+  'analgesics',
+  'antalgiques',
+  'enzymes',
+  'vitamins',
+  'vitamines',
+  'hormones',
+  'propulsives'
+]);
+
 function isPrecededByNegationToken(text: string, matchIndex: number): boolean {
   if (matchIndex <= 0) return false;
   const prefix = text.slice(0, matchIndex).replace(/[\s\-/–—]+$/, '');
@@ -254,6 +270,18 @@ function countMeaningfulLabelWords(foldedLabel: string): number {
     .split(/\s+/)
     .filter((token) => token.length >= 2)
     .length;
+}
+
+function isEligibleAtc4LabelMatch(foldedLabel: string, labelFreq: number): boolean {
+  if (labelFreq !== 1) return false;
+  const wordCount = countMeaningfulLabelWords(foldedLabel);
+  if (wordCount >= 2) {
+    return foldedLabel.length >= 8;
+  }
+  if (wordCount === 1) {
+    return foldedLabel.length >= 10 && !GENERIC_BROAD_ATC4_SINGLE_WORDS.has(foldedLabel);
+  }
+  return false;
 }
 
 export const PUBMED_GET_URL_MAX_ENCODED_LENGTH = 3800;
@@ -704,14 +732,8 @@ export function lookupPharmaClassesForBlockSync(
 
       const enFold = foldPharmaText(entry.labelEn || '');
       const frFold = foldPharmaText(entry.labelFr || '');
-      const isUniqueSpecificEn =
-        enFold.length >= 8 &&
-        countMeaningfulLabelWords(enFold) >= 2 &&
-        (enLabelFreq.get(enFold) ?? 0) === 1;
-      const isUniqueSpecificFr =
-        frFold.length >= 8 &&
-        countMeaningfulLabelWords(frFold) >= 2 &&
-        (frLabelFreq.get(frFold) ?? 0) === 1;
+      const isUniqueSpecificEn = isEligibleAtc4LabelMatch(enFold, enLabelFreq.get(enFold) ?? 0);
+      const isUniqueSpecificFr = isEligibleAtc4LabelMatch(frFold, frLabelFreq.get(frFold) ?? 0);
 
       if (
         (isUniqueSpecificEn && hasUnnegatedFoldedPhrase(paddedText, enFold)) ||

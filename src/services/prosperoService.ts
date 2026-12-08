@@ -521,8 +521,10 @@ export function buildDeterministicProsperoData(
     importedSourceSet.has('cochrane_central') || importedSourceSet.has('cochrane_reviews');
 
   const mainSources: string[] = [];
+  const cleanSourceNames: string[] = [];
   if (pubmedQuery && (!selectedDbSet || selectedDbSet.has('pubmed'))) {
     mainSources.push('PubMed');
+    cleanSourceNames.push('PubMed');
   }
   if (embaseQuery && (!selectedDbSet || selectedDbSet.has('embase'))) {
     mainSources.push(
@@ -530,6 +532,7 @@ export function buildDeterministicProsperoData(
         ? 'Embase'
         : 'Embase [translated strategy ready - Emtree check & execution to be confirmed by the review team]'
     );
+    cleanSourceNames.push('Embase');
   }
   if (cochraneQuery && (!selectedDbSet || selectedDbSet.has('cochrane'))) {
     mainSources.push(
@@ -537,6 +540,7 @@ export function buildDeterministicProsperoData(
         ? 'CENTRAL - Cochrane Central Register of Controlled Trials'
         : 'CENTRAL - Cochrane Central Register of Controlled Trials [translated strategy ready - date filters & execution to be confirmed by the review team]'
     );
+    cleanSourceNames.push('Cochrane CENTRAL');
   }
 
   const searchStrategyCaveats: string[] = [];
@@ -569,7 +573,7 @@ export function buildDeterministicProsperoData(
   const includeUnpublishedRecommended = Boolean(cochraneQuery);
   const unpublishedStudies: string[] = ['We will search for published studies'];
   const unpublishedOptionalNote =
-    'Optionnel : cocher "We will search for unpublished studies" uniquement si des registres d\'essais ou de la littérature grise sont inclus';
+    'Optional: tick "We will search for unpublished studies" only if trial registries or grey literature are included';
 
   const hasLanguageRestriction = /\[(?:la|lang|language)\]/i.test(pubmedQuery);
   const languageRestrictions = hasLanguageRestriction
@@ -583,7 +587,13 @@ export function buildDeterministicProsperoData(
   const dateRestrictions = dateBounds.prosperoSummary;
 
   const sourcesNarrative =
-    mainSources.length > 0 ? mainSources.join(', ') : 'PubMed, Embase, and Cochrane CENTRAL';
+    cleanSourceNames.length === 0
+      ? 'PubMed, Embase, and Cochrane CENTRAL'
+      : cleanSourceNames.length === 1
+        ? cleanSourceNames[0]
+        : cleanSourceNames.length === 2
+          ? `${cleanSourceNames[0]} and ${cleanSourceNames[1]}`
+          : `${cleanSourceNames.slice(0, -1).join(', ')}, and ${cleanSourceNames[cleanSourceNames.length - 1]}`;
   const selectionProcessNote =
     `Records retrieved from ${sourcesNarrative} will be imported and deduplicated deterministically (by DOI, PMID, database identifiers, and normalized title). Title and abstract screening will be supported by an AI-assisted pre-screening tool (MeSHcraft Studio) paired with independent human review; full-text eligibility assessment and final inclusion decisions will be made independently by at least two human reviewers, with disagreements resolved by discussion or a third reviewer [to be confirmed by the review team].`;
 
@@ -624,7 +634,7 @@ export function buildDeterministicProsperoData(
       reviewType: isPeco
         ? 'Observational / Exposure (aetiology) systematic review (human participants)'
         : 'Intervention review (standard systematic review, human participants)',
-      country: "France [À compléter si co-auteurs dans d'autres pays]",
+      country: 'France [To be completed if co-authors are based in other countries]',
       defaultConditionTags
     },
     section2: {

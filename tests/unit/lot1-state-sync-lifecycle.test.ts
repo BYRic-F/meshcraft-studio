@@ -2,11 +2,13 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   addEntryTermToBlock,
   applyLocalQueryUpdateToResult,
+  applyManualAiAuditReportToResult,
   buildEffectivePipelineSettings,
   computePicoGenerationFingerprint,
   isPubMedCountStaleForResult,
   recompileBlockMutation,
   removeEntryTermFromBlock,
+  resolveFreshReviewSettings,
   resolveSessionLoadedQueryReset,
   toggleDescriptorOptionOnBlock,
   updateBlockPharmaExpansion,
@@ -16,7 +18,10 @@ import {
   type PipelineSettings
 } from '../../src/services/multiAgentWorkflow';
 import {
+  loadActiveDraft,
   parseAndValidateReviewJson,
+  resetInMemoryReviewStoreForTests,
+  saveActiveDraft,
   serializeReviewToJson,
   type SavedReviewSnapshot
 } from '../../src/services/reviewStorageService';
@@ -394,6 +399,157 @@ describe('Lot 1 — Synchronisation d\'état & cycle de vie Étapes 1 ↔ 2 ↔ 
         expect(parsed.snapshot.resultData?.lastCountedPubMedQuery).toBe(result.lastCountedPubMedQuery);
         expect(parsed.snapshot.resultData?.picoFingerprint).toBe(result.picoFingerprint);
       }
+    });
+
+    it('Bug 1 (P0) : enchaînement Revue A -> Revue B réinitialise previousAudit/identité, remplace immédiatement __active_draft__ et préserve mappedBlocks/pubmedQuery/liveResult lors de l\'audit IA manuel', async () => {
+      resetInMemoryReviewStoreForTests();
+
+      const settingsFromReviewA: PipelineSettings = {
+        approach: 'pico',
+        strategy: 'balanced',
+        filters: ['humans_cochrane'],
+        activePico: { p: true, i: true, c: true, o: true, not: false },
+        useTruncation: true,
+        previousAudit: {
+          iteration: 2,
+          previousWarnings: ['Bêta-lactamines trop large'],
+          changesSummary: 'Revue A pneumonie'
+        }
+      };
+
+      // 1. Brouillon initial = Revue A (pneumonie + Bêta-lactamines, 23 299 notices)
+      await saveActiveDraft({
+        schemaVersion: 2,
+        title: 'Pneumonie — Bêta-lactamines',
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+        wizardStep: 2,
+        summary: {
+          pubmedHits: 23299,
+          loadedArticlesCount: 0,
+          screenedCount: 0,
+          includedCount: 0,
+          robAssessedCount: 0
+        },
+        picoInputs: { p: 'pneumonie', i: 'Bêta-lactamines', c: '', o: 'mortalité', not: '' },
+        searchSettings: settingsFromReviewA,
+        resultData: {
+          mappedBlocks: [
+            {
+              picoType: 'I',
+              originalText: 'Bêta-lactamines',
+              descriptor: 'beta-Lactams',
+              meshId: 'D047090',
+              descriptors: [{ descriptor: 'beta-Lactams', meshId: 'D047090' }],
+              entryTerms: ['beta-lactams']
+            }
+          ],
+          pubmedQuery: '("Pneumonia"[Mesh]) AND ("beta-Lactams"[Mesh])',
+          embaseQuery: "('pneumonia'/exp) AND ('beta lactam'/exp)",
+          cochraneQuery: '([mh "Pneumonia"]) AND ([mh "beta-Lactams"])',
+          lastCountedPubMedQuery: '("Pneumonia"[Mesh]) AND ("beta-Lactams"[Mesh])',
+          liveResult: {
+            count: 23299,
+            idList: [],
+            articles: [],
+            error: null
+          },
+          usedFallback: false,
+          critiqueReport: {
+            score: 70,
+            observations: ['Volume trop élevé'],
+            recommendations: []
+          }
+        },
+        refinementCount: 1,
+        screenedArticles: [],
+        robEvaluations: {}
+      });
+
+      // 2. Nouvelle génération depuis Étape 1 -> nettoie previousAudit et réinitialise l'identité
+      const freshResolution = resolveFreshReviewSettings(settingsFromReviewA, false);
+      expect(freshResolution.shouldResetReviewIdentity).toBe(true);
+      expect(freshResolution.nextSettings.previousAudit).toBeUndefined();
+
+      // Contre-test : un fallback d'affinage préserve previousAudit et l'identité
+      const refineResolution = resolveFreshReviewSettings(settingsFromReviewA, true);
+      expect(refineResolution.shouldResetReviewIdentity).toBe(false);
+      expect(refineResolution.nextSettings.previousAudit?.iteration).toBe(2);
+
+      // 3. Revue B (diabète type 2 + SGLT2 + sulfonylurées, 35 notices) persistée immédiatement
+      const reviewBBlocks = buildSampleBlocks();
+      const reviewBResult: PipelineExecutionResult = {
+        ...buildSampleResult(reviewBBlocks, freshResolution.nextSettings),
+        pubmedQuery: '("Diabetes Mellitus, Type 2"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh]) AND ("Sulfonylurea Compounds"[Mesh])',
+        lastCountedPubMedQuery:
+          '("Diabetes Mellitus, Type 2"[Mesh]) AND ("Sodium-Glucose Transporter 2 Inhibitors"[Mesh]) AND ("Sulfonylurea Compounds"[Mesh])',
+        liveResult: {
+          count: 35,
+          idList: ['41000001'],
+          articles: [
+            {
+              pmid: '41000001',
+              title: 'SGLT2 inhibitors vs sulfonylureas in T2DM',
+              authors: 'Martin A',
+              journal: 'Diabetes Care',
+              pubdate: '2025',
+              url: ''
+            }
+          ],
+          error: null
+        }
+      };
+
+      // 4. Relance de l'audit IA manuel : ne touche que critiqueReport et préserve Revue B intacte
+      const afterManualAudit = applyManualAiAuditReportToResult(reviewBResult, {
+        score: 94,
+        observations: [{ severity: 'info', text: 'Stratégie équilibrée (35 notices).' }],
+        recommendations: [],
+        pressStatus: 'compliant',
+        pressAlertCount: 0,
+        source: 'gemini',
+        evaluatorModel: 'gemini-2.5-flash'
+      });
+
+      expect(afterManualAudit.mappedBlocks).toBe(reviewBResult.mappedBlocks);
+      expect(afterManualAudit.pubmedQuery).toBe(reviewBResult.pubmedQuery);
+      expect(afterManualAudit.lastCountedPubMedQuery).toBe(reviewBResult.lastCountedPubMedQuery);
+      expect(afterManualAudit.liveResult.count).toBe(35);
+      expect(afterManualAudit.critiqueReport?.score).toBe(94);
+      expect(afterManualAudit.critiqueReport?.evaluatorModel).toBe('gemini-2.5-flash');
+
+      await saveActiveDraft({
+        schemaVersion: 2,
+        title: 'Diabète type 2 — SGLT2',
+        createdAt: 1700000005000,
+        updatedAt: 1700000005000,
+        wizardStep: 2,
+        summary: {
+          pubmedHits: 35,
+          loadedArticlesCount: 0,
+          screenedCount: 0,
+          includedCount: 0,
+          robAssessedCount: 0
+        },
+        picoInputs: {
+          p: 'adultes atteints de diabète de type 2',
+          i: 'inhibiteurs du SGLT2',
+          c: 'sulfonylurées',
+          o: 'événements cardiovasculaires majeurs, hypoglycémie',
+          not: ''
+        },
+        searchSettings: freshResolution.nextSettings,
+        resultData: afterManualAudit,
+        refinementCount: 0,
+        screenedArticles: [],
+        robEvaluations: {}
+      });
+
+      const restoredDraft = await loadActiveDraft();
+      expect(restoredDraft).not.toBeNull();
+      expect(restoredDraft?.resultData?.liveResult?.count).toBe(35);
+      expect(restoredDraft?.resultData?.pubmedQuery).toContain('Sulfonylurea Compounds');
+      expect(restoredDraft?.resultData?.pubmedQuery).not.toContain('beta-Lactams');
     });
   });
 });

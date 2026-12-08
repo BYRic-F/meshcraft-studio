@@ -189,6 +189,13 @@ describe('Lot 9 — BUG-9 (négation ATC4), BUG-8b (screening C/O actifs) & PROS
       expect(capturedSystem).toContain('exclusionCategory "comparator"');
       expect(capturedSystem).toContain('exclusionCategory "outcome"');
       expect(capturedSystem).toContain('RÈGLE COCHRANE ANTI-FAUX-NÉGATIF');
+      expect(capturedSystem).toContain('Essais contrôlés randomisés multi-bras (≥ 3 bras)');
+      expect(capturedSystem).toContain('PRINCIPE DE PRÉCAUTION STRICT');
+      expect(capturedSystem).toContain('traitement de fond ≠ comparateur');
+      expect(capturedSystem).toContain('bithérapie ou association confondue');
+      expect(capturedSystem).toContain('classer SYSTÉMATIQUEMENT en "excluded" (jamais en "included" ni "maybe") les protocoles d\'essais sans résultats publiés');
+      expect(capturedSystem).toContain('évalué dans les RÉSULTATS');
+      expect(capturedSystem).toContain('Ne jamais deviner ni inventer la langue');
     });
   });
 

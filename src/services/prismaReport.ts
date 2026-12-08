@@ -343,9 +343,17 @@ function buildPharmaExpansionMethodologyNote(
     return `\n\nPharmacological class expansion (PRISMA-S transparency):${frPart}${intlPart}${customPart}`;
   }
 
+  const hasAtc4Keys = meshUis.some((ui) => /^ATC4:/i.test(ui));
+  const hasMeshKeys = meshUis.some((ui) => /^D\d/i.test(ui));
+  const frClassDescriptorLabel = hasAtc4Keys
+    ? hasMeshKeys
+      ? 'des descripteurs de classes pharmacologiques MeSH/ATC'
+      : 'des classes pharmacologiques OMS ATC'
+    : 'des descripteurs de classes pharmacologiques MeSH';
+
   const frPart =
     frInns.length > 0
-      ? ` En complément des descripteurs de classes pharmacologiques MeSH${meshUis.length > 0 ? ` (${meshUis.join(', ')})` : ''}, les dénominations communes internationales (DCI) en anglais correspondant aux spécialités commercialisées en France (référentiel officiel ANSM/BDPM, instantané ${snapshotMonth}) ont été ajoutées en texte libre exact ([tiab] / :ti,ab,kw, sans troncature) au sein du bloc OR de la classe : ${frInns.join(', ')}.`
+      ? ` En complément ${frClassDescriptorLabel}${meshUis.length > 0 ? ` (${meshUis.join(', ')})` : ''}, les dénominations communes internationales (DCI) en anglais correspondant aux spécialités commercialisées en France (référentiel officiel ANSM/BDPM, instantané ${snapshotMonth}) ont été ajoutées en texte libre exact ([tiab] / :ti,ab,kw, sans troncature) au sein du bloc OR de la classe : ${frInns.join(', ')}.`
       : '';
   const intlPart =
     internationalTerms.length > 0
@@ -430,11 +438,17 @@ export function generateThesisMethodologyText(
     Math.max(0, loadedRawTotal - prisma.identification.duplicatesRemoved);
   const pendingScreening = prisma.screening.recordsPending ?? 0;
 
+  const hasNotOperator = [pubmedQuery, embaseQuery, cochraneQuery || ''].some((q) =>
+    /\bNOT\b/.test(q || '')
+  );
+  const booleanOpsEn = hasNotOperator ? 'AND, OR, and NOT' : 'AND and OR';
+  const booleanOpsFr = hasNotOperator ? 'AND, OR et NOT' : 'AND et OR';
+
   let databasesParagraph = '';
   if (isEn) {
     if (!hasEmbase && !hasCochrane && !hasOtherRis) {
       databasesParagraph =
-        'PubMed / MEDLINE (National Library of Medicine) was searched using controlled MeSH descriptors combined with title/abstract free-text terms [TiAb] linked by Boolean operators AND, OR, and NOT. Translated strategies for Embase (Elsevier) and Cochrane CENTRAL are provided below for multi-database extension.';
+        `PubMed / MEDLINE (National Library of Medicine) was searched using controlled MeSH descriptors combined with title/abstract free-text terms [TiAb] linked by Boolean operators ${booleanOpsEn}. Translated strategies for Embase (Elsevier) and Cochrane CENTRAL are provided below for multi-database extension.`;
     } else {
       const queriedDbs = [
         ...(hasPubmed ? ['PubMed / MEDLINE (National Library of Medicine)'] : []),
@@ -454,11 +468,11 @@ export function generateThesisMethodologyText(
           : !hasCochrane
             ? ' The translated strategy for Cochrane CENTRAL is provided below for optional extension.'
             : '';
-      databasesParagraph = `${joinedDbs} were searched. Strategies combine controlled vocabulary descriptors (MeSH for PubMed/Cochrane${hasEmbase ? ', Emtree for Embase' : ''}) and title/abstract free-text terms [TiAb] linked by Boolean operators AND, OR, and NOT.${remainingNote}`;
+      databasesParagraph = `${joinedDbs} were searched. Strategies combine controlled vocabulary descriptors (MeSH for PubMed/Cochrane${hasEmbase ? ', Emtree for Embase' : ''}) and title/abstract free-text terms [TiAb] linked by Boolean operators ${booleanOpsEn}.${remainingNote}`;
     }
   } else if (!hasEmbase && !hasCochrane && !hasOtherRis) {
     databasesParagraph =
-      "La base de données PubMed / MEDLINE (National Library of Medicine) a été interrogée. L'équation combine les descripteurs contrôlés MeSH et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens AND, OR et NOT. Les équations traduites pour Embase (Elsevier) et Cochrane CENTRAL sont fournies ci-dessous pour une extension multi-bases.";
+      `La base de données PubMed / MEDLINE (National Library of Medicine) a été interrogée. L'équation combine les descripteurs contrôlés MeSH et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens ${booleanOpsFr}. Les équations traduites pour Embase (Elsevier) et Cochrane CENTRAL sont fournies ci-dessous pour une extension multi-bases.`;
   } else {
     const queriedDbs = [
       ...(hasPubmed ? ['PubMed / MEDLINE (National Library of Medicine)'] : []),
@@ -478,7 +492,7 @@ export function generateThesisMethodologyText(
         : !hasCochrane
           ? " L'équation traduite pour Cochrane CENTRAL est fournie ci-dessous pour une extension ultérieure."
           : '';
-    databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens AND, OR et NOT.${remainingNote}`;
+    databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens ${booleanOpsFr}.${remainingNote}`;
   }
 
   // Filtrage strict de NOT selon settings.activePico ;
@@ -682,13 +696,41 @@ export function generateThesisMethodologyText(
     : isEn
       ? 'Primary and secondary clinical outcomes'
       : 'Critère de jugement principal et secondaire';
+  const lowerFirstIfNotAcronym = (val: string): string => {
+    const trimmed = val.trim();
+    if (!trimmed) return trimmed;
+    if (/^[A-Z]{2,}\b/.test(trimmed)) return trimmed;
+    return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  };
+  const formatPopulationClauseFr = (pop: string): string => {
+    const clean = pop.trim();
+    if (!clean) return 'Chez les patients présentant la pathologie cible';
+    if (/^(?:les|des|la|le|l'|une|un)\s+/i.test(clean)) {
+      return `Chez ${lowerFirstIfNotAcronym(clean)}`;
+    }
+    if (/^population\b/i.test(clean)) {
+      return `Chez la ${lowerFirstIfNotAcronym(clean)}`;
+    }
+    if (/^(?:adultes?|patients?|patientes?|enfants?|personnes?|femmes?|hommes?|sujets?)\b/i.test(clean)) {
+      return `Chez les ${lowerFirstIfNotAcronym(clean)}`;
+    }
+    return `Chez les patients présentant ${lowerFirstIfNotAcronym(clean)}`;
+  };
+  const formatPopulationClauseEn = (pop: string): string => {
+    const clean = pop.trim();
+    if (!clean) return 'In patients with the target condition';
+    if (/^(?:adults?|patients?|children|infants?|adolescents?|people|individuals?|women|men|subjects?|populations?)\b/i.test(clean)) {
+      return `In ${lowerFirstIfNotAcronym(clean)}`;
+    }
+    return `In patients with ${lowerFirstIfNotAcronym(clean)}`;
+  };
   const researchQuestionText = isEn
     ? hasComparator
-      ? `In patients with [${effectiveP || 'target condition'}], what is the effect or association of [${effectiveI || 'intervention or exposure'}] compared with [${effectiveC}]${hasOutcome ? ` on [${effectiveO}]` : ''}?`
-      : `In patients with [${effectiveP || 'target condition'}], what is the effect or association of [${effectiveI || 'intervention or exposure'}]${hasOutcome ? ` on [${effectiveO}]` : ''}?`
+      ? `${formatPopulationClauseEn(effectiveP)}, what is the effect or association of ${effectiveI || 'the intervention or exposure'} compared with ${effectiveC}${hasOutcome ? ` on ${effectiveO}` : ''}?`
+      : `${formatPopulationClauseEn(effectiveP)}, what is the effect or association of ${effectiveI || 'the intervention or exposure'}${hasOutcome ? ` on ${effectiveO}` : ''}?`
     : hasComparator
-      ? `Chez les patients présentant [${effectiveP || 'la pathologie'}], quel est l'effet ou l'association de [${effectiveI || "l'intervention ou l'exposition"}] comparé à [${effectiveC}]${hasOutcome ? ` sur [${effectiveO}]` : ''} ?`
-      : `Chez les patients présentant [${effectiveP || 'la pathologie'}], quel est l'effet ou l'association de [${effectiveI || "l'intervention ou l'exposition"}]${hasOutcome ? ` sur [${effectiveO}]` : ''} ?`;
+      ? `${formatPopulationClauseFr(effectiveP)}, quel est l'effet ou l'association de ${effectiveI || "l'intervention ou l'exposition"} comparé à ${effectiveC}${hasOutcome ? ` sur ${effectiveO}` : ''} ?`
+      : `${formatPopulationClauseFr(effectiveP)}, quel est l'effet ou l'association de ${effectiveI || "l'intervention ou l'exposition"}${hasOutcome ? ` sur ${effectiveO}` : ''} ?`;
 
   const studyDesignInclusionLine = isEn
     ? isRctOnly
@@ -718,19 +760,27 @@ export function generateThesisMethodologyText(
     );
     if (isPeco) {
       if (isRctOnly) {
-        robSectionLines.push('• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.');
+        robSectionLines.push(
+          '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
+        );
       }
-      robSectionLines.push('• Definitive full-text appraisal for observational / exposure studies: ROBINS-E / ROBINS-I by two independent human reviewers.');
+      robSectionLines.push(
+        '• Definitive full-text appraisal for observational / exposure studies: ROBINS-E / ROBINS-I assessment will be confirmed on full text by independent dual human review.'
+      );
     } else if (isRctOnly) {
-      robSectionLines.push('• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.');
+      robSectionLines.push(
+        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
+      );
     } else {
       robSectionLines.push(
-        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) by two independent human reviewers.',
-        '• Definitive full-text appraisal for non-randomized studies: ROBINS-I by two independent human reviewers.'
+        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.',
+        '• Definitive full-text appraisal for non-randomized studies: ROBINS-I assessment will be confirmed on full text by independent dual human review.'
       );
     }
     if (includeSystematic) {
-      robSectionLines.push('• Definitive full-text appraisal for systematic reviews: AMSTAR 2 checklist.');
+      robSectionLines.push(
+        '• Definitive full-text appraisal for systematic reviews: AMSTAR 2 checklist assessment will be confirmed on full text by independent dual human review.'
+      );
     }
   } else {
     robSectionLines.push(
@@ -740,26 +790,55 @@ export function generateThesisMethodologyText(
     if (isPeco) {
       if (isRctOnly) {
         robSectionLines.push(
-          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.'
+          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
         );
       }
       robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les études observationnelles / d\'exposition : outil ROBINS-E / ROBINS-I par double lecture humaine indépendante.'
+        '• Adjudication définitive sur texte intégral pour les études observationnelles / d\'exposition : l\'évaluation selon l\'outil ROBINS-E / ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
       );
     } else if (isRctOnly) {
       robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.'
+        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
       );
     } else {
       robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : outil Cochrane RoB 2 (5 domaines) par double lecture humaine indépendante.',
-        '• Adjudication définitive sur texte intégral pour les études non randomisées : outil ROBINS-I par double lecture humaine indépendante.'
+        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.',
+        '• Adjudication définitive sur texte intégral pour les études non randomisées : l\'évaluation selon l\'outil ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
       );
     }
     if (includeSystematic) {
-      robSectionLines.push('• Adjudication définitive sur texte intégral pour les revues systématiques : grille AMSTAR 2.');
+      robSectionLines.push(
+        '• Adjudication définitive sur texte intégral pour les revues systématiques : l\'évaluation selon la grille AMSTAR 2 devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+      );
     }
   }
+
+  const hasFullTextAdjudication = prisma.eligibility.fullTextExcluded > 0;
+  const sectionDEligibilityAndInclusionEn = hasFullTextAdjudication
+    ? `4. Full-text eligibility:
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment
+   - ${pendingFullText.toLocaleString(numLocale)} reports pending full-text verification (Maybe)
+   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} reports excluded after full-text reading${fullTextReasonsBlock ? `\n   - Exclusion reasons (Full text):\n${fullTextReasonsBlock}` : ''}
+5. Final inclusion:
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} studies included in the systematic review`
+    : `4. Full-text eligibility (full-text adjudication pending):
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} records retained after title/abstract screening for full-text eligibility (including ${pendingFullText.toLocaleString(numLocale)} pending full-text verification — Maybe)
+   - 0 full-text reports excluded (full-text adjudication pending)
+5. Title/abstract preselection prior to full-text reading:
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} records preselected on title/abstract prior to full-text reading and potential consolidation of multiple reports of the same trial`;
+
+  const sectionDEligibilityAndInclusionFr = hasFullTextAdjudication
+    ? `4. Éligibilité sur texte intégral :
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} articles retenus pour évaluation sur texte intégral
+   - ${pendingFullText.toLocaleString(numLocale)} articles en attente de vérification sur texte intégral (À vérifier)
+   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
+5. Inclusion finale :
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} études incluses dans la revue systématique`
+    : `4. Éligibilité sur texte intégral (adjudication sur texte intégral à compléter) :
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} références retenues après titre/résumé pour éligibilité sur texte intégral (dont ${pendingFullText.toLocaleString(numLocale)} en attente de vérification — À vérifier)
+   - 0 texte intégral exclu (adjudication sur texte intégral à compléter)
+5. Présélection sur titre/résumé avant lecture intégrale :
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} références présélectionnées sur titre/résumé avant lecture intégrale et regroupement éventuel des rapports multiples d'un même essai`;
 
   const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
 
@@ -780,7 +859,7 @@ A. CLINICAL FRAMING AND RESEARCH QUESTION (PICO / PECO MODEL)
 
 Research question:
 "${researchQuestionText}"
-${effectiveNot ? `Formal clinical exclusion criteria: [${effectiveNot}]\n` : ''}
+${effectiveNot ? `Formal clinical exclusion criteria: ${effectiveNot}\n` : ''}
 B. ELIGIBILITY CRITERIA
 ------------------------------------------------------------------------
 1. Inclusion criteria:
@@ -818,12 +897,7 @@ ${dedupLine}
 3. Title and abstract screening:
 ${screenedLine}
    - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} records excluded on title/abstract${screeningReasonsBlock ? `\n   - Exclusion reasons (Title/Abstract):\n${screeningReasonsBlock}` : ''}
-4. Full-text eligibility:
-   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment
-   - ${pendingFullText.toLocaleString(numLocale)} reports pending full-text verification (Maybe)
-   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} reports excluded after full-text reading${fullTextReasonsBlock ? `\n   - Exclusion reasons (Full text):\n${fullTextReasonsBlock}` : ''}
-5. Final inclusion:
-   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} studies included in the systematic review
+${sectionDEligibilityAndInclusionEn}
 
 
 E. RISK OF BIAS ASSESSMENT
@@ -849,7 +923,7 @@ A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
 
 Question de recherche formulée :
 "${researchQuestionText}"
-${effectiveNot ? `Critères formels d'exclusion clinique : [${effectiveNot}]\n` : ''}
+${effectiveNot ? `Critères formels d'exclusion clinique : ${effectiveNot}\n` : ''}
 B. CRITÈRES D'ÉLIGIBILITÉ
 ------------------------------------------------------------------------
 1. Critères d'inclusion :
@@ -887,12 +961,7 @@ ${dedupLine}
 3. Sélection sur titre et résumé (Screening) :
 ${screenedLine}
    - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
-4. Éligibilité sur texte intégral :
-   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} articles retenus pour évaluation sur texte intégral
-   - ${pendingFullText.toLocaleString(numLocale)} articles en attente de vérification sur texte intégral (À vérifier)
-   - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
-5. Inclusion finale :
-   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} études incluses dans la revue systématique
+${sectionDEligibilityAndInclusionFr}
 
 
 E. ÉVALUATION DU RISQUE DE BIAIS
@@ -1084,6 +1153,27 @@ export function generatePrismaReportText(
     context?.mappedBlocks
   );
 
+  const hasFullTextAdjudication = stats.excludedFullText > 0;
+  const flowEligibilityAndInclusionEn = hasFullTextAdjudication
+    ? `5. Reports assessed / retained for full-text eligibility: ${stats.fullTextAssessed}
+   - Pending full-text verification (Maybe): ${pendingFullText}
+6. Full-text reports excluded: ${stats.excludedFullText}${fullTextReasonsBlock}
+7. Studies included in qualitative / quantitative synthesis: ${stats.includedFinal}`
+    : `5. Records retained after title/abstract screening for full-text eligibility: ${stats.fullTextAssessed}
+   - Pending full-text verification (Maybe): ${pendingFullText}
+6. Full-text reports excluded: 0 (full-text adjudication pending)
+7. Records preselected on title/abstract (prior to full-text reading and consolidation of multiple reports of the same trial): ${stats.includedFinal}`;
+
+  const flowEligibilityAndInclusionFr = hasFullTextAdjudication
+    ? `5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}
+   - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
+6. Textes intégraux exclus : ${stats.excludedFullText}${fullTextReasonsBlock}
+7. Articles inclus définitivement dans la synthèse qualitative / quantitative : ${stats.includedFinal}`
+    : `5. Références retenues après titre/résumé pour éligibilité sur texte intégral : ${stats.fullTextAssessed}
+   - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
+6. Textes intégraux exclus : 0 (adjudication sur texte intégral à compléter)
+7. Références présélectionnées sur titre/résumé avant lecture intégrale (et regroupement éventuel des rapports multiples d'un même essai) : ${stats.includedFinal}`;
+
   if (isEn) {
     return `========================================================================
 PRISMA 2020 METHODOLOGICAL REPORT — SYSTEMATIC LITERATURE REVIEW${topProsperoHeaderLine}
@@ -1098,10 +1188,7 @@ ${sourceSummaryLines}
 ${duplicatesLine}
 ${screenedSummaryLine}
 4. Records excluded on title/abstract: ${stats.excludedScreening}${screeningReasonsBlock}
-5. Reports assessed / retained for full-text eligibility: ${stats.fullTextAssessed}
-   - Pending full-text verification (Maybe): ${pendingFullText}
-6. Full-text reports excluded: ${stats.excludedFullText}${fullTextReasonsBlock}
-7. Studies included in qualitative / quantitative synthesis: ${stats.includedFinal}
+${flowEligibilityAndInclusionEn}
 
 ${thesisSection}`;
   }
@@ -1119,10 +1206,7 @@ ${sourceSummaryLines}
 ${duplicatesLine}
 ${screenedSummaryLine}
 4. Références exclues sur titre/résumé : ${stats.excludedScreening}${screeningReasonsBlock}
-5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}
-   - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
-6. Textes intégraux exclus : ${stats.excludedFullText}${fullTextReasonsBlock}
-7. Articles inclus définitivement dans la synthèse qualitative / quantitative : ${stats.includedFinal}
+${flowEligibilityAndInclusionFr}
 
 ${thesisSection}`;
 }

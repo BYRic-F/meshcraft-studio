@@ -996,7 +996,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     const artKey = getArticleKey(art);
     const existing = robEvaluations[artKey] || (art.pmid ? robEvaluations[art.pmid] : undefined) || {
       recordId: artKey,
-      pmid: art.pmid || artKey,
+      pmid: art.pmid?.trim() || '',
       d1: 'moderate' as const,
       d2: 'moderate' as const,
       d3: 'moderate' as const,
