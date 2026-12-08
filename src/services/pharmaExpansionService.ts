@@ -20,10 +20,13 @@ export interface PharmaInnEntry {
   readonly aliases: readonly string[];
 }
 
+export type ExcludedSuperclassReason = 'too_broad' | 'curated_superclass';
+
 export interface ExcludedPharmaSuperclassInfo {
   readonly meshUi: string;
   readonly meshLabel: string;
   readonly count: number;
+  readonly reason?: ExcludedSuperclassReason;
 }
 
 export interface PharmaIndexSourcesMeta {
@@ -45,6 +48,11 @@ export interface PharmaIndexSourcesMeta {
     readonly year?: number;
     readonly url?: string;
     readonly files?: readonly string[];
+  };
+  readonly nlmRxNorm?: {
+    readonly url?: string;
+    readonly tty?: string;
+    readonly purpose?: string;
   };
 }
 
@@ -93,6 +101,7 @@ interface PharmaRawClassEntry {
 interface PharmaRawExcludedSuperclassEntry {
   readonly meshLabel: string;
   readonly count: number;
+  readonly reason?: string;
 }
 
 interface PharmaRawAtc4ClassEntry {
@@ -411,10 +420,17 @@ export function lookupExcludedSuperclassByMeshIdSync(
   if (!raw || !raw.meshLabel || typeof raw.count !== 'number') {
     return null;
   }
+  const reason: ExcludedSuperclassReason | undefined =
+    raw.reason === 'curated_superclass'
+      ? 'curated_superclass'
+      : raw.reason === 'too_broad'
+        ? 'too_broad'
+        : undefined;
   return {
     meshUi: key,
     meshLabel: raw.meshLabel,
-    count: raw.count
+    count: raw.count,
+    ...(reason ? { reason } : {})
   };
 }
 
@@ -568,11 +584,13 @@ export function lookupPharmaClassesForBlockSync(
       if (normUi && excludedSuperclassMap[normUi]) {
         hasExcludedSuperclassDescriptor = true;
         if (desc.descriptor) {
-          excludedSuperclassDescNames.add(desc.descriptor.trim().toLowerCase());
+          const folded = foldPharmaText(desc.descriptor);
+          if (folded) excludedSuperclassDescNames.add(folded);
         }
         const entryLabel = excludedSuperclassMap[normUi]?.meshLabel;
         if (entryLabel) {
-          excludedSuperclassDescNames.add(entryLabel.trim().toLowerCase());
+          const folded = foldPharmaText(entryLabel);
+          if (folded) excludedSuperclassDescNames.add(folded);
         }
       }
     }
@@ -614,7 +632,7 @@ export function lookupPharmaClassesForBlockSync(
       .map((d) => (d.descriptor || '').trim().toLowerCase())
   );
   const isGroupExcludedSuperclass = (g: { readonly meshDescriptors: readonly string[] }): boolean =>
-    g.meshDescriptors.some((md) => excludedSuperclassDescNames.has(md.trim().toLowerCase()));
+    g.meshDescriptors.some((md) => excludedSuperclassDescNames.has(foldPharmaText(md)));
 
   const hasDrugClassGroup = activeGroups.some((g) => g.kind === 'drug_class');
   const hasUnmatchedDrugClassGroup = activeGroups.some((g) => {

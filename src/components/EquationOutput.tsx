@@ -919,9 +919,14 @@ export default function EquationOutput({
                           >
                             <Info className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                             <span>
-                              {t.step2.pharmaExcludedSuperclassNotice
-                                .replace('{label}', superCls.meshLabel)
-                                .replace('{count}', String(superCls.count))}
+                              {superCls.reason === 'curated_superclass'
+                                ? t.step2.pharmaExcludedCuratedSuperclassNotice.replace(
+                                    '{label}',
+                                    superCls.meshLabel
+                                  )
+                                : t.step2.pharmaExcludedSuperclassNotice
+                                    .replace('{label}', superCls.meshLabel)
+                                    .replace('{count}', String(superCls.count))}
                             </span>
                           </div>
                         ))}

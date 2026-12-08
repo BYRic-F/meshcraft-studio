@@ -125,14 +125,15 @@
     },
     {
       "meshUi": "D054328",
-      "name": "Proton Pump Inhibitors (PPIs / A02BC)",
+      "name": "Proton Pump Inhibitors (PPIs / A02BC — excl. -prazan P-CABs)",
       "exactInns": [
         "esomeprazole",
         "lansoprazole",
         "omeprazole",
         "pantoprazole",
         "rabeprazole"
-      ]
+      ],
+      "mustExcludeIntl": ["vonoprazan", "tegoprazan", "fexuprazan", "zastaprazan"]
     },
     {
       "meshUi": "D017367",
@@ -259,6 +260,9 @@
       "name": "Anti-Inflammatory Agents, Non-Steroidal (NSAIDs / M01A+M02AA+S01BC+N02BA)",
       "mustInclude": ["ibuprofen", "ketoprofen", "naproxen", "diclofenac", "celecoxib", "meloxicam", "acetylsalicylic acid"],
       "mustExclude": ["etanercept", "apremilast", "icatibant", "adapalene", "pirfenidone", "teriflunomide", "boldine"],
+      "expectedAliases": {
+        "acetylsalicylic acid": ["aspirin"]
+      },
       "minCount": 18,
       "maxCount": 32
     },
@@ -289,8 +293,12 @@
     {
       "meshUi": "D001993",
       "name": "Bronchodilator Agents (excl. inhaled corticosteroids R03BA)",
-      "mustInclude": ["salbutamol", "terbutaline", "tiotropium"],
+      "mustInclude": ["salbutamol", "terbutaline", "tiotropium", "adrenaline"],
       "mustExclude": ["budesonide", "fluticasone"],
+      "expectedAliases": {
+        "salbutamol": ["albuterol"],
+        "adrenaline": ["epinephrine"]
+      },
       "minCount": 8,
       "maxCount": 25
     },
@@ -307,6 +315,9 @@
       "name": "Antitubercular Agents (J04A)",
       "mustInclude": ["isoniazid", "rifampicin", "ethambutol", "pyrazinamide"],
       "mustExclude": ["mycophenolic acid"],
+      "expectedAliases": {
+        "rifampicin": ["rifampin"]
+      },
       "minCount": 5,
       "maxCount": 12
     },
@@ -424,10 +435,92 @@
     },
     {
       "meshUi": "D000082082",
-      "name": "Immune Checkpoint Inhibitors (abatacept L04AA24 and belatacept L04AA28 must stay distinct)",
-      "mustInclude": ["abatacept", "belatacept", "ipilimumab", "nivolumab", "pembrolizumab"],
+      "name": "Immune Checkpoint Inhibitors (L01FF PD-1/PD-L1 + CTLA-4, excl. abatacept/belatacept L04AA)",
+      "mustInclude": [
+        "atezolizumab",
+        "avelumab",
+        "cemiplimab",
+        "dostarlimab",
+        "durvalumab",
+        "ipilimumab",
+        "nivolumab",
+        "pembrolizumab",
+        "tislelizumab",
+        "toripalimab"
+      ],
+      "mustExclude": ["abatacept", "belatacept"],
+      "minCount": 10,
+      "maxCount": 18
+    },
+    {
+      "meshUi": "D017320",
+      "name": "HIV Protease Inhibitors (J05AE — excl. SARS-CoV-2 ensitrelvir)",
+      "mustInclude": ["atazanavir", "darunavir", "lopinavir", "ritonavir", "tipranavir"],
+      "mustExcludeIntl": ["ensitrelvir"],
+      "minCount": 4,
+      "maxCount": 8
+    },
+    {
+      "meshUi": "D000305",
+      "name": "Adrenal Cortex Hormones (includes prednisone & methylprednisolone)",
+      "mustInclude": ["prednisone", "methylprednisolone", "prednisolone", "dexamethasone", "hydrocortisone"],
+      "minCount": 12,
+      "maxCount": 25
+    },
+    {
+      "meshUi": "D058633",
+      "name": "Antipyretics (USAN aliases acetaminophen & aspirin)",
+      "mustInclude": ["paracetamol", "acetylsalicylic acid"],
+      "expectedAliases": {
+        "paracetamol": ["acetaminophen"],
+        "acetylsalicylic acid": ["aspirin"]
+      },
+      "minCount": 2,
+      "maxCount": 12
+    },
+    {
+      "meshUi": "D000097902",
+      "name": "beta Lactam Antibiotics (Curated heterogeneous super-class excluded)",
+      "mustBeExcludedAsSuperclass": true
+    },
+    {
+      "meshUi": "D011480",
+      "name": "Protease Inhibitors (Curated biochemical super-class excluded)",
+      "mustBeExcludedAsSuperclass": true
+    },
+    {
+      "meshUi": "D065607",
+      "name": "Cytochrome P-450 Enzyme Inhibitors (Pharmacokinetic class excluded)",
+      "mustBeExcluded": true
+    },
+    {
+      "meshUi": "D003287",
+      "name": "Contrast Media (Diagnostic class D27.505.259 excluded)",
+      "mustBeExcluded": true
+    },
+    {
+      "meshUi": "D058888",
+      "name": "14-alpha Demethylase Inhibitors (Azole antifungals preserved despite CYP51 tree)",
+      "mustInclude": ["fluconazole", "voriconazole", "itraconazole", "posaconazole"],
       "minCount": 6,
-      "maxCount": 14
+      "maxCount": 15
+    },
+    {
+      "meshUi": "D014815",
+      "name": "Vitamins (retains B03BA vitamin B12 & B03BB folic acid alongside A11)",
+      "mustInclude": ["cyanocobalamin", "hydroxocobalamin", "folic acid", "colecalciferol", "ascorbic acid"],
+      "minCount": 14,
+      "maxCount": 24
+    },
+    {
+      "meshUi": "D000074322",
+      "name": "Antineoplastic Agents, Immunological (Curated heterogeneous super-class excluded)",
+      "mustBeExcludedAsSuperclass": true
+    },
+    {
+      "meshUi": "D006133",
+      "name": "Growth Substances (Inverted anti-angiogenic pa.xml class excluded)",
+      "mustBeExcluded": true
     },
     {
       "meshUi": "D018942",
@@ -447,8 +540,18 @@
     },
     {
       "meshUi": "D010406",
-      "name": "Penicillins (zero S01AA intl leakage)",
-      "mustExcludeIntl": ["chloramphenicol", "cefmenoxime", "kanamycin", "natamycin"]
+      "name": "Penicillins (J01CA + J01CE G/V + J01CF M — zero S01AA intl leakage)",
+      "mustInclude": [
+        "amoxicillin",
+        "ampicillin",
+        "benzylpenicillin",
+        "cloxacillin",
+        "oxacillin",
+        "phenoxymethylpenicillin"
+      ],
+      "mustExcludeIntl": ["chloramphenicol", "cefmenoxime", "kanamycin", "natamycin"],
+      "minCount": 10,
+      "maxCount": 18
     },
     {
       "meshUi": "D024841",

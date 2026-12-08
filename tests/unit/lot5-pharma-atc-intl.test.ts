@@ -337,4 +337,95 @@ describe('Lot 5 — Référentiel Pharma (ATC3 D005343, International OMS ATC, S
     expect(excluded[1].meshLabel).toBe('Antineoplastic Agents');
     expect(excluded[1].count).toBeGreaterThan(35);
   });
+
+  // =========================================================================
+  // 5. V2.1 : Super-classes curatées, alias USAN RxNorm & périmètre élagué
+  // =========================================================================
+  it('5. V2.1 — Expose reason curated_superclass (D000097902/D011480), injecte les alias USAN RxNorm (aspirin, acetaminophen, epinephrine, albuterol) et élague les classes non thérapeutiques', async () => {
+    // 5a. Super-classes curatées : absentes de classes, présentes dans excludedSuperclasses avec reason='curated_superclass'
+    expect(await lookupPharmaClassByMeshId('D000097902')).toBeNull();
+    expect(await lookupPharmaClassByMeshId('D011480')).toBeNull();
+
+    const curatedExcluded = await lookupExcludedSuperclassesForDescriptors([
+      { meshId: 'D000097902', descriptor: 'beta Lactam Antibiotics' },
+      { meshId: 'D011480', descriptor: 'Protease Inhibitors' }
+    ]);
+    expect(curatedExcluded.map((e) => e.meshUi)).toEqual(['D000097902', 'D011480']);
+    expect(curatedExcluded[0].reason).toBe('curated_superclass');
+    expect(curatedExcluded[1].reason).toBe('curated_superclass');
+
+    // 5b. Classes non thérapeutiques élaguées (CYP450, Contrast Media) mais antifongiques azolés D058888 préservés
+    expect(await lookupPharmaClassByMeshId('D065607')).toBeNull();
+    expect(await lookupPharmaClassByMeshId('D003287')).toBeNull();
+    const azoles = await lookupPharmaClassByMeshId('D058888');
+    expect(azoles).not.toBeNull();
+    expect(azoles!.molecules.map((m) => m.inn)).toContain('fluconazole');
+
+    // 5c. Curated overrides : IPP sans P-CAB, ICI sans abatacept/belatacept + L01FF, D017320 sans ensitrelvir
+    const ppis = await lookupPharmaClassByMeshId('D054328');
+    expect(ppis!.internationalInns).not.toContain('vonoprazan');
+    expect(ppis!.internationalInns).not.toContain('tegoprazan');
+
+    const icis = await lookupPharmaClassByMeshId('D000082082');
+    const iciInns = icis!.molecules.map((m) => m.inn);
+    expect(iciInns).toContain('nivolumab');
+    expect(iciInns).toContain('durvalumab');
+    expect(iciInns).not.toContain('abatacept');
+    expect(iciInns).not.toContain('belatacept');
+
+    // 5d. Alias USAN RxNorm (aspirin, acetaminophen, epinephrine, albuterol) dépliés dans les équations 3 bases
+    const nsaids = await lookupPharmaClassByMeshId('D000894');
+    const asa = nsaids!.molecules.find((m) => m.inn === 'acetylsalicylic acid');
+    expect(asa?.aliases).toContain('aspirin');
+
+    const antipyretics = await lookupPharmaClassByMeshId('D058633');
+    const paracetamol = antipyretics!.molecules.find((m) => m.inn === 'paracetamol');
+    expect(paracetamol?.aliases).toContain('acetaminophen');
+
+    const broncho = await lookupPharmaClassByMeshId('D001993');
+    const salbutamol = broncho!.molecules.find((m) => m.inn === 'salbutamol');
+    const adrenaline = broncho!.molecules.find((m) => m.inn === 'adrenaline');
+    expect(salbutamol?.aliases).toContain('albuterol');
+    expect(adrenaline?.aliases).toContain('epinephrine');
+    expect(broncho!.internationalInns).not.toContain('epinephrine');
+
+    const bronchoBlock: MappedBlock = {
+      picoType: 'I',
+      originalText: 'bronchodilatateurs',
+      descriptor: 'Bronchodilator Agents',
+      meshId: 'D001993',
+      descriptors: [{ descriptor: 'Bronchodilator Agents', meshId: 'D001993' }],
+      entryTerms: ['bronchodilator agents'],
+      structuredAxis: {
+        picoType: 'I',
+        active: true,
+        interGroupOperator: 'OR',
+        groups: [
+          {
+            id: 'i-broncho',
+            labelFr: 'bronchodilatateurs',
+            conceptEn: 'bronchodilator agents',
+            kind: 'drug_class',
+            meshDescriptors: ['Bronchodilator Agents'],
+            scrTerms: [],
+            freeTermsEn: ['bronchodilator agents'],
+            resolutionState: 'mesh'
+          }
+        ]
+      }
+    };
+    const expandedBroncho = updateBlockPharmaExpansion(
+      bronchoBlock,
+      'D001993',
+      ['salbutamol', 'albuterol', 'adrenaline', 'epinephrine'],
+      { meshUi: 'D001993', scope: 'FR_BDPM', generatedAt: broncho!.generatedAt }
+    );
+    const built = buildQuerySyntax([expandedBroncho], { strategy: 'balanced', useTruncation: true });
+    expect(built.pubmedQuery).toContain('"salbutamol"[tiab]');
+    expect(built.pubmedQuery).toContain('"albuterol"[tiab]');
+    expect(built.pubmedQuery).toContain('"adrenaline"[tiab]');
+    expect(built.pubmedQuery).toContain('"epinephrine"[tiab]');
+    expect(built.embaseQuery).toContain("'albuterol':ti,ab,kw");
+    expect(built.cochraneQuery).toContain('"epinephrine":ti,ab,kw');
+  });
 });

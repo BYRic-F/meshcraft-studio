@@ -502,6 +502,170 @@ class TestPharmaPipelineOffline(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(sleeps, [])
 
+    def test_rxnorm_alias_guardrails(self) -> None:
+        fr_set = {"paracetamol", "salbutamol", "adrenaline", "acetylsalicylic acid", "heparin", "insulin", "protamine", "warfarin"}
+        # Accepted legitimate WHO INN -> USAN pairs (tty=IN)
+        self.assertEqual(
+            builder.validate_rxnorm_alias("paracetamol", {"found": True, "rxcui": "161", "tty": "IN", "name": "acetaminophen"}, fr_set),
+            "acetaminophen",
+        )
+        self.assertEqual(
+            builder.validate_rxnorm_alias("acetylsalicylic acid", {"found": True, "rxcui": "1191", "tty": "IN", "name": "aspirin"}, fr_set),
+            "aspirin",
+        )
+        self.assertEqual(
+            builder.validate_rxnorm_alias("salbutamol", {"found": True, "rxcui": "435", "tty": "IN", "name": "albuterol"}, fr_set),
+            "albuterol",
+        )
+        self.assertEqual(
+            builder.validate_rxnorm_alias("adrenaline", {"found": True, "rxcui": "3992", "tty": "IN", "name": "epinephrine"}, fr_set),
+            "epinephrine",
+        )
+        # Rejected: non-IN tty (PIN), commas, IUPAC numbered chain, too long (> 24), trivial plural, FR collision
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("heparin", {"found": True, "rxcui": "235473", "tty": "PIN", "name": "heparin, porcine"}, fr_set)
+        )
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("insulin", {"found": True, "rxcui": "253182", "tty": "IN", "name": "insulin, regular, human"}, fr_set)
+        )
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("methylchloroisothiazolinone", {"found": True, "rxcui": "1367119", "tty": "IN", "name": "5-chloro-2-methyl-4-isothiazolin-3-one"}, fr_set)
+        )
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("benzododecinium", {"found": True, "rxcui": "1311593", "tty": "IN", "name": "dimethyldodecylbenzylammonium"}, fr_set)
+        )
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("protamine", {"found": True, "rxcui": "8826", "tty": "IN", "name": "protamines"}, fr_set)
+        )
+        self.assertIsNone(
+            builder.validate_rxnorm_alias("paracetamol", {"found": True, "rxcui": "999999", "tty": "IN", "name": "warfarin"}, fr_set)
+        )
+
+    def test_curated_overrides_governance_and_cap(self) -> None:
+        # Real versioned curated_overrides.json passes validation cleanly
+        real_ov = builder.load_curated_overrides(PHARMA_DIR / "curated_overrides.json")
+        self.assertEqual(builder.validate_curated_overrides(real_ov), [])
+
+        # Exceeding hard cap (> 30) must fail
+        too_many = {
+            "excludedSuperclasses": {
+                f"D{100000 + i:06d}": {"meshLabel": f"Class {i}", "reason": "Justified synthetic reason", "reviewedAt": "2026-12-08"}
+                for i in range(31)
+            },
+            "classOverrides": {},
+            "atc4Overrides": {},
+        }
+        cap_errs = builder.validate_curated_overrides(too_many)
+        self.assertTrue(any("Entry cap exceeded" in e for e in cap_errs))
+
+        # Forbidden key, unknown top-level key, invalid ISO calendar date & unmarketed INN invention must fail
+        bad_ov = {
+            "unexpectedTopKey": True,
+            "excludedSuperclasses": {},
+            "classOverrides": {
+                "D000305": {
+                    "includeInnsIfMarketed": ["inventeddrug"],
+                    "addArbitraryInn": ["fake"],
+                    "reason": "short",
+                    "reviewedAt": "2026-13-45",
+                }
+            },
+            "atc4Overrides": {},
+        }
+        bad_errs = builder.validate_curated_overrides(bad_ov, bdpm_inns={"prednisone": _make_bdpm_entry("prednisone", ["H02AB07"])})
+        self.assertTrue(any("Unknown top-level keys" in e for e in bad_errs))
+        self.assertTrue(any("forbidden keys" in e for e in bad_errs))
+        self.assertTrue(any("non-BDPM molecule" in e for e in bad_errs))
+        self.assertTrue(any("reviewedAt" in e for e in bad_errs))
+
+    def test_v21b_lexical_hygiene_anion_gonadotropin_and_salts(self) -> None:
+        # Bare inorganic anions rejected (eliminates 'thiosulfate' alongside 'sodium thiosulfate')
+        self.assertFalse(builder.is_valid_inn_term("thiosulfate"))
+        self.assertFalse(builder.is_valid_inn_term("sulfate"))
+        self.assertTrue(builder.is_valid_inn_term("sodium thiosulfate"))
+
+        # Spelling normalization gonadotrophin -> gonadotropin
+        self.assertEqual(builder.clean_english_inn("human menopausal gonadotrophin"), "human menopausal gonadotropin")
+
+        # Organic salts stripped cleanly
+        self.assertEqual(builder.strip_english_salts("diphenhydramine methylbromide"), "diphenhydramine")
+        self.assertEqual(builder.strip_english_salts("ergoloid mesylates"), "ergoloid")
+        self.assertEqual(builder.strip_english_salts("mepyramine theophyllinacetate"), "mepyramine theophyllinacetate")
+        self.assertFalse(builder.is_valid_inn_term("diphenhydramine methylbromide"))
+        self.assertFalse(builder.is_valid_inn_term("ergoloid mesylates"))
+        self.assertFalse(builder.is_valid_inn_term("mepyramine theophyllinacetate"))
+        self.assertTrue(builder.is_valid_inn_term("mepyramine"))
+
+        # Leading cation salt duplicate detection preserves true compounds while dropping duplicates
+        covered = {"folinic acid", "fenofibrate", "theophylline", "dipotassium clorazepate"}
+        self.assertTrue(builder._is_leading_cation_salt_duplicate("calcium folinate", covered))
+        self.assertTrue(builder._is_leading_cation_salt_duplicate("potassium clorazepate", covered))
+        self.assertTrue(builder._is_leading_cation_salt_duplicate("choline fenofibrate", covered))
+        self.assertTrue(builder._is_leading_cation_salt_duplicate("choline theophyllinate", covered))
+        self.assertFalse(builder._is_leading_cation_salt_duplicate("sodium fluoride", covered))
+        self.assertFalse(builder._is_leading_cation_salt_duplicate("sodium oxybate", covered))
+        self.assertEqual(
+            builder._dedupe_leading_cation_intl_set({"clofibrate", "aluminium clofibrate", "calcium levofolinate", "sodium levofolinate"}),
+            {"clofibrate", "calcium levofolinate"},
+        )
+
+    def test_strip_english_salts_inorganic_and_ranitidine_bismuth(self) -> None:
+        self.assertEqual(builder.strip_english_salts("stannous fluoride"), "stannous fluoride")
+        self.assertTrue(builder.is_valid_inn_term("stannous fluoride"))
+        self.assertEqual(builder.strip_english_salts("dihydroxialumini sodium carbonate"), "dihydroxialumini sodium carbonate")
+        self.assertTrue(builder.is_valid_inn_term("dihydroxialumini sodium carbonate"))
+        self.assertEqual(builder.strip_english_salts("phenylmercuric nitrate"), "phenylmercuric nitrate")
+        self.assertTrue(builder.is_valid_inn_term("phenylmercuric nitrate"))
+        self.assertEqual(builder.strip_english_salts("ranitidine bismuth citrate"), "ranitidine")
+        self.assertTrue(builder.is_valid_inn_term("ranitidine"))
+
+    def test_rxcui_fr_fr_deduplication_colecalciferol(self) -> None:
+        bdpm = {
+            "colecalciferol": _make_bdpm_entry("colecalciferol", ["A11CC05"]),
+            "cholecalciferol": _make_bdpm_entry("cholecalciferol", []),
+        }
+        rx_cache = {
+            "colecalciferol": {"found": True, "rxcui": "2418", "tty": "IN", "name": "cholecalciferol"},
+            "cholecalciferol": {"found": True, "rxcui": "2418", "tty": "IN", "name": "cholecalciferol"},
+        }
+        merged_aliases, merges = builder.deduplicate_fr_inns_by_rxcui(bdpm, rx_cache)
+        self.assertEqual(list(bdpm.keys()), ["colecalciferol"])
+        self.assertEqual(bdpm["colecalciferol"]["atc5"], {"A11CC05"})
+        self.assertEqual(merged_aliases.get("colecalciferol"), {"cholecalciferol"})
+        self.assertEqual(merges, [("cholecalciferol", "colecalciferol", "2418")])
+
+    def test_curated_superclass_circuit_breaker_allowance(self) -> None:
+        art, _ = _build_synthetic_fixture()
+        # Pad classes to >= 50 so circuit breaker proceeds past minimal count check
+        for idx in range(55):
+            ui = f"D{700000 + idx:06d}"
+            art["classes"][ui] = {
+                "meshUi": ui,
+                "meshLabel": f"Synthetic Class {idx}",
+                "classType": "pharmacological_action",
+                "atc4": ["B01AF"],
+                "molecules": [
+                    {"inn": "apixaban", "status": "monotherapy", "atc5": ["B01AF02"]},
+                    {"inn": "rivaroxaban", "status": "monotherapy", "atc5": ["B01AF01"]},
+                ],
+            }
+        # Curated superclass with count <= 35 is accepted
+        art["excludedSuperclasses"]["D000097902"] = {
+            "meshLabel": "beta Lactam Antibiotics",
+            "count": 6,
+            "reason": "curated_superclass",
+        }
+        errs_ok = builder.run_circuit_breaker(art, Path("__none__"))
+        self.assertFalse(any("D000097902" in e for e in errs_ok), f"Unexpected errors: {errs_ok}")
+
+        # Without reason='curated_superclass', count <= 35 is rejected
+        art["excludedSuperclasses"]["D011480"] = {
+            "meshLabel": "Protease Inhibitors",
+            "count": 33,
+        }
+        errs_bad = builder.run_circuit_breaker(art, Path("__none__"))
+        self.assertTrue(any("D011480" in e for e in errs_bad))
+
 
 if __name__ == "__main__":
     unittest.main()

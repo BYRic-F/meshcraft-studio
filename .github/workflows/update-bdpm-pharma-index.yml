@@ -48,11 +48,12 @@ jobs:
       - name: Backup current BDPM-MeSH index snapshot
         run: cp src/data/bdpm-mesh-inn-index.json /tmp/prev-bdpm-mesh-inn-index.json
 
-      - name: Rebuild index with dynamic MeSH year & circuit-breaker (±10% drift + Golden Set)
+      - name: Rebuild index with dynamic MeSH year, RxNorm USAN pivot & circuit-breaker (±10% drift + Golden Set)
         run: |
           python scripts/pharma/build_bdpm_mesh_index.py \
             --previous /tmp/prev-bdpm-mesh-inn-index.json \
             --cache-dir /tmp/pharma-cache \
+            --rxnorm-cache scripts/pharma/rxnorm_inn_usan.json \
             --refresh \
             --audit-report
 
@@ -103,7 +104,9 @@ jobs:
           branch: chore/update-bdpm-pharma-index
           base: ${{ inputs.base_branch || 'main' }}
           delete-branch: true
-          add-paths: src/data/bdpm-mesh-inn-index.json
-          commit-message: 'chore(pharma): update ANSM/BDPM MeSH INN index'
+          add-paths: |
+            src/data/bdpm-mesh-inn-index.json
+            scripts/pharma/rxnorm_inn_usan.json
+          commit-message: 'chore(pharma): update ANSM/BDPM MeSH INN index (RxNorm USAN + curated overrides)'
           title: 'chore(pharma): update ANSM/BDPM MeSH INN index'
           body-path: /tmp/pharma-diff-summary.md

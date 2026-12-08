@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "maxEntries": 30,
+  "description": "MeSHcraft Studio — Correctifs déclaratifs bornés (<= 30 entrées) corrigeant des anomalies documentées dans NLM pa.xml et OMS ATC. Zéro invention de DCI : chaque inclusion repose sur un code ATC4 officiel ou une DCI vérifiée commercialisée dans ANSM/BDPM.",
+  "excludedSuperclasses": {
+    "D000097902": {
+      "meshLabel": "beta Lactam Antibiotics",
+      "reason": "Super-classe antibactérienne hétérogène (pénicillines, céphalosporines, carbapénèmes, monobactames) artificiellement tronquée à 6 céphalosporines dans pa.xml/ATC ; orienter vers les sous-classes dédiées (D010406, D002511, D015259).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D011480": {
+      "meshLabel": "Protease Inhibitors",
+      "reason": "Super-classe biochimique transversale mélangeant IEC, AOD, inhibiteurs DPP-4, antiprotéases VIH, inhibiteurs du protéasome et anti-PCSK9 (33 DCI hétérogènes) ; orienter vers les classes cliniques dédiées.",
+      "reviewedAt": "2026-12-08"
+    },
+    "D000074322": {
+      "meshLabel": "Antineoplastic Agents, Immunological",
+      "reason": "Super-classe onco-immunologique hétérogène mêlant CAR-T, ADC, ICI, anti-CD20, anti-VEGF et les intrus non oncologiques abatacept/belatacept ; orienter vers les classes mécanistiques dédiées (ex. D000082082, D000911).",
+      "reviewedAt": "2026-12-08"
+    }
+  },
+  "classOverrides": {
+    "D054328": {
+      "label": "Proton Pump Inhibitors",
+      "excludeInns": [
+        "vonoprazan",
+        "tegoprazan",
+        "fexuprazan",
+        "zastaprazan",
+        "revaprazan",
+        "linaprazan"
+      ],
+      "reason": "Les P-CAB (-prazan, inhibiteurs compétitifs potassiques) sont rangés par l'OMS dans A02BC mais ne sont pas des inhibiteurs covalents de la pompe à protons (IPP).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D000082082": {
+      "label": "Immune Checkpoint Inhibitors",
+      "excludeInns": ["abatacept", "belatacept"],
+      "includeAtc4": ["L01FF"],
+      "includeInnsIfMarketed": ["tremelimumab"],
+      "reason": "Exclut les protéines de fusion CTLA-4-Ig immunosuppressives (L04AA24/L04AA28) et complète les inhibiteurs PD-1/PD-L1 (OMS ATC L01FF) et CTLA-4 (tremelimumab L01FX20) omis dans NLM pa.xml.",
+      "reviewedAt": "2026-12-08"
+    },
+    "D017320": {
+      "label": "HIV Protease Inhibitors",
+      "excludeInns": ["ensitrelvir"],
+      "reason": "L'ensitrelvir (OMS ATC J05AE13) est un inhibiteur de la protéase 3CLpro du SARS-CoV-2 et non un antiprotéase VIH.",
+      "reviewedAt": "2026-12-08"
+    },
+    "D000305": {
+      "label": "Adrenal Cortex Hormones",
+      "includeInnsIfMarketed": ["prednisone", "methylprednisolone"],
+      "reason": "Omission documentée dans NLM pa.xml : prednisone et methylprednisolone sont des glucocorticoïdes systémiques majeurs (H02AB) commercialisés en France (ANSM/BDPM).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D009465": {
+      "label": "Neuromuscular Agents",
+      "excludeInns": ["boldine"],
+      "reason": "Intrus préclinique NLM pa.xml (alcaloïde de phytothérapie cholérétique, sans usage clinique curarisant).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D009466": {
+      "label": "Neuromuscular Blocking Agents",
+      "excludeInns": ["boldine"],
+      "reason": "Intrus préclinique NLM pa.xml (alcaloïde de phytothérapie, non curare).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D009467": {
+      "label": "Neuromuscular Depolarizing Agents",
+      "excludeInns": ["boldine"],
+      "reason": "Intrus préclinique NLM pa.xml (alcaloïde de phytothérapie, non dépolarisant).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D000927": {
+      "label": "Anticonvulsants",
+      "excludeInns": ["mebeverine"],
+      "reason": "Intrus préclinique NLM pa.xml (antispasmodique musculotrope digestif OMS ATC A03AA04).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D010406": {
+      "label": "Penicillins",
+      "includeAtc4": ["J01CE", "J01CF"],
+      "reason": "Complète les pénicillines à large spectre (J01CA) avec les pénicillines G/V sensibles aux bêta-lactamases (J01CE) et les pénicillines M résistantes (J01CF) présentes dans BDPM/OMS ATC.",
+      "reviewedAt": "2026-12-08"
+    },
+    "D018931": {
+      "label": "Antineoplastic Agents, Hormonal",
+      "excludeInns": ["dienogest"],
+      "reason": "Intrus NLM pa.xml (progestatif OMS ATC G03DB08 indiqué dans l'endométriose, non antinéoplasique).",
+      "reviewedAt": "2026-12-08"
+    },
+    "D000972": {
+      "label": "Antineoplastic Agents, Phytogenic",
+      "excludeInns": ["cinnamaldehyde"],
+      "reason": "Intrus préclinique NLM pa.xml (composé d'huile essentielle de cannelle, non chimiothérapie clinique).",
+      "reviewedAt": "2026-12-08"
+    }
+  },
+  "atc4Overrides": {
+    "A02BC": {
+      "excludeInns": [
+        "vonoprazan",
+        "tegoprazan",
+        "fexuprazan",
+        "zastaprazan",
+        "revaprazan",
+        "linaprazan"
+      ],
+      "reason": "Sépare les P-CAB (-prazan) des inhibiteurs de la pompe à protons classiques dans la clé secondaire A02BC.",
+      "reviewedAt": "2026-12-08"
+    },
+    "A02BA": {
+      "linkedMeshUi": "D006635",
+      "reason": "Relie explicitement OMS ATC A02BA (H2-receptor antagonists) à NLM MeSH D006635 (Histamine H2 Antagonists).",
+      "reviewedAt": "2026-12-08"
+    },
+    "A10BJ": {
+      "linkedMeshUi": "D000097789",
+      "reason": "Relie explicitement OMS ATC A10BJ (GLP-1 analogues) à NLM MeSH D000097789 (Glucagon-Like Peptide-1 Receptor Agonists).",
+      "reviewedAt": "2026-12-08"
+    },
+    "L01FF": {
+      "linkedMeshUi": "D000082082",
+      "reason": "Relie explicitement OMS ATC L01FF (PD-1/PD-L1 inhibitors) à NLM MeSH D000082082 (Immune Checkpoint Inhibitors).",
+      "reviewedAt": "2026-12-08"
+    },
+    "J01CE": {
+      "linkedMeshUi": "D010406",
+      "reason": "Relie OMS ATC J01CE (pénicillines sensibles aux bêta-lactamases) à NLM MeSH D010406 (Penicillins).",
+      "reviewedAt": "2026-12-08"
+    },
+    "J01CF": {
+      "linkedMeshUi": "D010406",
+      "reason": "Relie OMS ATC J01CF (pénicillines résistantes aux bêta-lactamases) à NLM MeSH D010406 (Penicillins).",
+      "reviewedAt": "2026-12-08"
+    },
+    "J05AE": {
+      "linkedMeshUi": "D000084762",
+      "reason": "Relie OMS ATC J05AE (antiprotéases virales, incluant ensitrelvir SARS-CoV-2) à NLM MeSH D000084762 (Viral Protease Inhibitors) plutôt qu'à D017320 (VIH).",
+      "reviewedAt": "2026-12-08"
+    }
+  }
+}
