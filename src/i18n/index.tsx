@@ -155,6 +155,7 @@ export interface TranslationDictionary {
     readonly pharmaIncludeInternationalToggle: string;
     readonly pharmaOutsideFranceBadge: string;
     readonly pharmaExcludedSuperclassNotice: string;
+    readonly pharmaExcludedCuratedSuperclassNotice: string;
     readonly pharmaSelectedSummary: string;
     readonly pharmaSelectAllBtn: string;
     readonly pharmaClearAllBtn: string;
@@ -700,6 +701,7 @@ export const frDictionary: TranslationDictionary = {
     pharmaIncludeInternationalToggle: 'Inclure DCI hors France (OMS ATC) ({count})',
     pharmaOutsideFranceBadge: 'Hors marché FR',
     pharmaExcludedSuperclassNotice: 'Classe trop large ({label}, > 35 DCI — {count} DCI recensées) : affinez en sous-classe thérapeutique pour l\'expansion DCI.',
+    pharmaExcludedCuratedSuperclassNotice: 'Classe trop large ou hétérogène ({label}) : affinez en sous-classe thérapeutique pour l\'expansion DCI.',
     pharmaSelectedSummary: '{selected} / {total} sélectionnées',
     pharmaSelectAllBtn: 'Tout sélectionner',
     pharmaClearAllBtn: 'Tout décocher',
@@ -1253,6 +1255,7 @@ export const enDictionary: TranslationDictionary = {
     pharmaIncludeInternationalToggle: 'Include non-France INNs (WHO ATC) ({count})',
     pharmaOutsideFranceBadge: 'Outside FR market',
     pharmaExcludedSuperclassNotice: 'Class too broad ({label}, > 35 INNs — {count} INNs found): narrow to a therapeutic subclass to enable INN expansion.',
+    pharmaExcludedCuratedSuperclassNotice: 'Class too broad or heterogeneous ({label}): narrow to a therapeutic subclass to enable INN expansion.',
     pharmaSelectedSummary: '{selected} / {total} selected',
     pharmaSelectAllBtn: 'Select all',
     pharmaClearAllBtn: 'Clear all',

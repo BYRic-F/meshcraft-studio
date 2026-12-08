@@ -62,10 +62,14 @@ def _canonical_excluded_superclasses(raw: Any) -> dict[str, dict[str, Any]]:
         norm_ui = str(ui).strip().upper()
         if not norm_ui:
             continue
-        out[norm_ui] = {
+        entry_out: dict[str, Any] = {
             "meshLabel": str(info.get("meshLabel", "")).strip(),
             "count": int(info.get("count", 0)),
         }
+        reason = str(info.get("reason", "")).strip()
+        if reason:
+            entry_out["reason"] = reason
+        out[norm_ui] = entry_out
     return out
 
 
@@ -351,6 +355,9 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
     new_super_cnt = int(new_stats.get("excludedSuperclassesCount", 0))
     old_atc4_cnt = int(old_stats.get("atc4ClassesCount", 0))
     new_atc4_cnt = int(new_stats.get("atc4ClassesCount", 0))
+    old_alias_cnt = int(old_stats.get("uniqueMoleculesWithAliases", 0))
+    new_alias_cnt = int(new_stats.get("uniqueMoleculesWithAliases", 0))
+    rxnorm_active = "actif (`tty=IN`)" if new_src.get("nlmRxNorm") else "—"
 
     lines.extend([
         "### Synthèse des compteurs & référentiels officiels",
@@ -362,14 +369,17 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
         f"| Classes MeSH (`totalClasses`) | `{old_total_cls}` | `{new_total_cls}` | `{_format_delta(old_total_cls, new_total_cls)}` |",
         f"| DCI France couvertes (`uniqueMarketedInnsCovered`) | `{old_inns}` | `{new_inns}` | `{_format_delta(old_inns, new_inns)}` |",
         f"| DCI internationales OMS ATC (`uniqueInternationalInnsCovered`) | `{old_intl_inns}` | `{new_intl_inns}` | `{_format_delta(old_intl_inns, new_intl_inns)}` |",
+        f"| DCI avec alias USAN / courts (`uniqueMoleculesWithAliases`) | `{old_alias_cnt}` | `{new_alias_cnt}` | `{_format_delta(old_alias_cnt, new_alias_cnt)}` |",
         f"| Clés secondaires ATC4 (`atc4ClassesCount`) | `{old_atc4_cnt}` | `{new_atc4_cnt}` | `{_format_delta(old_atc4_cnt, new_atc4_cnt)}` |",
-        f"| Super-classes exclues > 35 DCI (`excludedSuperclassesCount`) | `{old_super_cnt}` | `{new_super_cnt}` | `{_format_delta(old_super_cnt, new_super_cnt)}` |",
+        f"| Super-classes exclues (`excludedSuperclassesCount`) | `{old_super_cnt}` | `{new_super_cnt}` | `{_format_delta(old_super_cnt, new_super_cnt)}` |",
         f"| ANS SMT OMS ATC (`ansSmtAtc`) | `{old_atc_ver}` | `{new_atc_ver}` | "
         f"{'mis à jour' if old_atc_ver != new_atc_ver else 'inchangé'} |",
         f"| ANS SMT EMA SMS (`ansSmtSms`) | `{old_sms_ver}` | `{new_sms_ver}` | "
         f"{'mis à jour' if old_sms_ver != new_sms_ver else 'inchangé'} |",
         f"| NLM MeSH XML (`nlmMesh.year`) | `{old_mesh_yr}` | `{new_mesh_yr}` | "
         f"{'mis à jour' if old_mesh_yr != new_mesh_yr else 'inchangé'} |",
+        f"| NLM RxNorm (`nlmRxNorm`) | `{'actif' if old_src.get('nlmRxNorm') else '—'}` | {rxnorm_active} | "
+        f"{'activé' if (not old_src.get('nlmRxNorm') and new_src.get('nlmRxNorm')) else 'inchangé'} |",
         "",
     ])
 
@@ -493,8 +503,9 @@ def render_markdown_summary(diff: dict[str, Any]) -> str:
         "### Contrôles automatiques validés",
         "",
         "- [x] Tests unitaires Python hors-ligne (`python -m unittest discover -s scripts/pharma/tests`)",
+        "- [x] Pivot NLM RxNorm (`tty=IN`, alias WHO INN ↔ USAN + déduplication RxCUI) & `curated_overrides.json` (plafond ≤ 30 entrées)",
         "- [x] Disjoncteur `build_bdpm_mesh_index.py` (dérive volumétrique ±10 % + Golden Set)",
-        "- [x] Audit exhaustif `audit_index.py --fail-on-critical` (`0` anomalie critique `[CRITIQUE-1..10]`, cohérence ATC3/ATC4)",
+        "- [x] Audit exhaustif `audit_index.py --fail-on-critical` (`0` anomalie critique `[CRITIQUE-1..11]`, cohérence ATC3/ATC4 & USAN/INN)",
         "- [x] Validation front-end (`npm run typecheck`, `npm run lint`, `npm test`, `npm run build`)",
         "",
     ])

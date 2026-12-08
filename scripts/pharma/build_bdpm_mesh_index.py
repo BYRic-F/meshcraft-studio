@@ -18,11 +18,13 @@ import argparse
 import csv
 import datetime as dt
 import gzip
+import http.client
 import io
 import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -31,6 +33,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -38,13 +41,59 @@ USER_AGENT = "MeSHcraft-Studio-PharmaIndex/1.0 (+https://github.com/meshcraft-st
 BDPM_BASE_URL = "https://base-donnees-publique.medicaments.gouv.fr/download/file"
 SMT_BASE_URL = "https://smt.esante.gouv.fr/wp-json/ans/terminologies"
 NLM_XML_BASE_URL = "https://nlmpubs.nlm.nih.gov/projects/mesh/MESH_FILES/xmlmesh"
+RXNORM_HOST = "rxnav.nlm.nih.gov"
+RXNORM_MAX_WORKERS = 5
 
 MAX_INN_PER_CLASS = 35
 MAX_INTL_INN_PER_CLASS = 35
 MIN_INN_PER_CLASS = 1
+MIN_TOTAL_INNS_PER_CLASS = 2
+MAX_CURATED_OVERRIDES = 30
 DEFAULT_MAX_DRIFT_RATIO = 0.10
 DEFAULT_DOWNLOAD_RETRIES = 3
 DEFAULT_DOWNLOAD_BACKOFF_SECONDS = 1.0
+
+# Non-therapeutic / diagnostic / pharmacokinetic MeSH classes pruned from clinical expansion drawers
+NON_THERAPEUTIC_TREE_PREFIXES = (
+    "D27.505.259",  # Diagnostic Uses of Chemicals (Contrast Media, Radiopharmaceuticals, Molecular Probes)
+)
+NON_THERAPEUTIC_CLASS_UIS = {
+    "D065606",  # Metabolic Side Effects of Drugs and Substances
+    "D019999",  # Pharmaceutical Solutions
+    "D009883",  # Ophthalmic Solutions
+    "D015314",  # Dialysis Solutions
+    "D016166",  # Free Radical Scavengers
+    "D017319",  # Photosensitizing Agents
+    "D011838",  # Radiation-Sensitizing Agents
+    "D011837",  # Radiation-Protective Agents
+    "D000975",  # Antioxidants
+    "D003451",  # Cryoprotective Agents
+    "D007302",  # Insect Repellents
+    "D013473",  # Sunscreening Agents
+    "D016587",  # Antimutagenic Agents
+    "D006133",  # Growth Substances (inverted pa.xml class containing solely anti-angiogenic inhibitors)
+    "D006131",  # Growth Inhibitors (redundant with D020533 Angiogenesis Inhibitors)
+}
+
+# Topical/local ATC3 chapters (mirroring front-end TOPICAL_OR_LOCAL_ATC3_PREFIXES)
+# + diagnostic/non-therapeutic V-chapter prefixes excluded from secondary `atc4Classes`
+EXCLUDED_ATC4_PREFIXES = {
+    "A01", "A07", "B05", "C05",
+    "D01", "D02", "D03", "D04", "D06", "D07", "D08", "D09", "D10", "D11",
+    "G01", "R01", "R02", "S01", "S02", "S03",
+    "V04", "V06", "V08", "V09", "V10",
+}
+
+RXNORM_ALIAS_FORBIDDEN_RE = re.compile(
+    r"(?:\b(?:vaccine|virus|antigen|strain|extract|oil|root|leaf|leaves|seed|bark|"
+    r"preparations?|solution|suspension|cream|ointment|tablet|capsule|injection|"
+    r"human|recombinant|purified|concentrated|normal|sterile|anhydrous|"
+    r"type\s+[a-z0-9]+|serotype|poliovirus|influenza|diphtheria|tetanus|pertussis|"
+    r"hepatitis|measles|mumps|rubella|varicella|pneumococcal|meningococcal|"
+    r"factor\s+[ivx]+|immunoglobulin|globulin|antitoxin|toxoid|allergen)\b|"
+    r"\d-[a-z]+-\d|[/(),;\[\]]|\d{3,})",
+    re.IGNORECASE,
+)
 
 # Purely chemical/galenic salt words (never drug names) for residual hygiene checks
 CHEMICAL_SALT_WORDS = {
@@ -67,6 +116,12 @@ CHEMICAL_SALT_WORDS = {
     "stearate", "tannate", "pamoate", "embonate", "xinafoate", "napadisilate",
     "edisylate", "isethionate", "camsilate", "hyclate", "lysinate", "arginate",
     "metilsulfate", "methylsulfate", "etilsulfate", "ethylsulfate", "valproate",
+    "bismuth", "methylbromide", "mesylates",
+}
+
+LEADING_SALT_CATION_WORDS = {
+    "sodium", "disodium", "potassium", "dipotassium",
+    "calcium", "magnesium", "aluminium", "aluminum", "choline",
 }
 
 # Leading pharmaceutical counter-ion prefixes stripped when paired with an organic active moiety
@@ -106,7 +161,7 @@ INORGANIC_ANION_WORDS = {
     "bromide", "iodide", "fluoride", "oxide", "hydroxide", "nitrate",
     "citrate", "acetate", "benzoate", "gluconate", "lactate", "fumarate",
     "succinate", "tartrate", "oxalate", "salicylate", "alginate", "hyaluronate",
-    "trisilicate", "molybdate", "ascorbate", "pentetate",
+    "trisilicate", "molybdate", "ascorbate", "pentetate", "borate",
 }
 # Official WHO INN mechanistic suffixes used for intra-ATC4 sibling completion (e.g. C02KX -sentan)
 WHO_INN_MECHANISTIC_STEMS = (
@@ -208,7 +263,7 @@ INVALID_INN_LABEL_RE = re.compile(
     r"(?:\b(?:others|various|combinations?|plain|derivatives?|analogues?|analogs?|agents?|"
     r"compounds?|solutions?|preparations?|extracts?|leaves|leaf|alkaloids?|complex|"
     r"gland|esters|activity|vaccines?|immunoglobulins?|antiserum|toxoids?|allergens?|"
-    r"suspending|excluding)\b|\bwith\s|\bwithout\s|\band\s|\bexcl\.?|/)",
+    r"suspending|excluding|theophyllinacetate)\b|\bwith\s|\bwithout\s|\band\s|\bexcl\.?|/)",
     re.IGNORECASE,
 )
 
@@ -229,7 +284,12 @@ def is_valid_inn_term(label: str) -> bool:
         return False
     if NON_ASCII_RE.search(s) or not ASCII_INN_RE.match(s):
         return False
-    if s in NON_CLINICAL_GENERIC_TOKENS or s in INVALID_INN_EXACT_TOKENS or s in BARE_ELEMENTAL_CATIONS:
+    if s in (
+        NON_CLINICAL_GENERIC_TOKENS
+        | INVALID_INN_EXACT_TOKENS
+        | BARE_ELEMENTAL_CATIONS
+        | INORGANIC_ANION_WORDS
+    ):
         return False
     if LATIN_BOTANICAL_OR_EXCIPIENT_RE.search(s) or INVALID_INN_LABEL_RE.search(s):
         return False
@@ -238,7 +298,7 @@ def is_valid_inn_term(label: str) -> bool:
         return False
     is_inorg = (
         tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS
-        and (len(tokens) == 2 or tokens[-1] in INORGANIC_ANION_WORDS)
+        and tokens[-1] in INORGANIC_ANION_WORDS
     )
     if len(tokens) > 1 and (
         (tokens[-1] in CHEMICAL_SALT_WORDS and tokens[-1] != "acid" and not is_inorg)
@@ -255,6 +315,7 @@ def clean_english_inn(raw: str) -> str:
         return ""
     s = raw.strip().lower()
     s = s.replace("\u2010", "-").replace("\u2011", "-").replace("\u2013", "-").replace("\u2019", "'")
+    s = s.replace("gonadotrophin", "gonadotropin")
     # Strip ONLY whitespace-preceded parenthetical annotations like "(human)" or "(rDNA origin)",
     # NEVER chop polymer/IUPAC attached parentheses like "poly(oxyethylene)" into "poly".
     s = re.sub(r"\s+\([^)]*\)", "", s)
@@ -276,6 +337,7 @@ INORGANIC_OR_ESTER_HEAD_WORDS = {
     "potassium", "dipotassium", "calcium", "magnesium", "zinc",
     "aluminum", "aluminium", "iron", "ferric", "ferrous", "lithium",
     "barium", "bismuth", "copper", "silver", "strontium", "lanthanum", "ammonium",
+    "stannous", "dihydroxialumini", "phenylmercuric",
     "benzyl", "dimethyl", "methyl", "ethyl", "propyl", "butyl", "diroximel",
 }
 
@@ -301,10 +363,8 @@ def strip_english_salts(name: str) -> str:
         return ""
     while len(tokens) > 1 and tokens[-1] in CHEMICAL_SALT_WORDS:
         # Preserve genuine inorganic compounds & esters (e.g. "magnesium sulfate", "calcium carbonate",
-        # "dimethyl fumarate", "sodium tetradecyl sulfate")
+        # "stannous fluoride", "sodium tetradecyl sulfate")
         if tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS and tokens[-1] in INORGANIC_ANION_WORDS:
-            break
-        if len(tokens) == 2 and tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS:
             break
         tokens.pop()
     out = " ".join(tokens)
@@ -1377,13 +1437,511 @@ def _extract_who_inn_stem(inn: str) -> str:
     return ""
 
 
-def _is_therapeutic_pa_class(ui: str, desc_trees: dict[str, list[str]]) -> bool:
+def _is_therapeutic_pa_class(ui: str, desc_trees: dict[str, list[str]], label: str = "") -> bool:
     """
-    Restricts Pharmacological Action classes strictly to MeSH Tree D27.505.* (Pharmacological Actions),
-    excluding purely industrial/galenic/excipient/material branches (D27.720.*) and toxic-only branches (D27.888.*).
+    Restricts Pharmacological Action classes strictly to therapeutic MeSH Tree D27.505.* branches:
+    - Excludes industrial/galenic/excipient/material branches (D27.720.*) and toxic-only branches (D27.888.*).
+    - Excludes pharmacokinetic CYP450 enzyme modulator classes (`Cytochrome P-450*`) while preserving
+      antifungal azoles (`D058888` 14-alpha Demethylase Inhibitors).
+    - Excludes diagnostic uses (`D27.505.259*`) and non-therapeutic galenic/physicochemical classes.
     """
+    if ui in NON_THERAPEUTIC_CLASS_UIS:
+        return False
+    if label and label.startswith("Cytochrome P-450"):
+        return False
     trees = desc_trees.get(ui, [])
-    return any(t.startswith("D27.505.") for t in trees)
+    if not any(t.startswith("D27.505.") for t in trees):
+        return False
+    if any(t.startswith(prefix) for t in trees for prefix in NON_THERAPEUTIC_TREE_PREFIXES):
+        return False
+    return True
+
+
+# ==============================================================================
+# STEP 3b: NLM RxNorm Pivot (WHO INN <-> USAN, tty=IN) & Curated Overrides Guard
+# ==============================================================================
+_rxnorm_thread_local = threading.local()
+
+
+def _get_rxnorm_conn() -> http.client.HTTPSConnection:
+    conn = getattr(_rxnorm_thread_local, "conn", None)
+    if conn is None:
+        conn = http.client.HTTPSConnection(RXNORM_HOST, timeout=20)
+        _rxnorm_thread_local.conn = conn
+    return conn
+
+
+def _reset_rxnorm_conn() -> None:
+    conn = getattr(_rxnorm_thread_local, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _rxnorm_thread_local.conn = None
+
+
+def _rxnorm_get_json(path: str, retries: int = 3) -> dict[str, Any] | None:
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    for attempt in range(retries):
+        try:
+            conn = _get_rxnorm_conn()
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status == 200:
+                return json.loads(raw.decode("utf-8"))
+            if resp.status in (429, 500, 502, 503, 504):
+                time.sleep(0.5 * (2**attempt))
+                continue
+            return None
+        except Exception:
+            _reset_rxnorm_conn()
+            if attempt < retries - 1:
+                time.sleep(0.5 * (2**attempt))
+    return None
+
+
+def query_rxnorm_term_exact(term: str) -> dict[str, Any]:
+    """Exact RxNorm lookup (/rxcui.json?name=...) + /properties.json (strictly never fuzzy search=1)."""
+    q = urllib.parse.quote(term, safe="")
+    data = _rxnorm_get_json(f"/REST/rxcui.json?name={q}")
+    rxids = (data or {}).get("idGroup", {}).get("rxnormId") or []
+    if not rxids:
+        return {"found": False, "rxcui": None, "name": None, "tty": None}
+    rxcui = str(rxids[0]).strip()
+    props_data = _rxnorm_get_json(f"/REST/rxcui/{rxcui}/properties.json")
+    props = (props_data or {}).get("properties") or {}
+    tty = str(props.get("tty") or "").strip().upper()
+    name = str(props.get("name") or "").strip().lower()
+    return {
+        "found": True,
+        "rxcui": rxcui,
+        "name": name or None,
+        "tty": tty or None,
+    }
+
+
+def load_or_populate_rxnorm_cache(
+    terms: list[str],
+    cache_path: Path | None,
+    offline: bool = False,
+    force_refresh_rxnorm: bool = False,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """
+    Incremental cache loader for NLM RxNorm (`rxnorm_inn_usan.json`).
+    - In `--offline` mode, reads only the local cache without any network call.
+    - Note: regular monthly `--refresh` preserves the immutable RxNorm cache and queries only new INNs.
+    """
+    cache: dict[str, dict[str, Any]] = {}
+    if cache_path and cache_path.exists() and not force_refresh_rxnorm:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        cache = raw.get("terms", {}) if isinstance(raw, dict) and "terms" in raw else raw
+
+    unique_terms = sorted({t.strip().lower() for t in terms if t and t.strip()})
+    missing = [t for t in unique_terms if t not in cache]
+    t0 = time.perf_counter()
+    queried = 0
+
+    if missing and not offline:
+        probe = query_rxnorm_term_exact("paracetamol")
+        if not probe.get("found"):
+            raise RuntimeError(
+                "NLM RxNorm REST API unreachable (probe 'paracetamol' failed). "
+                "Re-run with --offline to use cached rxnorm_inn_usan.json."
+            )
+        with ThreadPoolExecutor(max_workers=RXNORM_MAX_WORKERS) as ex:
+            future_to_term = {ex.submit(query_rxnorm_term_exact, t): t for t in missing}
+            for fut in as_completed(future_to_term):
+                term = future_to_term[fut]
+                try:
+                    cache[term] = fut.result()
+                except Exception as exc:
+                    cache[term] = {"found": False, "rxcui": None, "name": None, "tty": None, "error": str(exc)}
+                queried += 1
+                if queried % 500 == 0 or queried == len(missing):
+                    print(
+                        f"      RxNorm progress: {queried}/{len(missing)} queried ({time.perf_counter() - t0:.1f}s)",
+                        flush=True,
+                    )
+
+        if cache_path:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "schemaVersion": 1,
+                "source": "NLM RxNorm REST API (exact /rxcui.json + /properties.json)",
+                "updatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+                "termCount": len(cache),
+                "terms": dict(sorted(cache.items())),
+            }
+            cache_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    stats = {
+        "requestedTerms": len(unique_terms),
+        "cacheHits": len(unique_terms) - len(missing),
+        "apiQueried": queried,
+        "offlineSkipped": len(missing) if offline else 0,
+        "elapsedSeconds": round(time.perf_counter() - t0, 3),
+    }
+    return cache, stats
+
+
+def validate_rxnorm_alias(
+    inn: str,
+    rx_entry: dict[str, Any] | None,
+    all_distinct_fr_inns: set[str],
+) -> str | None:
+    """
+    Strict guardrail validating whether an RxNorm canonical `IN` name is a safe WHO INN <-> USAN alias.
+    Rejects non-IN tty (PIN/MIN/BN), commas/punctuation, len < 6 or > 24, > 2 words, IUPAC numbered
+    chains (e.g. `5-chloro-2-methyl-4-isothiazolin-3-one`), trivial plural (`protamines`), non-INN terms,
+    and collisions with another distinct marketed FR INN.
+    """
+    if not rx_entry or not rx_entry.get("found"):
+        return None
+    if str(rx_entry.get("tty") or "").strip().upper() != "IN":
+        return None
+    canon = str(rx_entry.get("name") or "").strip().lower()
+    if not canon or canon == inn:
+        return None
+    if canon == f"{inn}s" or inn == f"{canon}s":
+        return None
+    if len(canon) < 6 or len(canon) > 24:
+        return None
+    if NON_ASCII_RE.search(canon) or not ASCII_INN_RE.match(canon):
+        return None
+    if any(ch in canon for ch in ",/();"):
+        return None
+    if RXNORM_ALIAS_FORBIDDEN_RE.search(canon):
+        return None
+    if not is_valid_inn_term(canon):
+        return None
+    canon_tokens = canon.split()
+    if len(canon_tokens) > 2:
+        return None
+    if canon in all_distinct_fr_inns and canon != inn:
+        return None
+    return canon
+
+
+def deduplicate_fr_inns_by_rxcui(
+    bdpm_inns: dict[str, dict[str, Any]],
+    rxnorm_cache: dict[str, dict[str, Any]] | None,
+) -> tuple[dict[str, set[str]], list[tuple[str, str, str]]]:
+    """
+    Merges FR/FR WHO INN <-> USAN spelling duplicates sharing the exact same RxNorm `RxCUI` (`tty=IN`)
+    when they do not carry disjoint non-empty WHO ATC5 sets (e.g. `colecalciferol` [A11CC05] +
+    `cholecalciferol` [] -> `colecalciferol` with alias `cholecalciferol`).
+    Returns (merged_aliases_by_keeper, list of (dropped_inn, keeper_inn, rxcui)).
+    """
+    if not rxnorm_cache:
+        return {}, []
+
+    rxcui_groups: dict[str, list[str]] = defaultdict(list)
+    for inn in sorted(bdpm_inns.keys()):
+        rec = rxnorm_cache.get(inn)
+        if rec and rec.get("found") and rec.get("tty") == "IN" and rec.get("rxcui"):
+            rxcui_groups[str(rec["rxcui"])].append(inn)
+
+    merged_aliases: dict[str, set[str]] = defaultdict(set)
+    merges: list[tuple[str, str, str]] = []
+
+    for rxcui, group_inns in sorted(rxcui_groups.items()):
+        if len(group_inns) < 2:
+            continue
+        ranked = sorted(
+            group_inns,
+            key=lambda x: (
+                0 if bdpm_inns[x]["atc5"] else 1,
+                -len(bdpm_inns[x]["cisMonotherapy"]),
+                len(x),
+                x,
+            ),
+        )
+        keepers: list[str] = [ranked[0]]
+        for cand in ranked[1:]:
+            cand_atc5 = bdpm_inns[cand]["atc5"]
+            target_keeper: str | None = None
+            for keeper in keepers:
+                keeper_atc5 = bdpm_inns[keeper]["atc5"]
+                if not cand_atc5 or not keeper_atc5 or bool(cand_atc5 & keeper_atc5):
+                    target_keeper = keeper
+                    break
+            if target_keeper is None:
+                keepers.append(cand)
+                continue
+            bdpm_inns[target_keeper]["atc5"].update(bdpm_inns[cand]["atc5"])
+            bdpm_inns[target_keeper]["frNames"].update(bdpm_inns[cand]["frNames"])
+            bdpm_inns[target_keeper]["cisMonotherapy"].update(bdpm_inns[cand]["cisMonotherapy"])
+            bdpm_inns[target_keeper]["cisCombination"].update(bdpm_inns[cand]["cisCombination"])
+            bdpm_inns[target_keeper]["routes"].update(bdpm_inns[cand]["routes"])
+            bdpm_inns.pop(cand, None)
+            if 6 <= len(cand) <= 24 and is_valid_inn_term(cand):
+                merged_aliases[target_keeper].add(cand)
+            merges.append((cand, target_keeper, rxcui))
+
+    return dict(merged_aliases), merges
+
+
+def load_curated_overrides(overrides_path: Path | None) -> dict[str, Any]:
+    if not overrides_path or not overrides_path.exists():
+        return {"excludedSuperclasses": {}, "classOverrides": {}, "atc4Overrides": {}}
+    return json.loads(overrides_path.read_text(encoding="utf-8"))
+
+
+def validate_curated_overrides(
+    overrides: dict[str, Any],
+    bdpm_inns: dict[str, dict[str, Any]] | None = None,
+    atc_labels: dict[str, dict[str, str]] | None = None,
+) -> list[str]:
+    """
+    CI governance guard on `curated_overrides.json`:
+    - Hard cap <= 30 total entries across excludedSuperclasses + classOverrides + atc4Overrides.
+    - Every entry MUST carry non-empty `reason` and ISO `reviewedAt` (YYYY-MM-DD).
+    - Zero arbitrary INN invention: strict allowed keys, `includeInnsIfMarketed` verified against BDPM,
+      and `includeAtc4` verified against official WHO ATC labels when available.
+    """
+    errors: list[str] = []
+    if not isinstance(overrides, dict):
+        return ["[OVERRIDES] curated_overrides.json must be a JSON object"]
+
+    allowed_top_keys = {
+        "schemaVersion",
+        "maxEntries",
+        "description",
+        "excludedSuperclasses",
+        "classOverrides",
+        "atc4Overrides",
+    }
+    unknown_top = set(overrides.keys()) - allowed_top_keys
+    if unknown_top:
+        errors.append(f"[OVERRIDES] Unknown top-level keys: {sorted(unknown_top)}")
+
+    excl_super = overrides.get("excludedSuperclasses") or {}
+    cls_ov = overrides.get("classOverrides") or {}
+    atc4_ov = overrides.get("atc4Overrides") or {}
+    total_entries = len(excl_super) + len(cls_ov) + len(atc4_ov)
+    if total_entries > MAX_CURATED_OVERRIDES:
+        errors.append(
+            f"[OVERRIDES] Entry cap exceeded: {total_entries} > {MAX_CURATED_OVERRIDES} max allowed"
+        )
+
+    def _is_valid_iso_date(raw_date: str) -> bool:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
+            return False
+        try:
+            dt.date.fromisoformat(raw_date)
+            return True
+        except ValueError:
+            return False
+
+    def _check_meta(section: str, key: str, item: Any, allowed_keys: set[str]) -> bool:
+        if not isinstance(item, dict):
+            errors.append(f"[OVERRIDES] {section}.{key} must be an object")
+            return False
+        unknown = set(item.keys()) - allowed_keys
+        if unknown:
+            errors.append(f"[OVERRIDES] {section}.{key} contains forbidden keys: {sorted(unknown)}")
+        reason = str(item.get("reason") or "").strip()
+        reviewed = str(item.get("reviewedAt") or "").strip()
+        if len(reason) < 10:
+            errors.append(f"[OVERRIDES] {section}.{key} missing meaningful `reason`")
+        if not _is_valid_iso_date(reviewed):
+            errors.append(f"[OVERRIDES] {section}.{key} missing valid ISO `reviewedAt` (YYYY-MM-DD)")
+        return True
+
+    for ui, info in excl_super.items():
+        if not re.match(r"^D\d{6,}$", str(ui)):
+            errors.append(f"[OVERRIDES] Invalid excludedSuperclasses MeSH UI: {ui!r}")
+        if _check_meta("excludedSuperclasses", str(ui), info, {"meshLabel", "reason", "reviewedAt"}):
+            if not str(info.get("meshLabel") or "").strip():
+                errors.append(f"[OVERRIDES] excludedSuperclasses.{ui} missing `meshLabel`")
+
+    for ui, info in cls_ov.items():
+        if not re.match(r"^D\d{6,}$", str(ui)):
+            errors.append(f"[OVERRIDES] Invalid classOverrides MeSH UI: {ui!r}")
+        allowed = {"label", "excludeInns", "includeAtc4", "includeInnsIfMarketed", "reason", "reviewedAt"}
+        if _check_meta("classOverrides", str(ui), info, allowed):
+            if bdpm_inns is not None:
+                for inn in info.get("includeInnsIfMarketed", []):
+                    if str(inn).strip().lower() not in bdpm_inns:
+                        errors.append(
+                            f"[OVERRIDES] classOverrides.{ui} references non-BDPM molecule in includeInnsIfMarketed: {inn!r}"
+                        )
+            if atc_labels is not None:
+                for code in info.get("includeAtc4", []):
+                    if str(code).strip().upper() not in atc_labels:
+                        errors.append(
+                            f"[OVERRIDES] classOverrides.{ui} references unknown WHO ATC4 in includeAtc4: {code!r}"
+                        )
+
+    for code, info in atc4_ov.items():
+        if not re.match(r"^[A-Z]\d{2}[A-Z]{2}$", str(code)):
+            errors.append(f"[OVERRIDES] Invalid atc4Overrides ATC4 code: {code!r}")
+        allowed = {"excludeInns", "linkedMeshUi", "reason", "reviewedAt"}
+        if _check_meta("atc4Overrides", str(code), info, allowed):
+            lm = info.get("linkedMeshUi")
+            if lm is not None and not re.match(r"^D\d{6,}$", str(lm)):
+                errors.append(f"[OVERRIDES] atc4Overrides.{code} invalid linkedMeshUi: {lm!r}")
+
+    return errors
+
+
+def _classify_class_polarity_flags(label: str) -> dict[str, bool]:
+    """Shared pharmacological polarity & clinical role classifier (Stage B2 + internationalInns)."""
+    label_low = (label or "").lower()
+    return {
+        "isAgonist": (
+            ("agonist" in label_low or "mimetic" in label_low)
+            and "antagonist" not in label_low
+            and "lytic" not in label_low
+        ),
+        "isAntagonist": (
+            any(w in label_low for w in ("antagonist", "blocker", "inhibitor"))
+            and "agonist" not in label_low
+        ),
+        "isBronchodilator": "bronchodilator" in label_low,
+        "isFibrinolytic": (
+            ("fibrinolytic" in label_low or "thrombolytic" in label_low)
+            and "antifibrinolytic" not in label_low
+        ),
+        "isSteroidAllowed": any(
+            w in label_low
+            for w in ("glucocorticoid", "corticosteroid", "steroid", "hormone", "anti-inflammatory", "immunosuppress", "anti-asthmatic")
+        ),
+    }
+
+
+def _violates_class_polarity_or_role(
+    codes: set[str],
+    flags: dict[str, bool],
+    atc_labels: dict[str, dict[str, str]],
+) -> str | None:
+    """Returns 'coherence' or 'polarity' if a molecule's WHO ATC5 codes contradict the class role, else None."""
+    if not codes:
+        return None
+    if flags["isFibrinolytic"] and not any(c.startswith("B01AD") for c in codes):
+        return "coherence"
+    atc_desc_text = " | ".join(
+        fold_norm(atc_labels.get(c[:5], {}).get("en", "")) + " " + fold_norm(atc_labels.get(c[:4], {}).get("en", ""))
+        for c in codes
+    )
+    if flags["isAgonist"] and any(w in atc_desc_text for w in ("blocking agents", "blocker", "antagonist")) and "agonist" not in atc_desc_text:
+        return "polarity"
+    if flags["isAntagonist"] and "agonist" in atc_desc_text and not any(w in atc_desc_text for w in ("antagonist", "blocker", "inhibitor")):
+        return "polarity"
+    if flags["isBronchodilator"] and not flags["isSteroidAllowed"]:
+        atc4_lbls = [fold_norm(atc_labels.get(c[:5], {}).get("en", "")) for c in codes]
+        if atc4_lbls and all("glucocorticoid" in lbl or "corticosteroid" in lbl for lbl in atc4_lbls):
+            return "coherence"
+    return None
+
+
+def _compute_atc_dominance(
+    coded_inns: list[str],
+    bdpm_inns: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Shared ATC1 / ATC3 / ATC4 dominance statistics & route-equivalent chapter mapping."""
+    ch1_counts: dict[str, int] = defaultdict(int)
+    atc3_counts: dict[str, int] = defaultdict(int)
+    atc4_counts: dict[str, int] = defaultdict(int)
+    for inn in coded_inns:
+        for ch1 in {c[:1] for c in bdpm_inns[inn]["atc5"]}:
+            ch1_counts[ch1] += 1
+        for ch3 in {c[:4] for c in bdpm_inns[inn]["atc5"]}:
+            atc3_counts[ch3] += 1
+        for ch4 in {c[:5] for c in bdpm_inns[inn]["atc5"]}:
+            atc4_counts[ch4] += 1
+
+    n = len(coded_inns)
+    if n == 0 or not ch1_counts:
+        return {
+            "topCh1": "", "topCh1N": 0, "domCh1Ratio": 0.0,
+            "topAtc3": "", "topAtc3N": 0, "domAtc3Ratio": 0.0,
+            "topAtc4": "", "topAtc4N": 0, "domAtc4Ratio": 0.0,
+            "routeEquivChapters": set(), "majorAtc3s": set(), "majorAtc3Coverage": 0.0,
+        }
+
+    top_ch1, top_ch1_n = max(ch1_counts.items(), key=lambda x: x[1])
+    top_atc3, top_atc3_n = max(atc3_counts.items(), key=lambda x: x[1])
+    top_atc4, top_atc4_n = max(atc4_counts.items(), key=lambda x: x[1])
+    route_equiv: set[str] = {top_ch1}
+    if top_ch1 in ("J", "D"):
+        route_equiv.update({"J", "D", "A", "G", "S", "R"})
+    elif top_ch1 in ("M", "H", "R"):
+        route_equiv.update({"M", "H", "R", "D", "S", "A", "G"})
+    elif top_ch1 == "C":
+        route_equiv.update({"C", "S"})
+
+    major_atc3s = {ch3 for ch3, cnt in atc3_counts.items() if cnt >= 2}
+    major_atc3_cov = (
+        sum(1 for inn in coded_inns if any(c[:4] in major_atc3s for c in bdpm_inns[inn]["atc5"])) / n
+    )
+    return {
+        "topCh1": top_ch1, "topCh1N": top_ch1_n, "domCh1Ratio": top_ch1_n / n,
+        "topAtc3": top_atc3, "topAtc3N": top_atc3_n, "domAtc3Ratio": top_atc3_n / n,
+        "topAtc4": top_atc4, "topAtc4N": top_atc4_n, "domAtc4Ratio": top_atc4_n / n,
+        "routeEquivChapters": route_equiv,
+        "majorAtc3s": major_atc3s,
+        "majorAtc3Coverage": major_atc3_cov,
+    }
+
+
+def _is_vitamin_atc_member(codes: set[str], atc_labels: dict[str, dict[str, str]]) -> bool:
+    """Preserves B03BA (vitamin B12), B03BB (folic acid) & B02BA (vitamin K) inside Vitamins classes."""
+    for c in codes:
+        lbl3 = (atc_labels.get(c[:4], {}).get("en") or "").lower()
+        lbl4 = (atc_labels.get(c[:5], {}).get("en") or "").lower()
+        if "vitamin" in lbl3 or "vitamin" in lbl4 or "folic acid" in lbl3 or "folic acid" in lbl4:
+            return True
+    return False
+
+
+def _is_leading_cation_salt_duplicate(cand: str, covered_terms: set[str]) -> bool:
+    """
+    Detects 2-word international cation salt forms (e.g. 'calcium folinate', 'potassium clorazepate',
+    'choline fenofibrate', 'aluminium clofibrate', 'choline theophyllinate') whose active organic
+    moiety is already represented in `covered_terms`.
+    """
+    tokens = cand.split()
+    if len(tokens) != 2 or tokens[0] not in LEADING_SALT_CATION_WORDS:
+        return False
+    base = tokens[1]
+    if base in INORGANIC_ANION_WORDS:
+        return False
+    candidate_bases = {base}
+    if base.endswith("ate") and len(base) > 6:
+        candidate_bases.add(f"{base[:-3]}ic acid")
+        candidate_bases.add(f"{base[:-3]}e")
+        candidate_bases.add(base[:-3])
+    if candidate_bases & covered_terms:
+        return True
+    for term in covered_terms:
+        t_toks = term.split()
+        if len(t_toks) == 2 and t_toks[0] in LEADING_SALT_CATION_WORDS and t_toks[1] == base:
+            return True
+    return False
+
+
+def _dedupe_leading_cation_intl_set(candidates: set[str]) -> set[str]:
+    """
+    Removes international 2-word cation salt duplicates within a candidate set:
+    1) Drops any salt form whose free moiety/acid is present in `candidates` (e.g. `aluminium clofibrate` vs `clofibrate`).
+    2) Keeps at most one canonical cation salt when multiple cations wrap the same moiety (e.g. `calcium levofolinate` vs `sodium levofolinate`).
+    """
+    non_cation_terms = {
+        c for c in candidates
+        if len(c.split()) != 2 or c.split()[0] not in LEADING_SALT_CATION_WORDS
+    }
+    after_free_dedup = {
+        c for c in candidates
+        if not _is_leading_cation_salt_duplicate(c, non_cation_terms)
+    }
+    kept: set[str] = set()
+    for c in sorted(after_free_dedup):
+        if not _is_leading_cation_salt_duplicate(c, kept):
+            kept.add(c)
+    return kept
 
 
 def build_index(
@@ -1391,6 +1949,8 @@ def build_index(
     atc_data: dict[str, Any],
     nlm_data: dict[str, Any],
     sources_meta: dict[str, Any],
+    rxnorm_cache: dict[str, dict[str, Any]] | None = None,
+    curated_overrides: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     term_to_record_uis = nlm_data["termToRecordUis"]
     pa_class_names = nlm_data["paClassNames"]
@@ -1405,12 +1965,22 @@ def build_index(
     desc_ancestors_d = nlm_data["descAncestorsD"]
     atc_labels = atc_data["atcLabels"]
 
+    overrides = curated_overrides or {"excludedSuperclasses": {}, "classOverrides": {}, "atc4Overrides": {}}
+    rxnorm_map = rxnorm_cache or {}
+
+    # FR <-> FR deduplication via shared RxNorm RxCUI (tty=IN), e.g. colecalciferol + cholecalciferol -> colecalciferol
+    rxcui_fr_merged_aliases, rxcui_fr_merges = deduplicate_fr_inns_by_rxcui(bdpm_inns, rxnorm_map)
+    rxcui_dropped_fr_inns: set[str] = {dropped for dropped, _keeper, _cui in rxcui_fr_merges}
+
     # Map each BDPM English INN -> NLM MeSH RecordUIs (Dxxxxxx / Cxxxxxx)
     inn_to_mesh_records: dict[str, set[str]] = {}
     unmatched_inns: list[str] = []
 
     for inn in sorted(bdpm_inns.keys()):
         ruis = set(term_to_record_uis.get(inn, set()))
+        # Also look up any FR synonym merged via RxCUI (e.g. colecalciferol inherits cholecalciferol MeSH records)
+        for merged_al in rxcui_fr_merged_aliases.get(inn, set()):
+            ruis.update(term_to_record_uis.get(merged_al, set()))
         # Chemical ionic-form equivalence: "<stem>ic acid" <-> "<stem>ate" (e.g. alendronic acid <-> alendronate)
         if not ruis and inn.endswith("ic acid") and len(inn) > 10:
             ate_form = f"{inn[:-7]}ate"
@@ -1483,10 +2053,13 @@ def build_index(
     class_kind: dict[str, str] = {}
 
     # --------------------------------------------------------------------------
-    # Stage A: Official NLM Pharmacological Action (strictly Tree D27.505.*) + Tree-D structural mapping
-    # Excludes purely industrial/galenic/excipient/toxic classes (D27.720.* / D27.888.*).
+    # Stage A: Official NLM Pharmacological Action (strictly therapeutic Tree D27.505.*) + Tree-D structural mapping
+    # Excludes industrial/galenic/toxic branches (D27.720.* / D27.888.*), CYP450 PK classes, and diagnostic uses (D27.505.259*).
     # --------------------------------------------------------------------------
-    therapeutic_pa_uis = {ui for ui in pa_class_names if _is_therapeutic_pa_class(ui, desc_trees)}
+    therapeutic_pa_uis = {
+        ui for ui, lbl in pa_class_names.items()
+        if _is_therapeutic_pa_class(ui, desc_trees, lbl)
+    }
 
     for inn, ruis in inn_to_mesh_records.items():
         for rui in ruis:
@@ -1841,51 +2414,19 @@ def build_index(
         inns = class_to_inns[ui]
         if len(inns) > MAX_INN_PER_CLASS or not inns:
             continue
-        label_low = (pa_class_names.get(ui) or desc_names.get(ui) or "").lower()
-        is_agonist_class = (
-            ("agonist" in label_low or "mimetic" in label_low)
-            and "antagonist" not in label_low
-            and "lytic" not in label_low
-        )
-        is_antagonist_class = any(w in label_low for w in ("antagonist", "blocker", "inhibitor")) and "agonist" not in label_low
-        is_bronchodilator_class = "bronchodilator" in label_low
-        is_fibrinolytic_class = (
-            ("fibrinolytic" in label_low or "thrombolytic" in label_low)
-            and "antifibrinolytic" not in label_low
-        )
-        is_steroid_allowed_class = any(
-            w in label_low for w in ("glucocorticoid", "corticosteroid", "steroid", "hormone", "anti-inflammatory", "immunosuppress", "anti-asthmatic")
-        )
+        polarity_flags = _classify_class_polarity_flags(pa_class_names.get(ui) or desc_names.get(ui) or "")
 
         # B2-1: Agonist <-> Antagonist polarity guard + Glucocorticoids excluded from Bronchodilators
         # + Fibrinolytic/Thrombolytic classes restricted to WHO ATC4 B01AD (enzymes)
         to_drop: set[str] = set()
         for inn in inns:
-            atc5_list = bdpm_inns[inn]["atc5"]
-            if not atc5_list:
-                continue
-            if is_fibrinolytic_class and not any(c.startswith("B01AD") for c in atc5_list):
+            violation = _violates_class_polarity_or_role(bdpm_inns[inn]["atc5"], polarity_flags, atc_labels)
+            if violation == "polarity":
+                to_drop.add(inn)
+                polarity_pruned += 1
+            elif violation == "coherence":
                 to_drop.add(inn)
                 coherence_pruned += 1
-                continue
-            atc_desc_text = " | ".join(
-                fold_norm(atc_labels.get(c[:5], {}).get("en", "")) + " " + fold_norm(atc_labels.get(c[:4], {}).get("en", ""))
-                for c in atc5_list
-            )
-            if is_agonist_class and any(w in atc_desc_text for w in ("blocking agents", "blocker", "antagonist")) and "agonist" not in atc_desc_text:
-                to_drop.add(inn)
-                polarity_pruned += 1
-                continue
-            if is_antagonist_class and "agonist" in atc_desc_text and not any(w in atc_desc_text for w in ("antagonist", "blocker", "inhibitor")):
-                to_drop.add(inn)
-                polarity_pruned += 1
-                continue
-            if is_bronchodilator_class and not is_steroid_allowed_class:
-                atc4_lbls = [fold_norm(atc_labels.get(c[:5], {}).get("en", "")) for c in atc5_list]
-                if atc4_lbls and all("glucocorticoid" in lbl or "corticosteroid" in lbl for lbl in atc4_lbls):
-                    to_drop.add(inn)
-                    coherence_pruned += 1
-                    continue
 
         if to_drop:
             inns.difference_update(to_drop)
@@ -1898,35 +2439,16 @@ def build_index(
         if len(coded) < 5:
             continue
 
-        ch1_counts: dict[str, int] = defaultdict(int)
-        atc3_counts: dict[str, int] = defaultdict(int)
-        atc4_counts: dict[str, int] = defaultdict(int)
-        for inn in coded:
-            for ch1 in {c[:1] for c in bdpm_inns[inn]["atc5"]}:
-                ch1_counts[ch1] += 1
-            for ch3 in {c[:4] for c in bdpm_inns[inn]["atc5"]}:
-                atc3_counts[ch3] += 1
-            for ch4 in {c[:5] for c in bdpm_inns[inn]["atc5"]}:
-                atc4_counts[ch4] += 1
+        dom = _compute_atc_dominance(coded, bdpm_inns)
+        top_ch1, top_ch1_n, dom_ch1_ratio = dom["topCh1"], dom["topCh1N"], dom["domCh1Ratio"]
+        top_atc3, top_atc3_n, dom_atc3_ratio = dom["topAtc3"], dom["topAtc3N"], dom["domAtc3Ratio"]
+        top_atc4, top_atc4_n, dom_atc4_ratio = dom["topAtc4"], dom["topAtc4N"], dom["domAtc4Ratio"]
+        route_equiv_chapters = dom["routeEquivChapters"]
+        major_atc3s = dom["majorAtc3s"]
+        major_atc3_coverage = dom["majorAtc3Coverage"]
 
-        top_ch1, top_ch1_n = max(ch1_counts.items(), key=lambda x: x[1])
-        top_atc3, top_atc3_n = max(atc3_counts.items(), key=lambda x: x[1])
-        top_atc4, top_atc4_n = max(atc4_counts.items(), key=lambda x: x[1])
-        dom_ch1_ratio = top_ch1_n / len(coded)
-        dom_atc3_ratio = top_atc3_n / len(coded)
-        dom_atc4_ratio = top_atc4_n / len(coded)
-        # Topical/ophthalmic/gynecologic route-equivalent chapters allowed when systemic anti-infective/dermatologic/cardio/respiratory/MSK class is dominant
-        route_equiv_chapters: set[str] = {top_ch1}
-        if top_ch1 in ("J", "D"):
-            route_equiv_chapters.update({"J", "D", "A", "G", "S", "R"})
-        elif top_ch1 in ("M", "H", "R"):
-            route_equiv_chapters.update({"M", "H", "R", "D", "S", "A", "G"})
-        elif top_ch1 == "C":
-            route_equiv_chapters.update({"C", "S"})
-
-        # Identify well-represented ATC3 pharmacological subgroups (>= 2 members inside this class)
-        major_atc3s = {ch3 for ch3, cnt in atc3_counts.items() if cnt >= 2}
-        major_atc3_coverage = sum(1 for inn in coded if any(c[:4] in major_atc3s for c in bdpm_inns[inn]["atc5"])) / len(coded)
+        class_label_low = (pa_class_names.get(ui) or desc_names.get(ui) or "").lower()
+        is_vitamin_class = ("vitamin" in class_label_low) or top_atc3.startswith("A11")
 
         outlier_drop: set[str] = set()
         for inn in list(inns):
@@ -1944,7 +2466,14 @@ def build_index(
             # Rule 1: Off-chapter outlier when class has >= 72% dominance in a single ATC1 chapter.
             # Keep only if molecule belongs directly to top_ch1 OR all of its chapters stay within route-equivalent chapters
             # (prevents systemic immunosuppressants like ciclosporin [L04AD01, S01XA18] from sneaking into Antifungals via S01XA).
-            if dom_ch1_ratio >= 0.72 and top_ch1_n >= 4 and (top_ch1 not in mol_ch1s) and not (mol_ch1s <= route_equiv_chapters):
+            # Exception: Vitamins classes retain B03BA (vitamin B12), B03BB (folic acid) & B02BA (vitamin K) despite A11 dominance.
+            if (
+                dom_ch1_ratio >= 0.72
+                and top_ch1_n >= 4
+                and (top_ch1 not in mol_ch1s)
+                and not (mol_ch1s <= route_equiv_chapters)
+                and not (is_vitamin_class and _is_vitamin_atc_member(codes, atc_labels))
+            ):
                 outlier_drop.add(inn)
                 continue
 
@@ -2082,10 +2611,40 @@ def build_index(
     # --------------------------------------------------------------------------
     atc5_inns_by_atc4: dict[str, list[str]] = atc_data.get("atc5InnsByAtc4", {})
     atc5_by_en_raw: dict[str, list[str]] = atc_data.get("atc5ByEn", {})
-    all_marketed_fr_inns: set[str] = set(bdpm_inns.keys()) | set(merged_dup_inns)
+    all_marketed_fr_inns: set[str] = set(bdpm_inns.keys()) | set(merged_dup_inns) | rxcui_dropped_fr_inns
     all_marketed_fr_aliases: set[str] = {
         alias for fr_inn in all_marketed_fr_inns for alias in compute_safe_short_aliases(fr_inn)
     }
+    for _k, _als in rxcui_fr_merged_aliases.items():
+        all_marketed_fr_aliases.update(_als)
+
+    # Precompute FR RxNorm RxCUI set & validated USAN aliases (tty=IN)
+    fr_rxcuis: set[str] = set()
+    fr_rxnorm_aliases: dict[str, str] = {}
+    all_active_fr_inns = set(bdpm_inns.keys()) - merged_dup_inns
+    for fr_inn in sorted(all_active_fr_inns):
+        rx_rec = rxnorm_map.get(fr_inn)
+        if rx_rec and rx_rec.get("found") and rx_rec.get("tty") == "IN" and rx_rec.get("rxcui"):
+            fr_rxcuis.add(str(rx_rec["rxcui"]))
+        rx_alias = validate_rxnorm_alias(fr_inn, rx_rec, all_active_fr_inns)
+        if rx_alias:
+            fr_rxnorm_aliases[fr_inn] = rx_alias
+            all_marketed_fr_aliases.add(rx_alias)
+
+    def _compute_all_aliases_for_fr_inn(inn: str) -> list[str]:
+        aliases_set = set(compute_safe_short_aliases(inn))
+        aliases_set.update(rxcui_fr_merged_aliases.get(inn, set()))
+        rx_al = fr_rxnorm_aliases.get(inn)
+        if rx_al:
+            aliases_set.add(rx_al)
+        aliases_set.discard(inn)
+        return sorted(aliases_set)
+
+    def _is_covered_by_fr_rxcui(cand: str) -> bool:
+        if not fr_rxcuis:
+            return False
+        rec = rxnorm_map.get(cand)
+        return bool(rec and rec.get("found") and rec.get("tty") == "IN" and str(rec.get("rxcui") or "") in fr_rxcuis)
 
     # Build normalized non-FR WHO ATC5 table (salt-stripped base INNs passing strict is_valid_inn_term)
     intl_atc5_by_inn: dict[str, set[str]] = defaultdict(set)
@@ -2154,6 +2713,10 @@ def build_index(
 
         def _is_already_covered_fr(cand: str) -> bool:
             if cand in all_marketed_fr_inns or cand in all_marketed_fr_aliases or cand in fr_inns_set:
+                return True
+            if _is_covered_by_fr_rxcui(cand):
+                return True
+            if _is_leading_cation_salt_duplicate(cand, all_marketed_fr_inns | all_marketed_fr_aliases | fr_inns_set):
                 return True
             cand_ruis = intl_inn_to_mesh_records.get(cand) or term_to_record_uis.get(cand, set())
             if cand_ruis and (cand_ruis & fr_ruis):
@@ -2248,54 +2811,15 @@ def build_index(
         if not raw_candidates:
             return []
 
-        # 3. Apply the SAME pharmacological coherence & polarity guards used for FR molecules
-        label_low = (pa_class_names.get(class_ui) or desc_names.get(class_ui) or "").lower()
-        is_agonist_class = (
-            ("agonist" in label_low or "mimetic" in label_low)
-            and "antagonist" not in label_low
-            and "lytic" not in label_low
-        )
-        is_antagonist_class = any(w in label_low for w in ("antagonist", "blocker", "inhibitor")) and "agonist" not in label_low
-        is_bronchodilator_class = "bronchodilator" in label_low
-        is_fibrinolytic_class = (
-            ("fibrinolytic" in label_low or "thrombolytic" in label_low)
-            and "antifibrinolytic" not in label_low
-        )
-        is_steroid_allowed_class = any(
-            w in label_low for w in ("glucocorticoid", "corticosteroid", "steroid", "hormone", "anti-inflammatory", "immunosuppress", "anti-asthmatic")
-        )
-
-        # Compute FR class ATC1/ATC3 dominance stats for outlier filtering
+        # 3. Apply the SAME factorized polarity & ATC dominance guards used for FR molecules in Stage B2
+        polarity_flags = _classify_class_polarity_flags(pa_class_names.get(class_ui) or desc_names.get(class_ui) or "")
         fr_coded = [fi for fi in fr_inns if bdpm_inns[fi]["atc5"]]
-        ch1_counts: dict[str, int] = defaultdict(int)
-        atc3_counts: dict[str, int] = defaultdict(int)
-        for fi in fr_coded:
-            for ch1 in {c[:1] for c in bdpm_inns[fi]["atc5"]}:
-                ch1_counts[ch1] += 1
-            for ch3 in {c[:4] for c in bdpm_inns[fi]["atc5"]}:
-                atc3_counts[ch3] += 1
-
-        top_ch1 = ""
-        top_ch1_n = 0
-        dom_ch1_ratio = 0.0
-        route_equiv_chapters: set[str] = set()
-        if fr_coded:
-            top_ch1, top_ch1_n = max(ch1_counts.items(), key=lambda x: x[1])
-            dom_ch1_ratio = top_ch1_n / len(fr_coded)
-            route_equiv_chapters = {top_ch1}
-            if top_ch1 in ("J", "D"):
-                route_equiv_chapters.update({"J", "D", "A", "G", "S", "R"})
-            elif top_ch1 in ("M", "H", "R"):
-                route_equiv_chapters.update({"M", "H", "R", "D", "S", "A", "G"})
-            elif top_ch1 == "C":
-                route_equiv_chapters.update({"C", "S"})
-
-        top_atc3 = ""
-        top_atc3_n = 0
-        dom_atc3_ratio = 0.0
-        if fr_coded and atc3_counts:
-            top_atc3, top_atc3_n = max(atc3_counts.items(), key=lambda x: x[1])
-            dom_atc3_ratio = top_atc3_n / len(fr_coded)
+        dom = _compute_atc_dominance(fr_coded, bdpm_inns)
+        top_ch1, top_ch1_n, dom_ch1_ratio = dom["topCh1"], dom["topCh1N"], dom["domCh1Ratio"]
+        top_atc3, top_atc3_n, dom_atc3_ratio = dom["topAtc3"], dom["topAtc3N"], dom["domAtc3Ratio"]
+        route_equiv_chapters = dom["routeEquivChapters"]
+        class_label_low = (pa_class_names.get(class_ui) or desc_names.get(class_ui) or "").lower()
+        is_vitamin_class = ("vitamin" in class_label_low) or top_atc3.startswith("A11")
 
         allowed_owners = {class_ui} | direct_children
         # Multi-subtype parent classes (e.g. D006633 Histamine Antagonists H1+H2) allow rolled-up child members
@@ -2309,22 +2833,9 @@ def build_index(
             if not cand_codes:
                 continue
 
-            # Polarity & fibrinolytic / bronchodilator guards
-            if is_fibrinolytic_class and not any(c.startswith("B01AD") for c in cand_codes):
+            # Polarity & fibrinolytic / bronchodilator guards (shared with Stage B2)
+            if _violates_class_polarity_or_role(cand_codes, polarity_flags, atc_labels):
                 continue
-
-            atc_desc_text = " | ".join(
-                fold_norm(atc_labels.get(c[:5], {}).get("en", "")) + " " + fold_norm(atc_labels.get(c[:4], {}).get("en", ""))
-                for c in cand_codes
-            )
-            if is_agonist_class and any(w in atc_desc_text for w in ("blocking agents", "blocker", "antagonist")) and "agonist" not in atc_desc_text:
-                continue
-            if is_antagonist_class and "agonist" in atc_desc_text and not any(w in atc_desc_text for w in ("antagonist", "blocker", "inhibitor")):
-                continue
-            if is_bronchodilator_class and not is_steroid_allowed_class:
-                cand_a4_lbls = [fold_norm(atc_labels.get(c[:5], {}).get("en", "")) for c in cand_codes]
-                if cand_a4_lbls and all("glucocorticoid" in lbl or "corticosteroid" in lbl for lbl in cand_a4_lbls):
-                    continue
 
             # Strict ATC alignment filter (mirrors Stage B denoising for chemical_tree & strictly aligned PA classes)
             if aligned_strict and not (is_multi_subtype_parent and cand in rolled_up_candidates):
@@ -2346,6 +2857,7 @@ def build_index(
                 and (top_ch1 not in cand_ch1s)
                 and not (cand_ch1s <= route_equiv_chapters)
                 and not (is_multi_subtype_parent and cand in rolled_up_candidates)
+                and not (is_vitamin_class and _is_vitamin_atc_member(cand_codes, atc_labels))
             ):
                 continue
 
@@ -2380,12 +2892,33 @@ def build_index(
 
             filtered.add(cand)
 
-        return sorted(filtered)
+        return sorted(_dedupe_leading_cation_intl_set(filtered))
 
     classes_out: dict[str, dict[str, Any]] = {}
     excluded_superclasses: list[tuple[str, str, int]] = []
     excluded_superclasses_out: dict[str, dict[str, Any]] = {}
     filtered_non_clinical_tree = 0
+    filtered_single_total_inns = 0
+    obsolete_override_warnings: list[str] = []
+
+    curated_super_map: dict[str, dict[str, Any]] = overrides.get("excludedSuperclasses") or {}
+    curated_cls_map: dict[str, dict[str, Any]] = overrides.get("classOverrides") or {}
+    curated_atc4_map: dict[str, dict[str, Any]] = overrides.get("atc4Overrides") or {}
+
+    def _build_fr_mol_payload(inn: str) -> dict[str, Any]:
+        meta = bdpm_inns[inn]
+        is_mono = len(meta["cisMonotherapy"]) > 0
+        atc5_list = sorted(meta["atc5"])
+        aliases = _compute_all_aliases_for_fr_inn(inn)
+        mol_entry: dict[str, Any] = {
+            "inn": inn,
+            "status": "monotherapy" if is_mono else "combination_only",
+        }
+        if atc5_list:
+            mol_entry["atc5"] = atc5_list
+        if aliases:
+            mol_entry["aliases"] = aliases
+        return mol_entry
 
     for class_ui in sorted(class_to_inns.keys()):
         inns = sorted(class_to_inns[class_ui])
@@ -2393,12 +2926,21 @@ def build_index(
         if not label_en:
             continue
         ctype = class_kind.get(class_ui, "pharmacological_action")
+        if class_ui in curated_super_map:
+            excluded_superclasses.append((class_ui, label_en, len(inns)))
+            excluded_superclasses_out[class_ui] = {
+                "meshLabel": str(curated_super_map[class_ui].get("meshLabel") or label_en),
+                "count": len(inns),
+                "reason": "curated_superclass",
+            }
+            continue
         if len(inns) > MAX_INN_PER_CLASS:
             excluded_superclasses.append((class_ui, label_en, len(inns)))
             if ctype == "pharmacological_action" or class_ui in atc_aligned_class_uis:
                 excluded_superclasses_out[class_ui] = {
                     "meshLabel": label_en,
                     "count": len(inns),
+                    "reason": "too_broad",
                 }
             continue
         if len(inns) < MIN_INN_PER_CLASS:
@@ -2411,26 +2953,62 @@ def build_index(
                 filtered_non_clinical_tree += 1
                 continue
 
-        molecules_payload: list[dict[str, Any]] = []
-        class_atc4: set[str] = set()
-        for inn in inns:
-            meta = bdpm_inns[inn]
-            is_mono = len(meta["cisMonotherapy"]) > 0
-            atc5_list = sorted(meta["atc5"])
-            for c in atc5_list:
-                class_atc4.add(c[:5])
-            aliases = compute_safe_short_aliases(inn)
-            mol_entry: dict[str, Any] = {
-                "inn": inn,
-                "status": "monotherapy" if is_mono else "combination_only",
-            }
-            if atc5_list:
-                mol_entry["atc5"] = atc5_list
-            if aliases:
-                mol_entry["aliases"] = aliases
-            molecules_payload.append(mol_entry)
-
+        class_atc4: set[str] = {c[:5] for inn in inns for c in bdpm_inns[inn]["atc5"]}
         intl_inns = _compute_international_inns(class_ui, ctype, inns, class_atc4)
+
+        # Apply declarative class overrides (zero arbitrary INN invention)
+        cls_ov = curated_cls_map.get(class_ui)
+        if cls_ov:
+            inns_set = set(inns)
+            intl_set = set(intl_inns)
+            excl_set = {str(x).strip().lower() for x in cls_ov.get("excludeInns", []) if str(x).strip()}
+            if excl_set:
+                present_before = inns_set | intl_set
+                hit_any = bool(present_before & excl_set)
+                if not hit_any:
+                    obsolete_override_warnings.append(
+                        f"classOverrides.{class_ui} ({label_en}): excludeInns {sorted(excl_set)} déjà absent des sources amont"
+                    )
+                inns_set.difference_update(excl_set)
+                intl_set.difference_update(excl_set)
+
+            for inc_a4 in cls_ov.get("includeAtc4", []):
+                a4_norm = str(inc_a4).strip().upper()
+                if not a4_norm:
+                    continue
+                for fr_cand in bdpm_by_atc4.get(a4_norm, set()):
+                    if fr_cand in bdpm_inns and fr_cand not in excl_set and is_valid_inn_term(fr_cand):
+                        inns_set.add(fr_cand)
+                for raw_cand in atc5_inns_by_atc4.get(a4_norm, []):
+                    cand = strip_english_salts(raw_cand) or raw_cand
+                    if (
+                        is_valid_inn_term(cand)
+                        and cand not in excl_set
+                        and cand not in all_marketed_fr_inns
+                        and cand not in all_marketed_fr_aliases
+                        and not _is_covered_by_fr_rxcui(cand)
+                    ):
+                        intl_set.add(cand)
+
+            for inc_inn in cls_ov.get("includeInnsIfMarketed", []):
+                low_inn = str(inc_inn).strip().lower()
+                if low_inn in bdpm_inns and low_inn not in excl_set:
+                    inns_set.add(low_inn)
+                    intl_set.discard(low_inn)
+
+            inns = sorted(inns_set)
+            intl_inns = sorted(intl_set - inns_set)
+            class_atc4 = {c[:5] for inn in inns for c in bdpm_inns[inn]["atc5"]}
+            for inc_a4 in cls_ov.get("includeAtc4", []):
+                class_atc4.add(str(inc_a4).strip().upper())
+
+        if len(inns) < MIN_INN_PER_CLASS:
+            continue
+        if (len(inns) + len(intl_inns)) < MIN_TOTAL_INNS_PER_CLASS:
+            filtered_single_total_inns += 1
+            continue
+
+        molecules_payload = [_build_fr_mol_payload(inn) for inn in inns]
 
         class_payload: dict[str, Any] = {
             "meshUi": class_ui,
@@ -2443,12 +3021,36 @@ def build_index(
             class_payload["internationalInns"] = intl_inns
         classes_out[class_ui] = class_payload
 
-    # Build secondary ATC4 index (`atc4Classes`) for clinical WHO ATC4 subclasses
-    # (critical for classes without a dedicated NLM MeSH descriptor or subject to I ∩ C parent collision
-    # like D000925 Anticoagulants -> B01AA Vitamin K antagonists, B01AE Direct thrombin inhibitors, B01AF Factor Xa inhibitors).
+    # Ensure every curated excluded superclass declared in curated_overrides.json is emitted
+    # in excludedSuperclasses even when absent from class_to_inns (e.g. chemical MeSH descriptors
+    # such as D047090 'beta-Lactams' without a direct pa.xml entry).
+    for curated_ui in sorted(curated_super_map.keys()):
+        if curated_ui in excluded_superclasses_out:
+            continue
+        ov_info = curated_super_map[curated_ui]
+        official_label = (
+            desc_names.get(curated_ui)
+            or pa_class_names.get(curated_ui)
+            or str(ov_info.get("meshLabel") or "")
+        ).strip()
+        if not official_label:
+            continue
+        curated_count = len(class_to_inns.get(curated_ui, ()))
+        excluded_superclasses.append((curated_ui, official_label, curated_count))
+        excluded_superclasses_out[curated_ui] = {
+            "meshLabel": official_label,
+            "count": curated_count,
+            "reason": "curated_superclass",
+        }
+    excluded_superclasses_out = dict(sorted(excluded_superclasses_out.items()))
+
+    # Build secondary ATC4 index (`atc4Classes`) for systemic clinical WHO ATC4 subclasses
+    # (pruning topical/local chapters already excluded on the front-end + diagnostic V04/V06/V08/V09/V10).
     atc4_classes_out: dict[str, dict[str, Any]] = {}
     for a4_code in sorted(bdpm_by_atc4.keys()):
         if len(a4_code) != 5 or a4_code in atc_group_excluded_combo:
+            continue
+        if a4_code[:3] in EXCLUDED_ATC4_PREFIXES:
             continue
         lbl_info = atc_labels.get(a4_code, {})
         lbl_en = (lbl_info.get("en") or "").strip()
@@ -2470,40 +3072,57 @@ def build_index(
         if not (2 <= len(fr_a4_inns) <= MAX_INN_PER_CLASS):
             continue
 
-        a4_mols: list[dict[str, Any]] = []
-        for inn in fr_a4_inns:
-            meta = bdpm_inns[inn]
-            is_mono = len(meta["cisMonotherapy"]) > 0
-            atc5_list = sorted(meta["atc5"])
-            aliases = compute_safe_short_aliases(inn)
-            m_entry: dict[str, Any] = {
-                "inn": inn,
-                "status": "monotherapy" if is_mono else "combination_only",
-            }
-            if atc5_list:
-                m_entry["atc5"] = atc5_list
-            if aliases:
-                m_entry["aliases"] = aliases
-            a4_mols.append(m_entry)
-
         fr_a4_ruis: set[str] = set()
         for fi in fr_a4_inns:
             fr_a4_ruis.update(inn_to_mesh_records.get(fi, set()))
-        a4_intl = sorted({
-            (strip_english_salts(raw_cand) or raw_cand)
-            for raw_cand in atc5_inns_by_atc4.get(a4_code, [])
-            if is_valid_inn_term(strip_english_salts(raw_cand) or raw_cand)
-            and (strip_english_salts(raw_cand) or raw_cand) not in all_marketed_fr_inns
-            and (strip_english_salts(raw_cand) or raw_cand) not in all_marketed_fr_aliases
-            and not (term_to_record_uis.get(strip_english_salts(raw_cand) or raw_cand, set()) & fr_a4_ruis)
-        })
+        a4_intl_set: set[str] = set()
+        fr_a4_set = set(fr_a4_inns)
+        fr_a4_covered = all_marketed_fr_inns | all_marketed_fr_aliases | fr_a4_set
+        for raw_cand in atc5_inns_by_atc4.get(a4_code, []):
+            cand = strip_english_salts(raw_cand) or raw_cand
+            if (
+                is_valid_inn_term(cand)
+                and cand not in fr_a4_covered
+                and not _is_covered_by_fr_rxcui(cand)
+                and not _is_leading_cation_salt_duplicate(cand, fr_a4_covered)
+                and not (term_to_record_uis.get(cand, set()) & fr_a4_ruis)
+            ):
+                a4_intl_set.add(cand)
+        a4_intl_set = _dedupe_leading_cation_intl_set(a4_intl_set)
 
-        # Link to dedicated MeSH UI if a strict ATC4 owner exists in classes_out
-        dedicated_owners = sorted(
-            owner_ui
-            for owner_ui in atc_prefix_strict_owners.get(a4_code, set())
-            if owner_ui in classes_out
-        )
+        a4_ov = curated_atc4_map.get(a4_code)
+        if a4_ov:
+            excl_set = {str(x).strip().lower() for x in a4_ov.get("excludeInns", []) if str(x).strip()}
+            if excl_set:
+                present_before = set(fr_a4_inns) | a4_intl_set
+                if not (present_before & excl_set):
+                    obsolete_override_warnings.append(
+                        f"atc4Overrides.{a4_code} ({lbl_en}): excludeInns {sorted(excl_set)} déjà absent des sources amont"
+                    )
+                fr_a4_inns = [inn for inn in fr_a4_inns if inn not in excl_set]
+                a4_intl_set.difference_update(excl_set)
+
+        if not (2 <= len(fr_a4_inns) <= MAX_INN_PER_CLASS):
+            continue
+
+        a4_mols = [_build_fr_mol_payload(inn) for inn in fr_a4_inns]
+        a4_intl = sorted(a4_intl_set)
+
+        # Link to dedicated MeSH UI (curated override takes precedence, else strict ATC4 owner in classes_out)
+        linked_mesh_ui: str | None = None
+        if a4_ov and a4_ov.get("linkedMeshUi"):
+            cand_lm = str(a4_ov["linkedMeshUi"]).strip().upper()
+            if cand_lm in classes_out:
+                linked_mesh_ui = cand_lm
+        if not linked_mesh_ui:
+            dedicated_owners = sorted(
+                owner_ui
+                for owner_ui in atc_prefix_strict_owners.get(a4_code, set())
+                if owner_ui in classes_out
+            )
+            if dedicated_owners:
+                linked_mesh_ui = dedicated_owners[0]
+
         a4_entry: dict[str, Any] = {
             "atc4": a4_code,
             "meshUi": f"ATC4:{a4_code}",
@@ -2511,8 +3130,8 @@ def build_index(
             "labelFr": lbl_fr or lbl_en,
             "molecules": a4_mols,
         }
-        if dedicated_owners:
-            a4_entry["linkedMeshUi"] = dedicated_owners[0]
+        if linked_mesh_ui:
+            a4_entry["linkedMeshUi"] = linked_mesh_ui
         if a4_intl:
             a4_entry["internationalInns"] = a4_intl
         atc4_classes_out[a4_code] = a4_entry
@@ -2527,6 +3146,7 @@ def build_index(
         "limits": {
             "maxInnPerClass": MAX_INN_PER_CLASS,
             "minInnPerClass": MIN_INN_PER_CLASS,
+            "minTotalInnsPerClass": MIN_TOTAL_INNS_PER_CLASS,
         },
         "stats": {
             "totalClasses": len(classes_out),
@@ -2539,6 +3159,10 @@ def build_index(
             "uniqueInternationalInnsCovered": len(
                 {i_inn for c in classes_out.values() for i_inn in c.get("internationalInns", [])}
                 | {i_inn for c in atc4_classes_out.values() for i_inn in c.get("internationalInns", [])}
+            ),
+            "uniqueMoleculesWithAliases": len(
+                {m["inn"] for c in classes_out.values() for m in c["molecules"] if m.get("aliases")}
+                | {m["inn"] for c in atc4_classes_out.values() for m in c["molecules"] if m.get("aliases")}
             ),
         },
         "classes": classes_out,
@@ -2559,6 +3183,10 @@ def build_index(
         "coherencePrunedCount": coherence_pruned,
         "denoisedClassesCount": len(denoised_removals),
         "filteredNonClinicalTreeClasses": filtered_non_clinical_tree,
+        "filteredSingleTotalInnClasses": filtered_single_total_inns,
+        "rxnormAliasesGeneratedCount": len(fr_rxnorm_aliases),
+        "rxcuiFrMerges": [{"dropped": d, "kept": k, "rxcui": c} for d, k, c in rxcui_fr_merges],
+        "obsoleteOverrideWarnings": obsolete_override_warnings,
         "sampleUnmatchedInns": unmatched_inns[:30],
         "excludedSuperclassesTop20": sorted(excluded_superclasses, key=lambda x: -x[2])[:20],
     }
@@ -2573,8 +3201,18 @@ def run_circuit_breaker(
     golden_set_path: Path,
     previous_artifact_path: Path | None = None,
     max_drift_ratio: float = DEFAULT_MAX_DRIFT_RATIO,
+    overrides_path: Path | None = None,
 ) -> list[str]:
     errors: list[str] = []
+
+    # 0. Validate declarative curated_overrides.json governance (cap <= 30, reason, reviewedAt, allowed keys)
+    eff_overrides_path = overrides_path if overrides_path is not None else (Path(__file__).resolve().parent / "curated_overrides.json")
+    if eff_overrides_path.exists():
+        try:
+            ov_payload = load_curated_overrides(eff_overrides_path)
+            errors.extend(validate_curated_overrides(ov_payload))
+        except Exception as exc:
+            errors.append(f"[OVERRIDES] Failed to parse {eff_overrides_path}: {exc}")
 
     # 1. Schema & required fields
     for key in ("schemaVersion", "scope", "generatedAt", "freshnessMonth", "sources", "stats", "classes"):
@@ -2593,6 +3231,7 @@ def run_circuit_breaker(
         if not mols or len(mols) > MAX_INN_PER_CLASS:
             errors.append(f"[HYGIENE] Class {ui} ({entry.get('meshLabel')}) violates size cap: {len(mols)}")
         seen_inns: set[str] = set()
+        seen_aliases: set[str] = set()
         is_cytokine_inhib_class = entry.get("classType") == "cytokine_target_inhibitors"
         for m in mols:
             inn = m.get("inn", "")
@@ -2608,7 +3247,7 @@ def run_circuit_breaker(
             tokens = inn.split()
             is_inorganic_or_ester = (
                 tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS
-                and (len(tokens) == 2 or tokens[-1] in INORGANIC_ANION_WORDS)
+                and tokens[-1] in INORGANIC_ANION_WORDS
             )
             if len(tokens) > 1 and (
                 (tokens[-1] in CHEMICAL_SALT_WORDS and tokens[-1] != "acid" and not is_inorganic_or_ester)
@@ -2623,10 +3262,11 @@ def run_circuit_breaker(
             if m.get("status") not in ("monotherapy", "combination_only"):
                 errors.append(f"[HYGIENE] Invalid status in {ui}/{inn}: {m.get('status')!r}")
             for alias in m.get("aliases", []):
-                if NON_ASCII_RE.search(alias) or not ASCII_INN_RE.match(alias) or len(alias) < 6:
+                if NON_ASCII_RE.search(alias) or not ASCII_INN_RE.match(alias) or len(alias) < 6 or len(alias) > 24:
                     errors.append(f"[HYGIENE] Invalid alias in {ui}/{inn}: {alias!r}")
+                seen_aliases.add(alias)
         for intl_inn in entry.get("internationalInns", []):
-            if not is_valid_inn_term(intl_inn) or intl_inn in seen_inns:
+            if not is_valid_inn_term(intl_inn) or intl_inn in seen_inns or intl_inn in seen_aliases:
                 errors.append(f"[HYGIENE] Invalid or duplicate international INN in {ui}: {intl_inn!r}")
 
     # 2b. Validate excludedSuperclasses & atc4Classes structure if present
@@ -2638,7 +3278,14 @@ def run_circuit_breaker(
             for ui, info in excl_super.items():
                 if not re.match(r"^D\d{6,}$", ui):
                     errors.append(f"[HYGIENE] Invalid excludedSuperclasses UI key: {ui}")
-                if not isinstance(info, dict) or not info.get("meshLabel") or int(info.get("count", 0)) <= MAX_INN_PER_CLASS:
+                is_curated_super = isinstance(info, dict) and info.get("reason") == "curated_superclass"
+                count_val = int(info.get("count", 0)) if isinstance(info, dict) else -1
+                if (
+                    not isinstance(info, dict)
+                    or not info.get("meshLabel")
+                    or (not is_curated_super and count_val <= MAX_INN_PER_CLASS)
+                    or (is_curated_super and count_val < 0)
+                ):
                     errors.append(f"[HYGIENE] Invalid excludedSuperclasses entry for {ui}: {info!r}")
 
     atc4_classes = artifact.get("atc4Classes", {})
@@ -2653,8 +3300,9 @@ def run_circuit_breaker(
                     errors.append(f"[HYGIENE] Empty atc4Classes entry: {code}")
                 else:
                     a4_fr = {m.get("inn", "") for m in entry.get("molecules", [])}
+                    a4_fr_aliases = {al for m in entry.get("molecules", []) for al in m.get("aliases", [])}
                     for intl_inn in entry.get("internationalInns", []):
-                        if not is_valid_inn_term(intl_inn) or intl_inn in a4_fr:
+                        if not is_valid_inn_term(intl_inn) or intl_inn in a4_fr or intl_inn in a4_fr_aliases:
                             errors.append(
                                 f"[HYGIENE] Invalid or duplicate international INN in ATC4:{code}: {intl_inn!r}"
                             )
@@ -2688,8 +3336,10 @@ def run_circuit_breaker(
             entry = classes.get(ui)
             if rule.get("mustBeExcludedAsSuperclass") or rule.get("mustBeExcluded"):
                 if entry is not None:
-                    reason = "super-class (> 35 INNs)" if rule.get("mustBeExcludedAsSuperclass") else "non-therapeutic / excluded class"
+                    reason = "super-class" if rule.get("mustBeExcludedAsSuperclass") else "non-therapeutic / excluded class"
                     errors.append(f"[GOLDEN] Class {ui} ({label}) should be excluded ({reason})")
+                if rule.get("mustBeExcludedAsSuperclass") and ui not in (excl_super or {}):
+                    errors.append(f"[GOLDEN] Class {ui} ({label}) missing from excludedSuperclasses")
                 continue
             if entry is None:
                 errors.append(f"[GOLDEN] Missing sentinel class {ui} ({label})")
@@ -2749,6 +3399,12 @@ def main() -> int:
         help="Golden set JSON path",
     )
     parser.add_argument(
+        "--overrides",
+        type=Path,
+        default=Path("scripts/pharma/curated_overrides.json"),
+        help="Declarative curated_overrides.json path (<= 30 entries)",
+    )
+    parser.add_argument(
         "--previous",
         type=Path,
         default=None,
@@ -2760,22 +3416,31 @@ def main() -> int:
         default=Path("scripts/pharma/.cache"),
         help="Local cache directory for downloaded source files",
     )
+    parser.add_argument(
+        "--rxnorm-cache",
+        type=Path,
+        default=Path("scripts/pharma/rxnorm_inn_usan.json"),
+        help="Path for versioned incremental rxnorm_inn_usan.json cache (defaults to scripts/pharma/rxnorm_inn_usan.json)",
+    )
     parser.add_argument("--no-cache", action="store_true", help="Disable local cache")
-    parser.add_argument("--refresh", action="store_true", help="Force re-download of all source files")
+    parser.add_argument("--refresh", action="store_true", help="Force re-download of BDPM/SMT/MeSH source files (preserves RxNorm cache)")
+    parser.add_argument("--refresh-rxnorm", action="store_true", help="Force full re-query of NLM RxNorm cache")
+    parser.add_argument("--offline", action="store_true", help="Do not call NLM RxNorm REST API (use cached rxnorm_inn_usan.json only)")
     parser.add_argument("--mesh-year", type=int, default=None, help="Explicit NLM MeSH XML year (e.g. 2026)")
     parser.add_argument("--skip-golden", action="store_true", help="Skip Golden Set assertions (for initial exploration)")
     parser.add_argument("--audit-report", action="store_true", help="Print detailed coverage audit report")
     args = parser.parse_args()
 
     cache_dir = None if args.no_cache else args.cache_dir
+    rxnorm_cache_path = args.rxnorm_cache
 
-    print("[1/5] Discovering official source versions...", flush=True)
+    print("[1/6] Discovering official source versions...", flush=True)
     atc_ver, atc_date = discover_latest_smt_version("terminologie-atc", cache_dir, args.refresh)
     sms_ver, sms_date = discover_latest_smt_version("terminologie-sms", cache_dir, args.refresh)
     mesh_year = discover_nlm_mesh_year(args.mesh_year, cache_dir, args.refresh)
     print(f"      ANS SMT ATC={atc_ver}, SMS={sms_ver}, NLM MeSH={mesh_year}", flush=True)
 
-    print("[2/5] Loading ANSM/BDPM active marketed specialties...", flush=True)
+    print("[2/6] Loading ANSM/BDPM active marketed specialties...", flush=True)
     bdpm_substances, bdpm_stats = load_bdpm_active_substances(cache_dir, args.refresh)
     print(
         f"      BDPM: {bdpm_stats['marketedCisWithActivePresentation']} active marketed CIS -> "
@@ -2784,7 +3449,7 @@ def main() -> int:
         flush=True,
     )
 
-    print("[3/5] Loading ANS SMT WHO ATC + EMA SMS (FR -> English WHO INN)...", flush=True)
+    print("[3/6] Loading ANS SMT WHO ATC + EMA SMS (FR -> English WHO INN)...", flush=True)
     atc_data = load_smt_atc(atc_ver, cache_dir, args.refresh)
     sms_data = load_smt_sms(sms_ver, cache_dir, args.refresh)
     bdpm_inns, join_stats = resolve_bdpm_to_english_inn(bdpm_substances, atc_data, sms_data)
@@ -2794,7 +3459,35 @@ def main() -> int:
         flush=True,
     )
 
-    print(f"[4/5] Loading NLM MeSH XML {mesh_year} (pa + desc + supp) & intersecting...", flush=True)
+    curated_overrides = load_curated_overrides(args.overrides)
+    override_errors = validate_curated_overrides(curated_overrides, bdpm_inns=bdpm_inns, atc_labels=atc_data["atcLabels"])
+    if override_errors:
+        print(f"\n[OVERRIDES VALIDATION FAILED] {len(override_errors)} error(s):", file=sys.stderr)
+        for err in override_errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    print("[4/6] Resolving NLM RxNorm WHO INN <-> USAN pivot (tty=IN, incremental cache)...", flush=True)
+    candidate_rxnorm_terms: set[str] = set(bdpm_inns.keys())
+    for raw_list in atc_data.get("atc5InnsByAtc4", {}).values():
+        for raw_inn in raw_list:
+            cleaned = strip_english_salts(raw_inn) or raw_inn
+            if is_valid_inn_term(cleaned):
+                candidate_rxnorm_terms.add(cleaned)
+    rxnorm_cache, rxnorm_stats = load_or_populate_rxnorm_cache(
+        sorted(candidate_rxnorm_terms),
+        rxnorm_cache_path,
+        offline=args.offline,
+        force_refresh_rxnorm=args.refresh_rxnorm,
+    )
+    print(
+        f"      RxNorm: {rxnorm_stats['requestedTerms']} terms "
+        f"(cacheHits={rxnorm_stats['cacheHits']}, apiQueried={rxnorm_stats['apiQueried']}, "
+        f"offlineSkipped={rxnorm_stats['offlineSkipped']}, {rxnorm_stats['elapsedSeconds']}s)",
+        flush=True,
+    )
+
+    print(f"[5/6] Loading NLM MeSH XML {mesh_year} (pa + desc + supp) & intersecting...", flush=True)
     nlm_data = load_nlm_mesh_classes(mesh_year, cache_dir, args.refresh)
     sources_meta = {
         "bdpm": {
@@ -2808,8 +3501,20 @@ def main() -> int:
             "url": NLM_XML_BASE_URL,
             "files": [f"pa{mesh_year}.xml", f"desc{mesh_year}.gz", f"supp{mesh_year}.gz"],
         },
+        "nlmRxNorm": {
+            "url": f"https://{RXNORM_HOST}/REST",
+            "tty": "IN",
+            "purpose": "WHO INN <-> USAN alias normalization & RxCUI deduplication",
+        },
     }
-    artifact, audit_meta = build_index(bdpm_inns, atc_data, nlm_data, sources_meta)
+    artifact, audit_meta = build_index(
+        bdpm_inns,
+        atc_data,
+        nlm_data,
+        sources_meta,
+        rxnorm_cache=rxnorm_cache,
+        curated_overrides=curated_overrides,
+    )
 
     compact_json = json.dumps(artifact, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     gzipped_json = gzip.compress(compact_json, compresslevel=9)
@@ -2817,20 +3522,28 @@ def main() -> int:
         f"      Built: {artifact['stats']['totalClasses']} MeSH classes "
         f"({artifact['stats']['paClasses']} PA, {artifact['stats']['chemicalTreeClasses']} tree, "
         f"{artifact['stats']['cytokineTargetClasses']} cytokine), "
-        f"{artifact['stats']['uniqueMarketedInnsCovered']} covered INNs, "
+        f"{artifact['stats']['atc4ClassesCount']} ATC4, "
+        f"{artifact['stats']['uniqueMarketedInnsCovered']} FR INNs, "
+        f"{artifact['stats']['uniqueMoleculesWithAliases']} with USAN/short aliases, "
         f"raw={len(compact_json):,} B, gzip={len(gzipped_json):,} B",
         flush=True,
     )
 
-    print("[5/5] Running circuit-breaker validation...", flush=True)
+    if audit_meta.get("obsoleteOverrideWarnings"):
+        print(f"      [WARN] {len(audit_meta['obsoleteOverrideWarnings'])} obsolete override exclusion(s):", flush=True)
+        for warn in audit_meta["obsoleteOverrideWarnings"]:
+            print(f"        - {warn}", flush=True)
+
+    print("[6/6] Running circuit-breaker validation...", flush=True)
     golden_path = Path("__none__") if args.skip_golden else args.golden_set
-    errors = run_circuit_breaker(artifact, golden_path, args.previous)
+    errors = run_circuit_breaker(artifact, golden_path, args.previous, overrides_path=args.overrides)
 
     if args.audit_report:
         print("\n================ AUDIT SUMMARY ================")
         print(json.dumps({
             "bdpm": bdpm_stats,
             "frToInnJoin": join_stats,
+            "rxnorm": rxnorm_stats,
             "meshIntersection": audit_meta,
             "artifactStats": artifact["stats"],
             "rawBytes": len(compact_json),

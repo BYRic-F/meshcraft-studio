@@ -38,7 +38,8 @@ RESIDUAL_SALT_OR_HYDRATE_RE = re.compile(
     r"carbonate|bicarbonate|nitrate|chloride|bromide|iodide|fluoride|oxide|hydroxide|"
     r"trometamol|meglumine|olamine|pamoate|embonate|xinafoate|napadisilate|hyclate|camsilate|"
     r"propionate|dipropionate|butyrate|valerate|furoate|pivalate|palmitate|decanoate|undecanoate|enanthate|"
-    r"medoxomil|cilexetil|axetil|proxetil|pivoxil|mofetil|alafenamide|disoproxil|etexilate|anhydrous)\b",
+    r"medoxomil|cilexetil|axetil|proxetil|pivoxil|mofetil|alafenamide|disoproxil|etexilate|anhydrous|"
+    r"methylbromide|mesylates|theophyllinacetate)\b",
     re.IGNORECASE,
 )
 
@@ -47,6 +48,7 @@ INORGANIC_OR_ESTER_HEAD_WORDS = {
     "potassium", "dipotassium", "calcium", "magnesium", "zinc",
     "aluminum", "aluminium", "iron", "ferric", "ferrous", "lithium",
     "barium", "bismuth", "copper", "silver", "strontium", "lanthanum", "ammonium",
+    "stannous", "dihydroxialumini", "phenylmercuric",
     "benzyl", "dimethyl", "methyl", "ethyl", "propyl", "butyl", "diroximel", "gadolinium",
 }
 
@@ -114,7 +116,7 @@ INORGANIC_ANION_WORDS = {
     "bromide", "iodide", "fluoride", "oxide", "hydroxide", "nitrate",
     "citrate", "acetate", "benzoate", "gluconate", "lactate", "fumarate",
     "succinate", "tartrate", "oxalate", "salicylate", "alginate", "hyaluronate",
-    "trisilicate", "molybdate", "ascorbate", "pentetate",
+    "trisilicate", "molybdate", "ascorbate", "pentetate", "borate",
 }
 
 
@@ -153,7 +155,7 @@ def is_legitimate_inorganic_or_ester(inn: str) -> bool:
     tokens = inn.split()
     return (
         tokens[0] in INORGANIC_OR_ESTER_HEAD_WORDS
-        and (len(tokens) == 2 or tokens[-1] in INORGANIC_ANION_WORDS)
+        and tokens[-1] in INORGANIC_ANION_WORDS
     )
 
 
@@ -291,7 +293,7 @@ def run_audit(
         if not atc5_list:
             no_atc5_mols.append((inn, uis))
 
-    # 1e. Detect BAN/INN duplicate pairs within the same class (e.g. hyoscine + scopolamine)
+    # 1e. Detect BAN/USAN/INN duplicate pairs within the same class, across classes+atc4, or FR alias <-> internationalInns
     known_synonym_pairs = [
         ("hyoscine", "scopolamine"),
         ("adrenaline", "epinephrine"),
@@ -299,14 +301,42 @@ def run_audit(
         ("paracetamol", "acetaminophen"),
         ("salbutamol", "albuterol"),
         ("ciclosporin", "cyclosporine"),
+        ("colecalciferol", "cholecalciferol"),
+        ("glibenclamide", "glyburide"),
+        ("rifampicin", "rifampin"),
+        ("acetylsalicylic acid", "aspirin"),
         ("furosemide", "frusemide"),
         ("lidocaine", "lignocaine"),
     ]
+    all_fr_inns_global: set[str] = {m["inn"] for c in classes.values() for m in c["molecules"]}
+    for a4_entry in (data.get("atc4Classes") or {}).values():
+        if isinstance(a4_entry, dict):
+            all_fr_inns_global.update(m["inn"] for m in a4_entry.get("molecules", []))
+    for a, b in known_synonym_pairs:
+        if a in all_fr_inns_global and b in all_fr_inns_global:
+            critical_ban_duplicates.append(("GLOBAL_FR", "FR/FR USAN/INN duplicate across index", (a, b)))
+
     for ui, entry in sorted(classes.items()):
         mset = {m["inn"] for m in entry["molecules"]}
+        alias_set = {al for m in entry["molecules"] for al in m.get("aliases", [])}
+        intl_set = set(entry.get("internationalInns", []))
         for a, b in known_synonym_pairs:
-            if a in mset and b in mset:
+            if (a in mset and b in mset) or (a in mset and b in intl_set) or (b in mset and a in intl_set):
                 critical_ban_duplicates.append((ui, entry["meshLabel"], (a, b)))
+        for dup_intl in sorted(alias_set & intl_set):
+            critical_ban_duplicates.append((ui, entry["meshLabel"], ("FR_alias", dup_intl)))
+
+    for a4_code, a4_entry in sorted((data.get("atc4Classes") or {}).items()):
+        if not isinstance(a4_entry, dict):
+            continue
+        mset = {m["inn"] for m in a4_entry.get("molecules", [])}
+        alias_set = {al for m in a4_entry.get("molecules", []) for al in m.get("aliases", [])}
+        intl_set = set(a4_entry.get("internationalInns", []))
+        for a, b in known_synonym_pairs:
+            if (a in mset and b in mset) or (a in mset and b in intl_set) or (b in mset and a in intl_set):
+                critical_ban_duplicates.append((f"ATC4:{a4_code}", a4_entry.get("labelEn", a4_code), (a, b)))
+        for dup_intl in sorted(alias_set & intl_set):
+            critical_ban_duplicates.append((f"ATC4:{a4_code}", a4_entry.get("labelEn", a4_code), ("FR_alias", dup_intl)))
 
     # =========================================================================
     # 2. PHARMACOLOGICAL COHERENCE (KNOWN SENTINELS + GENERIC OUTLIER SCAN)
