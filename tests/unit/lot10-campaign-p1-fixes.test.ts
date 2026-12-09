@@ -6,6 +6,7 @@ import {
   aiEvaluateBatchRoB2,
   aiScreenBatchArticles,
   clearAiScreeningCache,
+  isPassiveComparatorConcept,
   isSystematicOnlyScreening,
   saveAiConfig
 } from '../../src/services/localAiService';
@@ -157,6 +158,130 @@ describe('Lot 10 — Correctifs P1 campagne clinique v2.1.1 (6 points)', () => {
         { activeFilters: ['rct', 'systematic'] }
       );
       expect(preservedRctMixed.status).toBe('included');
+    });
+
+    it('injecte l\'équivalence placebo/sham dans le bloc dynamique C pour "prise en charge sans antibiotique" (essai STAND), mais PAS pour un comparateur actif ("activité physique supervisée")', async () => {
+      expect(isPassiveComparatorConcept('prise en charge sans antibiotique')).toBe(true);
+      expect(isPassiveComparatorConcept('traitement conservateur sans antibiotique')).toBe(true);
+      expect(isPassiveComparatorConcept('observation')).toBe(true);
+      expect(isPassiveComparatorConcept('activité physique supervisée')).toBe(false);
+
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
+      clearAiScreeningCache();
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-lot10-stand',
+        model: 'gpt-5-mini'
+      });
+
+      const capturedSystems: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body || '{}')) as {
+            messages?: Array<{ role: string; content: string }>;
+          };
+          capturedSystems.push(body.messages?.find((m) => m.role === 'system')?.content || '');
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      results: [
+                        {
+                          pmid: '1',
+                          status: 'included',
+                          exclusionCategory: null,
+                          evidenceSnippet: 'ECR double aveugle antibiotique vs placebo'
+                        }
+                      ]
+                    })
+                  }
+                }
+              ]
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        })
+      );
+
+      // Cas A : Diverticulite (STAND) — comparateur passif/abstention "prise en charge sans antibiotique"
+      await aiScreenBatchArticles(
+        [
+          {
+            id: 'pmid:32240832',
+            pmid: '32240832',
+            title: 'Antibiotics Versus Placebo in Uncomplicated Acute Diverticulitis (STAND)',
+            abstract: 'Double-blind randomized controlled trial comparing antibiotics versus placebo.',
+            publicationTypes: ['Randomized Controlled Trial']
+          }
+        ],
+        {
+          p: 'adultes présentant une diverticulite aiguë non compliquée',
+          i: 'antibiothérapie',
+          c: 'prise en charge sans antibiotique',
+          o: 'complications, chirurgie et récidives',
+          not: ''
+        },
+        undefined,
+        {
+          activePico: { p: true, i: true, c: false, o: false }
+        }
+      );
+
+      // Cas B : Comparateur actif nommé — "activité physique supervisée"
+      clearAiScreeningCache();
+      await aiScreenBatchArticles(
+        [
+          {
+            id: 'pmid:41000999',
+            pmid: '41000999',
+            title: 'Cognitive behavioral therapy versus supervised exercise in chronic low back pain',
+            abstract: 'Randomized controlled trial comparing CBT with supervised exercise.',
+            publicationTypes: ['Randomized Controlled Trial']
+          }
+        ],
+        {
+          p: 'adultes présentant une lombalgie chronique',
+          i: 'thérapie cognitivo-comportementale',
+          c: 'activité physique supervisée',
+          o: 'douleur et incapacité fonctionnelle',
+          not: ''
+        },
+        undefined,
+        {
+          activePico: { p: true, i: true, c: false, o: false }
+        }
+      );
+
+      expect(capturedSystems).toHaveLength(2);
+
+      // Prompt Cas A (abstention) : ligne C dédiée + aucune mention "Comparateur actif OBLIGATOIRE" ni "placebo seul"
+      const standSystem = capturedSystems[0];
+      expect(standSystem).toContain(
+        '- Comparateur passif / abstention (C) : "prise en charge sans antibiotique"'
+      );
+      expect(standSystem).toContain(
+        "un bras placebo ou sham constitue la forme aveuglée standard d'une prise en charge sans I et satisfait pleinement le comparateur C"
+      );
+      expect(standSystem).toContain(
+        'ne JAMAIS exclure pour "comparator" un essai I vs placebo ou I vs sham'
+      );
+      expect(standSystem).toContain(
+        'exclure avec "comparator" tout essai comparant uniquement deux modalités de I (I vs I'
+      );
+      expect(standSystem).not.toContain('Comparateur actif OBLIGATOIRE (C)');
+      expect(standSystem).not.toContain('comparateur placebo seul');
+
+      // Prompt Cas B (comparateur actif) : Comparateur actif OBLIGATOIRE, sans l'équivalence placebo
+      const activeSystem = capturedSystems[1];
+      expect(activeSystem).toContain(
+        '- Comparateur actif OBLIGATOIRE (C) : "activité physique supervisée"'
+      );
+      expect(activeSystem).not.toContain(
+        "un bras placebo ou sham constitue la forme aveuglée standard d'une prise en charge sans I"
+      );
     });
   });
 

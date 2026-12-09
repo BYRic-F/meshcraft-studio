@@ -932,13 +932,13 @@ export function stripIatrogenicTermsFromOutcome(rawOutcome: string): string {
 }
 
 const LEADING_NEGATIVE_COMPARATOR_RE =
-  /^(?:pas\s+d(?:['’]|e\s+)|sans\s+|absence\s+d(?:['’]|e\s+)|aucun(?:e)?\s+|no\s+|without\s+)/i;
+  /^(?:(?:prise\s+en\s+charge|strat[ée]gie|traitement(?:\s+conservateur)?|approche|suivi|management|strategy|care|treatment|conservative\s+(?:management|care|treatment))\s+)?(?:pas\s+d(?:['’]|e\s+)|sans\s+|absence\s+d(?:['’]|e\s+)|aucun(?:e)?\s+|no\s+|without\s+|non[\s-]+(?:antibiotic|drug|pharmacolog\w*)\b)/i;
 
 const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
   /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of|avec|with|plus)\b|[()]/i;
 
 const PASSIVE_SINGLE_CLAUSE_RE =
-  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+(?:th[ée]rapeutique|hormonale|m[ée]dicamenteuse))?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel)|suivi\s+(?:habituel|usuel|standard|courant)|surveillance\s+(?:simple|active|usuelle|habituelle)|active\s+surveillance|watchful\s+waiting|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
+  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+(?:th[ée]rapeutique|hormonale|m[ée]dicamenteuse))?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle|conservatrice|symptomatique|expectative)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel|conservateur|symptomatique)|suivi\s+(?:habituel|usuel|standard|courant)|surveillance\s+(?:simple|active|usuelle|habituelle)|observation(?:\s+(?:simple|clinique|seule))?|active\s+surveillance|watchful\s+waiting|conservative\s+(?:management|care|treatment|approach|strategy)|expectant\s+management|supportive\s+care(?:\s+(?:alone|only))?|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
 
 function extractOuterParentheticalParts(
   clause: string
@@ -3105,9 +3105,20 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
     }
 
     if (queryOmittedClinicalAxes.length > 0) {
+      const incompatibilityExamples: string[] = [];
+      if (queryOmittedClinicalAxes.includes('C')) {
+        incompatibilityExamples.push(
+          'comparateur placebo seul ou autre bras incompatible au lieu du comparateur actif C -> exclusionCategory "comparator"'
+        );
+      }
+      if (queryOmittedClinicalAxes.includes('O')) {
+        incompatibilityExamples.push(
+          'critère de jugement exclusivement hors périmètre -> exclusionCategory "outcome"'
+        );
+      }
       contextLines.push(
         `- Axes retirés du AND de l'équation électronique pour la sensibilité mais ACTIFS dans le protocole clinique au dépouillement : ${queryOmittedClinicalAxes.join(', ')}`,
-        `  -> DIRECTIVE IMPÉRATIVE : ces critères restent pleinement exigibles à la sélection ! En cas d'incompatibilité manifeste établie dans le résumé (ex. comparateur placebo seul ou autre bras incompatible au lieu du comparateur actif C -> exclusionCategory "comparator" ; ou critère de jugement exclusivement hors périmètre -> exclusionCategory "outcome"), classer en "excluded". En cas de simple non-mention dans le résumé, appliquer la prudence Cochrane ("maybe").`
+        `  -> DIRECTIVE IMPÉRATIVE : ces critères restent pleinement exigibles à la sélection ! En cas d'incompatibilité manifeste établie dans le résumé (ex. ${incompatibilityExamples.join(' ; ')}), classer en "excluded". En cas de simple non-mention dans le résumé, appliquer la prudence Cochrane ("maybe").`
       );
     }
     if (nonDiscriminantAxes.length > 0) {
@@ -3127,13 +3138,17 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
       : '';
 
   const cleanComparatorForHeader = (pico.c || '').trim();
+  const hasPassiveNamedComparator =
+    cleanComparatorForHeader.length > 0 && isPassiveComparatorConcept(cleanComparatorForHeader);
   const hasMandatoryActiveComparator =
-    cleanComparatorForHeader.length > 0 && !isPassiveComparatorConcept(cleanComparatorForHeader);
+    cleanComparatorForHeader.length > 0 && !hasPassiveNamedComparator;
   const cleanOutcomeForHeader = (pico.o || '').trim();
 
   const comparatorHeaderLine = hasMandatoryActiveComparator
     ? `- Comparateur actif OBLIGATOIRE (C) : ${JSON.stringify(cleanComparatorForHeader)} — exigible au dépouillement (exclure avec "comparator" si l'étude compare I uniquement à placebo, sans traitement ou autre classe active sans bras C ; "maybe" uniquement si le comparateur n'est pas précisé)`
-    : `- Comparateur (C) : ${JSON.stringify(cleanComparatorForHeader || 'Non spécifié')}`;
+    : hasPassiveNamedComparator
+      ? `- Comparateur passif / abstention (C) : ${JSON.stringify(cleanComparatorForHeader)} — un bras placebo ou sham constitue la forme aveuglée standard d'une prise en charge sans I et satisfait pleinement le comparateur C (ne JAMAIS exclure pour "comparator" un essai I vs placebo ou I vs sham) ; en revanche, exclure avec "comparator" tout essai comparant uniquement deux modalités de I (I vs I : doses, durées ou voies d'administration) sans bras sans-I / observation / placebo.`
+      : `- Comparateur (C) : "Non spécifié"`;
 
   const outcomeHeaderLine = cleanOutcomeForHeader
     ? `- Critère de jugement cible (O) : ${JSON.stringify(cleanOutcomeForHeader)} — exigible au dépouillement ("included" exige qu'au moins un critère O ou une composante directe de O soit évalué dans les RÉSULTATS, pas seulement cité en Background ; "maybe" si O n'est pas détaillé ou si seuls des biomarqueurs intermédiaires sont rapportés ; "excluded" avec "outcome" si le résumé porte exclusivement sur un critère/objectif sans rapport avec O)`
