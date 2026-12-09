@@ -495,26 +495,35 @@ export function generateThesisMethodologyText(
     databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens ${booleanOpsFr}.${remainingNote}`;
   }
 
-  // Filtrage strict de NOT selon settings.activePico ;
-  // les axes C et O renseignés restent conservés dans le protocole clinique (Sections A & B)
-  // même s'ils ne sont pas intersectés par AND dans l'équation électronique (Cochrane/PRESS).
+  // Tous les axes cliniques renseignés (P, I, C, O, NOT) restent conservés dans le protocole
+  // clinique (Sections A & B) même s'ils ne sont pas intersectés par AND / exclus par NOT
+  // dans l'équation électronique (Cochrane/PRESS).
   const isPActive = settings?.activePico ? Boolean(settings.activePico.p) : true;
   const isIActive = settings?.activePico ? Boolean(settings.activePico.i) : true;
   const isCActive = settings?.activePico ? Boolean(settings.activePico.c) : true;
   const isOActive = settings?.activePico ? Boolean(settings.activePico.o) : true;
   const isNotActive = settings?.activePico ? Boolean(settings.activePico.not) : true;
 
-  const effectiveP = isPActive ? (pico.p || '').trim() : '';
+  const effectiveP = (pico.p || '').trim();
+  const isPopulationOmittedFromQuery = !isPActive && effectiveP.length > 0;
   const effectiveI = isIActive ? (pico.i || '').trim() : '';
   const rawC = (pico.c || '').trim();
   const effectiveC = rawC && !isExplicitNoComparatorText(rawC) ? rawC : '';
   const isComparatorOmittedFromQuery = !isCActive && effectiveC.length > 0;
   const effectiveO = (pico.o || '').trim();
   const isOutcomeOmittedFromQuery = !isOActive && effectiveO.length > 0;
-  const effectiveNot = isNotActive ? (pico.not || '').trim() : '';
+  const effectiveNot = (pico.not || '').trim();
+  const isNotOmittedFromQuery = !isNotActive && effectiveNot.length > 0;
 
   const activeFilters = settings?.filters ?? [];
   const translationCaveatNotes: string[] = [];
+  if (isPopulationOmittedFromQuery) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Search recall optimization (Cochrane / PRESS): the Population axis (P) is not intersected with AND in the electronic search query in order to maximize sensitivity; population eligibility is evaluated during title/abstract and full-text screening.'
+        : '- Sensibilité de la requête (Cochrane / PRESS) : l\'axe Population (P) n\'est pas intersecté par AND dans l\'équation électronique afin de préserver la sensibilité ; la population reste évaluée lors du dépouillement titre/résumé et sur texte intégral.'
+    );
+  }
   if (isComparatorOmittedFromQuery) {
     translationCaveatNotes.push(
       isEn
@@ -527,6 +536,13 @@ export function generateThesisMethodologyText(
       isEn
         ? '- Search recall optimization (Cochrane / PRESS): the Outcome axis (O) is not intersected with AND in the electronic search query in order to maximize sensitivity; outcomes are evaluated during title/abstract and full-text screening.'
         : '- Sensibilité de la requête (Cochrane / PRESS) : l\'axe Critère de jugement (Outcome) n\'est pas intersecté par AND dans l\'équation électronique afin de préserver la sensibilité ; les critères de jugement sont évalués lors du dépouillement titre/résumé et sur texte intégral.'
+    );
+  }
+  if (isNotOmittedFromQuery) {
+    translationCaveatNotes.push(
+      isEn
+        ? '- Search recall optimization (Cochrane / PRESS): the Exclusion axis (NOT) is not excluded with NOT in the electronic search query in order to avoid dropping mixed or comparative studies; exclusion criteria are applied during title/abstract and full-text screening.'
+        : '- Sensibilité de la requête (Cochrane / PRESS) : l\'axe Exclusion (NOT) n\'est pas exclu par NOT dans l\'équation électronique afin d\'éviter la perte d\'études mixtes ou comparatives ; ces critères d\'exclusion sont appliqués lors du dépouillement titre/résumé et sur texte intégral.'
     );
   }
   if (embaseQuery && embaseQuery.trim().length > 0) {
@@ -678,10 +694,24 @@ export function generateThesisMethodologyText(
   const hasComparator = effectiveC.length > 0;
   const hasOutcome = effectiveO.length > 0;
   const hasLanguageRestriction = /\[(?:la|lang|language)\]/i.test(pubmedQuery || '');
-  const isRctOnly = activeFilters.includes('rct');
+  const isRctOnly = activeFilters.includes('rct') && !activeFilters.includes('systematic');
+  const isSystematicOnly = activeFilters.includes('systematic') && !activeFilters.includes('rct');
+  const isSystematicAndRct = activeFilters.includes('systematic') && activeFilters.includes('rct');
   const includeSystematic =
     activeFilters.includes('systematic') || (includedDesignCounts?.review ?? 0) > 0;
+  const hasRetainedPrimaryStudies =
+    (includedDesignCounts?.rct ?? 0) > 0 ||
+    (includedDesignCounts?.observational ?? 0) > 0;
 
+  const populationDisplay = effectiveP
+    ? isPopulationOmittedFromQuery
+      ? isEn
+        ? `${effectiveP} (evaluated at screening; not intersected with AND in the electronic query)`
+        : `${effectiveP} (évalué au dépouillement ; non intersecté par AND dans l'équation)`
+      : effectiveP
+    : isEn
+      ? 'Not specified'
+      : 'Non spécifiée';
   const comparatorDisplay = hasComparator
     ? effectiveC
     : isEn
@@ -696,6 +726,15 @@ export function generateThesisMethodologyText(
     : isEn
       ? 'Primary and secondary clinical outcomes'
       : 'Critère de jugement principal et secondaire';
+  const exclusionDisplay = effectiveNot
+    ? isNotOmittedFromQuery
+      ? isEn
+        ? `${effectiveNot} (evaluated at screening; not excluded with NOT in the electronic query)`
+        : `${effectiveNot} (évalué au dépouillement ; non exclu par NOT dans l'équation)`
+      : effectiveNot
+    : isEn
+      ? 'No active clinical exclusion criterion'
+      : 'Aucun critère clinique actif spécifique';
   const lowerFirstIfNotAcronym = (val: string): string => {
     const trimmed = val.trim();
     if (!trimmed) return trimmed;
@@ -733,16 +772,24 @@ export function generateThesisMethodologyText(
       : `${formatPopulationClauseFr(effectiveP)}, quel est l'effet ou l'association de ${effectiveI || "l'intervention ou l'exposition"}${hasOutcome ? ` sur ${effectiveO}` : ''} ?`;
 
   const studyDesignInclusionLine = isEn
-    ? isRctOnly
-      ? 'Randomized controlled trials (RCTs) matching the PICO/PECO framing defined above'
-      : isPeco
-        ? 'Non-randomized observational / etiological studies matching the PECO framing defined above'
-        : 'Original clinical studies matching the PICO/PECO framing defined above (controlled trials, cohorts, or comparative studies)'
-    : isRctOnly
-      ? 'Études cliniques contrôlées randomisées (ECR) répondant au cadrage PICO/PECO défini ci-dessus'
-      : isPeco
-        ? 'Études observationnelles / étiologiques non randomisées répondant au cadrage PECO défini ci-dessus'
-        : 'Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)';
+    ? isSystematicOnly
+      ? 'Systematic reviews and meta-analyses matching the PICO/PECO framing defined above'
+      : isSystematicAndRct
+        ? 'Randomized controlled trials (RCTs), systematic reviews, and meta-analyses matching the PICO/PECO framing defined above'
+        : isRctOnly
+          ? 'Randomized controlled trials (RCTs) matching the PICO/PECO framing defined above'
+          : isPeco
+            ? 'Non-randomized observational / etiological studies matching the PECO framing defined above'
+            : 'Original clinical studies matching the PICO/PECO framing defined above (controlled trials, cohorts, or comparative studies)'
+    : isSystematicOnly
+      ? 'Revues systématiques et méta-analyses répondant au cadrage PICO/PECO défini ci-dessus'
+      : isSystematicAndRct
+        ? 'Essais contrôlés randomisés (ECR), revues systématiques et méta-analyses répondant au cadrage PICO/PECO défini ci-dessus'
+        : isRctOnly
+          ? 'Études cliniques contrôlées randomisées (ECR) répondant au cadrage PICO/PECO défini ci-dessus'
+          : isPeco
+            ? 'Études observationnelles / étiologiques non randomisées répondant au cadrage PECO défini ci-dessus'
+            : 'Études cliniques originales répondant au cadrage PICO/PECO défini ci-dessus (essais contrôlés, cohortes ou études comparatives selon la question clinique)';
 
   const languageEligibilityLine = isEn
     ? hasLanguageRestriction
@@ -758,62 +805,82 @@ export function generateThesisMethodologyText(
       '• Preparatory title/abstract screening indicator (MeSHcraft Studio): harmonized 5-domain pre-appraisal (D1–D5) — selection/randomization, deviations/blinding, missing data, outcome measurement, selective reporting — designed solely as a preparatory triage aid prior to independent full-text adjudication by human reviewers.',
       '• Non-RCT formats (systematic reviews requiring AMSTAR 2, narrative reviews, editorials, guidelines, and trial registries without results) are deterministically short-circuited outside the RoB 2 randomized-trial grid.'
     );
-    if (isPeco) {
-      if (isRctOnly) {
-        robSectionLines.push(
-          '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
-        );
-      }
-      robSectionLines.push(
-        '• Definitive full-text appraisal for observational / exposure studies: ROBINS-E / ROBINS-I assessment will be confirmed on full text by independent dual human review.'
-      );
-    } else if (isRctOnly) {
-      robSectionLines.push(
-        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
-      );
-    } else {
-      robSectionLines.push(
-        '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.',
-        '• Definitive full-text appraisal for non-randomized studies: ROBINS-I assessment will be confirmed on full text by independent dual human review.'
-      );
-    }
-    if (includeSystematic) {
+    if (isSystematicOnly && !hasRetainedPrimaryStudies) {
       robSectionLines.push(
         '• Definitive full-text appraisal for systematic reviews: AMSTAR 2 checklist assessment will be confirmed on full text by independent dual human review.'
       );
+    } else {
+      if (isPeco) {
+        if (isRctOnly || isSystematicAndRct) {
+          robSectionLines.push(
+            '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
+          );
+        }
+        robSectionLines.push(
+          '• Definitive full-text appraisal for observational / exposure studies: ROBINS-E / ROBINS-I assessment will be confirmed on full text by independent dual human review.'
+        );
+      } else if (isRctOnly || isSystematicAndRct) {
+        robSectionLines.push(
+          '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.'
+        );
+      } else {
+        robSectionLines.push(
+          '• Definitive full-text appraisal for RCTs: Cochrane RoB 2 (5 domains) assessment will be confirmed on full text by independent dual human review.',
+          '• Definitive full-text appraisal for non-randomized studies: ROBINS-I assessment will be confirmed on full text by independent dual human review.'
+        );
+      }
+      if (includeSystematic) {
+        robSectionLines.push(
+          '• Definitive full-text appraisal for systematic reviews: AMSTAR 2 checklist assessment will be confirmed on full text by independent dual human review.'
+        );
+      }
     }
   } else {
     robSectionLines.push(
       '• Pré-repérage indicatif sur titre/résumé (MeSHcraft Studio) : pré-évaluation harmonisée en 5 domaines (D1–D5 : sélection/randomisation, déviations/insu, données manquantes, mesure du critère de jugement, sélection du résultat rapporté), conçue uniquement comme aide préparatoire avant l\'adjudication définitive sur texte intégral par des relecteurs humains indépendants.',
       '• Court-circuit hors grille RoB 2 : les revues systématiques (relevant d\'AMSTAR 2), les revues narratives, éditoriaux, recommandations (`other`) et registres d\'essais sans résultats sont exclus de manière déterministe de la grille RoB 2 dédiée aux essais randomisés.'
     );
-    if (isPeco) {
-      if (isRctOnly) {
-        robSectionLines.push(
-          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
-        );
-      }
-      robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les études observationnelles / d\'exposition : l\'évaluation selon l\'outil ROBINS-E / ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
-      );
-    } else if (isRctOnly) {
-      robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
-      );
-    } else {
-      robSectionLines.push(
-        '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.',
-        '• Adjudication définitive sur texte intégral pour les études non randomisées : l\'évaluation selon l\'outil ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
-      );
-    }
-    if (includeSystematic) {
+    if (isSystematicOnly && !hasRetainedPrimaryStudies) {
       robSectionLines.push(
         '• Adjudication définitive sur texte intégral pour les revues systématiques : l\'évaluation selon la grille AMSTAR 2 devra être confirmée sur texte intégral par double lecture humaine indépendante.'
       );
+    } else {
+      if (isPeco) {
+        if (isRctOnly || isSystematicAndRct) {
+          robSectionLines.push(
+            '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+          );
+        }
+        robSectionLines.push(
+          '• Adjudication définitive sur texte intégral pour les études observationnelles / d\'exposition : l\'évaluation selon l\'outil ROBINS-E / ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+        );
+      } else if (isRctOnly || isSystematicAndRct) {
+        robSectionLines.push(
+          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+        );
+      } else {
+        robSectionLines.push(
+          '• Adjudication définitive sur texte intégral pour les essais contrôlés randomisés : l\'évaluation selon l\'outil Cochrane RoB 2 (5 domaines) devra être confirmée sur texte intégral par double lecture humaine indépendante.',
+          '• Adjudication définitive sur texte intégral pour les études non randomisées : l\'évaluation selon l\'outil ROBINS-I devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+        );
+      }
+      if (includeSystematic) {
+        robSectionLines.push(
+          '• Adjudication définitive sur texte intégral pour les revues systématiques : l\'évaluation selon la grille AMSTAR 2 devra être confirmée sur texte intégral par double lecture humaine indépendante.'
+        );
+      }
     }
   }
 
   const hasFullTextAdjudication = prisma.eligibility.fullTextExcluded > 0;
+  const preselectedLabelFr =
+    prisma.included.studiesIncluded === 1
+      ? 'référence présélectionnée'
+      : 'références présélectionnées';
+  const preselectedLabelEn =
+    prisma.included.studiesIncluded === 1
+      ? 'record preselected'
+      : 'records preselected';
   const sectionDEligibilityAndInclusionEn = hasFullTextAdjudication
     ? `4. Full-text eligibility:
    - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment
@@ -825,7 +892,7 @@ export function generateThesisMethodologyText(
    - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} records retained after title/abstract screening for full-text eligibility (including ${pendingFullText.toLocaleString(numLocale)} pending full-text verification — Maybe)
    - 0 full-text reports excluded (full-text adjudication pending)
 5. Title/abstract preselection prior to full-text reading:
-   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} records preselected on title/abstract prior to full-text reading and potential consolidation of multiple reports of the same trial`;
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} ${preselectedLabelEn} on title/abstract prior to full-text reading and potential consolidation of multiple reports of the same trial`;
 
   const sectionDEligibilityAndInclusionFr = hasFullTextAdjudication
     ? `4. Éligibilité sur texte intégral :
@@ -838,7 +905,7 @@ export function generateThesisMethodologyText(
    - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} références retenues après titre/résumé pour éligibilité sur texte intégral (dont ${pendingFullText.toLocaleString(numLocale)} en attente de vérification — À vérifier)
    - 0 texte intégral exclu (adjudication sur texte intégral à compléter)
 5. Présélection sur titre/résumé avant lecture intégrale :
-   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} références présélectionnées sur titre/résumé avant lecture intégrale et regroupement éventuel des rapports multiples d'un même essai`;
+   - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} ${preselectedLabelFr} sur titre/résumé avant lecture intégrale et regroupement éventuel des rapports multiples d'un même essai`;
 
   const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
 
@@ -851,11 +918,11 @@ Date generated: ${dateStr}${prosperoHeaderLine}
 
 A. CLINICAL FRAMING AND RESEARCH QUESTION (PICO / PECO MODEL)
 ------------------------------------------------------------------------
-• Population (P)                  : ${effectiveP || 'Not specified'}
+• Population (P)                  : ${populationDisplay}
 • Intervention / Exposure (I/E)   : ${effectiveI || 'Not specified'}
 • Comparator (C)                  : ${comparatorDisplay}
 • Outcome (O)                     : ${outcomeDisplay}
-• Exclusion (NOT)                 : ${effectiveNot || 'No active clinical exclusion criterion'}${prosperoSectionALine}
+• Exclusion (NOT)                 : ${exclusionDisplay}${prosperoSectionALine}
 
 Research question:
 "${researchQuestionText}"
@@ -915,11 +982,11 @@ Date de réalisation : ${dateStr}${prosperoHeaderLine}
 
 A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)
 ------------------------------------------------------------------------
-• Population (P)                  : ${effectiveP || 'Non spécifiée'}
+• Population (P)                  : ${populationDisplay}
 • Intervention / Exposition (I/E) : ${effectiveI || 'Non spécifiée'}
 • Comparateur (C)                 : ${comparatorDisplay}
 • Outcome (O)                     : ${outcomeDisplay}
-• Exclusion (NOT)                 : ${effectiveNot || 'Aucun critère clinique actif spécifique'}${prosperoSectionALine}
+• Exclusion (NOT)                 : ${exclusionDisplay}${prosperoSectionALine}
 
 Question de recherche formulée :
 "${researchQuestionText}"

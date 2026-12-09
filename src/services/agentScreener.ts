@@ -8,6 +8,7 @@
 import {
   aiScreenBatchArticles,
   allowsSecondaryLiterature,
+  isSystematicOnlyScreening,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
   ScreeningContext,
@@ -270,19 +271,29 @@ export function applyScreeningPrecautionGuardrail(
     .map((pt) => pt.trim().toLowerCase())
     .filter(Boolean);
 
+  const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
+    EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
+  );
+  const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
+    PRIMARY_STUDY_PUBTYPE_SET.has(pt)
+  );
+
   if (!allowsSecondaryLiterature(screeningContext)) {
-    const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
-      EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
-    );
-    const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
-      PRIMARY_STUDY_PUBTYPE_SET.has(pt)
-    );
     if (hasExplicitSecondarySynthesis && !hasPrimaryStudyType) {
       return {
         status: 'excluded',
         exclusionCategory: 'study_design',
         evidenceSnippet:
           'Revue systématique / méta-analyse / NMA exclue en revue d\'études primaires (utile pour recoupement bibliographique / snowballing).'
+      };
+    }
+  } else if (isSystematicOnlyScreening(screeningContext)) {
+    if (hasPrimaryStudyType && !hasExplicitSecondarySynthesis) {
+      return {
+        status: 'excluded',
+        exclusionCategory: 'study_design',
+        evidenceSnippet:
+          'Étude primaire isolée exclue en mode Revues systématiques / Méta-analyses exclusif.'
       };
     }
   }

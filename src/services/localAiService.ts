@@ -1547,6 +1547,7 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
      * "ok" : critère méthodologique validé.
      * "info" : toute remarque de dépouillement / vigilance au screening ou suggestion facultative.
      * "warning" : UNIQUEMENT un défaut objectif et corrigible dans l'équation (concept clinique majeur ou DCI explicite manquant, bruit massif sur une troncature ambiguë, opérateur NOT destructif sur études mixtes, formule chimique IUPAC brute en [tiab]).
+   - FILTRES MÉTHODOLOGIQUES DE TYPE DE PUBLICATION ([pt]) HORS PÉRIMÈTRE D'AFFINAGE : les filtres méthodologiques de type de publication sélectionnés par l'utilisateur à l'Étape 1 ("Randomized Controlled Trial"[pt], "Systematic Review"[pt], "Meta-Analysis"[pt]) relèvent d'un choix de périmètre utilisateur hors périmètre d'affinage automatique de l'AST. Toute remarque sur leur sensibilité vis-à-vis des notices récentes / In-Process non encore indexées [pt] doit impérativement être classée exclusivement en "info", JAMAIS en "warning" ni en « warning antérieur non résolu ».
 
 7. INTERDICTION STRICTE D'HALLUCINER DES DESCRIPTEURS [Mesh] (Conformité NLM / HeTOP) :
    - Ne cite et ne recommande JAMAIS une chaîne '...'[Mesh] ou "..."[Mesh] comme descripteur NLM existant à ajouter si elle ne figure PAS dans la liste des descripteurs MeSH validés fournis dans le contexte, ou si le terme figure dans les échecs de résolution (0 résultat NLM).
@@ -2643,6 +2644,26 @@ export function allowsSecondaryLiterature(screeningContext?: ScreeningContext): 
   return false;
 }
 
+/**
+ * Détermine si le filtre `systematic` est actif de manière exclusive (sans filtre `rct`
+ * ni filtre observationnel) : la revue cible alors uniquement des revues systématiques
+ * et méta-analyses (excluant les études primaires isolées).
+ */
+export function isSystematicOnlyScreening(screeningContext?: ScreeningContext): boolean {
+  if (!screeningContext) return false;
+  const normalizedFilters = (screeningContext.activeFilters ?? [])
+    .map((f) => f.trim().toLowerCase())
+    .filter(Boolean);
+  if (!normalizedFilters.includes('systematic')) {
+    return false;
+  }
+  const hasRct = normalizedFilters.includes('rct');
+  const hasObservational = normalizedFilters.some((f) =>
+    ['observational', 'cohort', 'case_control', 'epidemiologic'].includes(f)
+  );
+  return !hasRct && !hasObservational;
+}
+
 const STRUCTURED_SECTION_HEADING_RE =
   /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
 
@@ -2969,6 +2990,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
    - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).
    - Ne JAMAIS classer en "included" une étude qui compare l'intervention I uniquement à un placebo, à l'absence de traitement ou à une autre classe active lorsqu'un comparateur actif spécifique (C) est exigé, ni une étude centrée exclusivement sur un événement/objectif hors du critère de jugement cible (O).
    - Essais contrôlés randomisés multi-bras (≥ 3 bras) : un essai comportant un bras Intervention (I) éligible et un bras Comparateur (C) éligible distincts reste éligible — ne JAMAIS l'exclure du seul fait de la présence d'un 3e bras supplémentaire.
+   - Comparateur abstention / absence de traitement / prise en charge conservatrice (ex. « sans antibiotique », « observation ») : un essai contrôlé contre placebo ou sham (contrôle passif aveuglé) reste pleinement éligible — ne JAMAIS l'exclure pour motif "comparator".
    - Lorsqu'un résumé présente des résultats cliniques pertinents concordant avec tous les critères PICO/PECO exigibles sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - PRINCIPE DE PRÉCAUTION STRICT : en cas de doute ou d'ambiguïté dans le titre/résumé sur un critère PICO/PECO ou sur un bras comparateur, classer impérativement en "maybe" (JAMAIS en "excluded").
@@ -2984,6 +3006,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
      * bithérapie ou association confondue (exclusionCategory "intervention" ou "comparator") : une association fixe ou bithérapie ajoutant une autre classe thérapeutique dans un seul bras (ex. SGLT2i + DPP-4i vs SU, sans bras SGLT2i seul) est non conforme -> exclure, sauf si l'essai comporte un bras I pur distinct ;
      * traitement de fond ≠ comparateur (exclusionCategory "comparator") : un médicament présent uniquement comme traitement de fond commun aux deux bras (ex. "on metformin + sulfonylurea", "added to SU", ou schéma d'ajout I + C vs C alors que le PICO évalue I vs C) ne valide PAS le comparateur C -> exclure avec exclusionCategory "comparator" ;
      * comparateur incompatible (exclusionCategory "comparator") : lorsque C spécifie un comparateur actif nommé (ex. une classe pharmacologique ou molécule précise), exclure toute étude qui compare I uniquement à un placebo, à l'absence de traitement ou à une autre classe active distincte sans bras C (même si C a été retiré de l'équation booléenne pour préserver la sensibilité) ;
+     * comparaison intra-intervention I vs I (exclusionCategory "comparator") : exclure toute étude comparant uniquement deux schémas, doses, durées ou voies d'administration de la même intervention I (ex. antibiotique IV vs oral, 1 jour vs 4 jours) sans bras contrôle / abstention / placebo / comparateur C distinct ;
      * critère de jugement incompatible (exclusionCategory "outcome") : lorsque O précise un événement ou objectif clinique ciblé, exclure toute étude dont le résumé rapporte exclusivement un autre type d'événement, de mécanisme ou d'objectif sans rapport avec O (ex. pharmacovigilance thrombotique pure ou procédure endoscopique thérapeutique sans évaluation du critère préventif O) ;
      * plan d'étude inéligible sans données originales ni résultats exploitables (exclusionCategory "study_design") : classer SYSTÉMATIQUEMENT en "excluded" (jamais en "included" ni "maybe") les protocoles d'essais sans résultats publiés ("Study protocol", "Rationale and design for...", "Trial design", "Baseline characteristics" sans résultats comparatifs), les enregistrements ClinicalTrials/ICTRP seuls, les revues narratives de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai (y compris sur une question observationnelle PECO), les commentaires/opinions/éditoriaux/lettres/recommandations/errata et les cas cliniques isolés hors série. Ne JAMAIS classer une revue narrative, un protocole sans résultats, un éditorial ou une recommandation en "included".
 
@@ -3026,7 +3049,12 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
     new Set((screeningContext?.activeFilters || []).map((f) => f.trim().toLowerCase()).filter(Boolean))
   );
   const secondaryLiteratureAllowed = allowsSecondaryLiterature(screeningContext);
-  if (secondaryLiteratureAllowed) {
+  const systematicOnlyMode = isSystematicOnlyScreening(screeningContext);
+  if (systematicOnlyMode) {
+    contextLines.push(
+      `- Littérature secondaire autorisée (filtre Revues systématiques / Méta-analyses exclusif actif) : cette revue cible EXCLUSIVEMENT des revues systématiques, méta-analyses et méta-analyses en réseau (NMA) pertinentes portant sur le PICO (statut "included"). Exclure impérativement (status "excluded", exclusionCategory "study_design") toute étude primaire isolée (ECR, cohorte, étude cas-témoins, étude transversale, série de cas) ainsi que les revues narratives sans méthode systématique.`
+    );
+  } else if (secondaryLiteratureAllowed) {
     contextLines.push(
       `- Littérature secondaire autorisée (filtre Revues systématiques / Méta-analyses ou revue parapluie actif) : les revues systématiques, méta-analyses et méta-analyses en réseau (NMA) pertinentes portant sur le PICO sont éligibles au statut "included". Les revues narratives sans méthode systématique restent exclues.`
     );
@@ -3887,7 +3915,8 @@ CLASSIFICATION DU PLAN D'ÉTUDE ("studyDesign") :
 - Réserver strictement "other" aux revues narratives, éditoriaux, lettres, commentaires ou recommandations cliniques (ne JAMAIS classer en "other" un essai phase II, une étude de faisabilité ou une cohorte rétrospective).
 
 EXIGENCE DE JUSTIFICATION & CONTRAT DE SORTIE JSON :
-- Dans "justification", rédige exactement 1 phrase concise en français académique strict (utiliser le terme exact « dissimulation d'allocation », sans anglicismes ni adjectifs familiers) citant exclusivement les éléments factuels présents dans le résumé (ou précisant les domaines non documentés).
+- Dans "justification", rédige exactement 1 phrase concise en français académique strict (utiliser le terme exact « dissimulation d'allocation » exclusivement pour les ECR "rct" / RoB 2, sans anglicismes ni adjectifs familiers) citant exclusivement les éléments factuels présents dans le résumé (ou précisant les domaines non documentés).
+- Adaptation lexicale obligatoire pour les études observationnelles ("studyDesign": "observational", grilles ROBINS-I / JBI) : INTERDICTION stricte d'employer le vocabulaire propre aux ECR (« dissimulation d'allocation », « génération de séquence », « randomisation », « insu des participants ») ; utiliser exclusivement le vocabulaire observationnel adapté (facteurs de confusion, biais de sélection, classification/mesure de l'exposition et du critère de jugement, pertes de suivi / données manquantes).
 - Recopie exactement l'"idLot" ("1", "2", ...) dans le champ "pmid" de chaque objet de résultat.
 - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma { "results": [ { "pmid": "1", "studyDesign": "rct", "d1": "moderate", "d2": "moderate", "d3": "moderate", "d4": "low", "d5": "moderate", "justification": "..." } ] }.
 

@@ -494,11 +494,17 @@ export function buildDeterministicProsperoData(
 
   const filters = settings?.filters ?? [];
   const isPeco = isPecoExposureReview(settings);
-  const studyDesignCheckboxes: string[] = filters.includes('rct')
-    ? ['Randomised studies']
-    : isPeco
-      ? ['Non-randomised studies']
-      : ['Randomised studies', 'Non-randomised studies'];
+  const isSystematicOnly = filters.includes('systematic') && !filters.includes('rct');
+  const isUmbrellaReview = isSystematicOnly && !isPeco;
+  const studyDesignCheckboxes: string[] = isUmbrellaReview
+    ? ['Systematic reviews and meta-analyses']
+    : filters.includes('rct') && filters.includes('systematic')
+      ? ['Randomised studies', 'Systematic reviews and meta-analyses']
+      : filters.includes('rct')
+        ? ['Randomised studies']
+        : isPeco
+          ? ['Non-randomised studies']
+          : ['Randomised studies', 'Non-randomised studies'];
 
   const activeQueryConditionTags = extractValidatedDescriptorsFromBlocks(blocks, 'P', parityOpts);
   const activeQueryInterventionTags = extractValidatedDescriptorsFromBlocks(blocks, 'I', parityOpts);
@@ -598,18 +604,22 @@ export function buildDeterministicProsperoData(
     `Records retrieved from ${sourcesNarrative} will be imported and deduplicated deterministically (by DOI, PMID, database identifiers, and normalized title). Title and abstract screening will be supported by an AI-assisted pre-screening tool (MeSHcraft Studio) paired with independent human review; full-text eligibility assessment and final inclusion decisions will be made independently by at least two human reviewers, with disagreements resolved by discussion or a third reviewer [to be confirmed by the review team].`;
 
   const robTools: string[] = [];
-  if (isPeco) {
-    if (filters.includes('rct')) {
-      robTools.push('Cochrane RoB-2');
-    }
-    robTools.push('ROBINS-E / ROBINS-I');
-  } else if (filters.includes('rct')) {
-    robTools.push('Cochrane RoB-2');
-  } else {
-    robTools.push('Cochrane RoB-2', 'ROBINS-I');
-  }
-  if (filters.includes('systematic')) {
+  if (isUmbrellaReview) {
     robTools.push('AMSTAR-2');
+  } else {
+    if (isPeco) {
+      if (filters.includes('rct')) {
+        robTools.push('Cochrane RoB-2');
+      }
+      robTools.push('ROBINS-E / ROBINS-I');
+    } else if (filters.includes('rct')) {
+      robTools.push('Cochrane RoB-2');
+    } else {
+      robTools.push('Cochrane RoB-2', 'ROBINS-I');
+    }
+    if (filters.includes('systematic')) {
+      robTools.push('AMSTAR-2');
+    }
   }
 
   const reportingBiasNote =
@@ -631,9 +641,11 @@ export function buildDeterministicProsperoData(
   return {
     sourceFingerprint,
     section1: {
-      reviewType: isPeco
-        ? 'Observational / Exposure (aetiology) systematic review (human participants)'
-        : 'Intervention review (standard systematic review, human participants)',
+      reviewType: isUmbrellaReview
+        ? 'Overview of reviews (umbrella review, human participants)'
+        : isPeco
+          ? 'Observational / Exposure (aetiology) systematic review (human participants)'
+          : 'Intervention review (standard systematic review, human participants)',
       country: 'France [To be completed if co-authors are based in other countries]',
       defaultConditionTags
     },

@@ -168,6 +168,12 @@ const FACTOR_XA_CLASS_SIGNAL_RE =
   /\b(?:inhibiteurs?\s+(?:directs?\s+)?du\s+facteur\s*xa|(?:direct\s+)?factor\s*xa\s+inhibitors?|anti[-\s]?xa)\b/i;
 const DIRECT_THROMBIN_CLASS_SIGNAL_RE =
   /\b(?:inhibiteurs?\s+directs?\s+de\s+la\s+thrombine|direct\s+thrombin\s+inhibitors?|antithrombins?)\b/i;
+const MULTI_ROUTE_CORTICOSTEROID_MESH_UIS = new Set<string>(['D000305', 'D005938']);
+const INHALED_CORTICOSTEROID_PHRASE_RE =
+  /\b(?:(?:cortico[ïi]des?|glucocortico[ïi]des?|corticost[ée]ro[ïi]des?|st[ée]ro[ïi]des?)\s+inhal[ée]s?|inhaled\s+(?:cortico|gluco)?steroids?)\b/i;
+const INHALED_CORTICOSTEROID_ACRONYM_RE = /\b(?:ics|csi)\b/i;
+const SYSTEMIC_CORTICOSTEROID_SIGNAL_RE =
+  /\b(?:(?:cortico[ïi]des?|glucocortico[ïi]des?|corticost[ée]ro[ïi]des?)\s+(?:syst[ée]miques?|oraux|orale|par\s+voie\s+orale)|(?:oral|systemic)\s+(?:cortico|gluco)?steroids?)\b/i;
 const CLASS_INTENT_TEXT_RE =
   /\b(?:inhibit\w*|antagonist\w*|agonist\w*|block\w*|bloc\w*|class[es]?|agents?|anticoagulants?|antiplatelets?|antiagr[eé]gants?|statin[es]?|aod|doac|noac|avk|vka|sglt2|dpp[-\s]?4|glp[-\s]?1|iec|ara2|arb|ppi|ipp|ssri|isrs|ains|nsaid)\b/i;
 
@@ -567,6 +573,7 @@ export function lookupPharmaClassesForBlockSync(
 ): readonly PharmaClassLookupResult[] {
   const results: PharmaClassLookupResult[] = [];
   const seenKeys = new Set<string>();
+  const routedMeshKeys = new Set<string>();
   const coveredAtc4s = new Set<string>();
 
   const addResult = (cls: PharmaClassLookupResult) => {
@@ -582,6 +589,21 @@ export function lookupPharmaClassesForBlockSync(
     }
   };
 
+  const routeHintSegments: string[] = [];
+  if (context?.axisText) routeHintSegments.push(context.axisText);
+  if (block.originalText) routeHintSegments.push(block.originalText);
+  if (block.descriptor) routeHintSegments.push(block.descriptor);
+  for (const et of block.entryTerms ?? []) {
+    routeHintSegments.push(et);
+  }
+  for (const g of block.structuredAxis?.groups ?? []) {
+    if (g.excludedByCochraneDefault) continue;
+    if (g.labelFr) routeHintSegments.push(g.labelFr);
+    if (g.conceptEn) routeHintSegments.push(g.conceptEn);
+    for (const ft of g.freeTermsEn) routeHintSegments.push(ft);
+  }
+  const routeHintRawText = routeHintSegments.join(' | ');
+
   // 1. Lookup direct par descripteurs MeSH Dxxxxxx présents sur le bloc
   for (const desc of block.descriptors || []) {
     const found = lookupPharmaClassByMeshIdSync(artifact, desc.meshId);
@@ -591,14 +613,45 @@ export function lookupPharmaClassesForBlockSync(
       ...(block.selectedQualifiers ?? [])
     ];
     if (
-      shouldOfferPharmaExpansionForClass(found, {
+      !shouldOfferPharmaExpansionForClass(found, {
         approach: context?.approach,
         axisText: context?.axisText ?? block.originalText ?? block.descriptor,
         descriptorQualifiers: qualifiers
       })
     ) {
-      addResult(found);
+      continue;
     }
+    if (MULTI_ROUTE_CORTICOSTEROID_MESH_UIS.has(found.meshUi.trim().toUpperCase())) {
+      const wantsInhaled =
+        hasUnnegatedRegexMatch(routeHintRawText, INHALED_CORTICOSTEROID_PHRASE_RE) ||
+        hasUnnegatedRegexMatch(routeHintRawText, INHALED_CORTICOSTEROID_ACRONYM_RE);
+      const wantsSystemic = hasUnnegatedRegexMatch(
+        routeHintRawText,
+        SYSTEMIC_CORTICOSTEROID_SIGNAL_RE
+      );
+      if (wantsInhaled || wantsSystemic) {
+        let routedAny = false;
+        if (wantsInhaled) {
+          const r03ba = lookupPharmaClassByAtc4Sync(artifact, 'R03BA');
+          if (r03ba) {
+            addResult(r03ba);
+            routedAny = true;
+          }
+        }
+        if (wantsSystemic) {
+          const h02ab = lookupPharmaClassByAtc4Sync(artifact, 'H02AB');
+          if (h02ab) {
+            addResult(h02ab);
+            routedAny = true;
+          }
+        }
+        if (routedAny) {
+          routedMeshKeys.add(found.meshUi.trim().toUpperCase());
+          continue;
+        }
+      }
+    }
+    addResult(found);
   }
 
   // 1b. Identifier les super-classes volontairement exclues (> 35 DCI, ex. D000900 Anti-Bacterial Agents)
@@ -655,7 +708,7 @@ export function lookupPharmaClassesForBlockSync(
     (block.descriptors || [])
       .filter((d) => {
         const k = normalizeMeshUiKey(d.meshId);
-        return Boolean(k && seenKeys.has(k));
+        return Boolean(k && (seenKeys.has(k) || routedMeshKeys.has(k)));
       })
       .map((d) => (d.descriptor || '').trim().toLowerCase())
   );
@@ -711,6 +764,12 @@ export function lookupPharmaClassesForBlockSync(
     if (DOAC_CLASS_SIGNAL_RE.test(combinedRawText)) {
       addIfAvailable('B01AF');
       addIfAvailable('B01AE');
+    }
+    if (hasUnnegatedRegexMatch(combinedRawText, INHALED_CORTICOSTEROID_PHRASE_RE)) {
+      addIfAvailable('R03BA');
+    }
+    if (hasUnnegatedRegexMatch(combinedRawText, SYSTEMIC_CORTICOSTEROID_SIGNAL_RE)) {
+      addIfAvailable('H02AB');
     }
 
     // 3b. Correspondance exacte de libellé officiel OMS ATC4 (FR ou EN) dans le texte du bloc,
