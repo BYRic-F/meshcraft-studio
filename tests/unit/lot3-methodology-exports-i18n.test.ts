@@ -223,7 +223,7 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
       expect(md).toContain('Comparator axis (C)');
       expect(md).toContain('Outcome axis (O)');
 
-      // PRISMA rapport : NOT désactivé absent ; C et O conservés dans le cadrage clinique + notes explicites en Section C
+      // PRISMA rapport : P, C, O et NOT renseignés conservés dans le cadrage clinique + notes explicites en Section C
       const summary = generatePrismaSummaryData({ count: 50 }, blocksWithCO, pico, undefined, undefined, 'fr');
       const thesisText = generateThesisMethodologyText(
         pico,
@@ -239,7 +239,10 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
         settingsDisabledCO
       );
 
-      expect(thesisText).not.toContain('Patients pédiatriques');
+      expect(thesisText).toContain(
+        "Patients pédiatriques (évalué au dépouillement ; non exclu par NOT dans l'équation)"
+      );
+      expect(thesisText).toContain("l'axe Exclusion (NOT) n'est pas exclu par NOT");
       expect(thesisText).toContain('Warfarine');
       expect(thesisText).toContain('AVC ischémique');
       expect(thesisText).toContain('Comparateur (C)');
