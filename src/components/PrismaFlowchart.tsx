@@ -145,7 +145,7 @@ export interface PrismaFlowchartProps {
   readonly hydratedForQuery?: string;
   readonly onCorpusLoadedForQuery?: (query: string) => void;
   readonly isActive?: boolean;
-  readonly wizardMode?: 'step3' | 'step4';
+  readonly wizardMode?: 'step3' | 'step4' | 'hidden';
   readonly onBackToStep2?: () => void;
   readonly onGoToStep4?: () => void;
   readonly onBackToStep3?: () => void;
@@ -262,6 +262,14 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
   if (reviewSessionId !== prevSessionId) {
     setPrevSessionId(reviewSessionId);
+    setStatusFilter('all');
+    setSourceFilter('all');
+    setSearchQuery('');
+    setCurrentPage(1);
+    setExpandedAbstracts({});
+    setStep4Tab('flowchart');
+    setStep4IncludeMaybe(false);
+    setStep4Page(1);
     setIsScreening(false);
     setScreeningProgress(null);
     setIsEvaluatingRob(false);
@@ -1214,6 +1222,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   // ============================================================================
   // VUE ÉTAPE 3 : SÉLECTION DES ÉTUDES (TRI SUR TITRES/RÉSUMÉS & PONT RAYYAN)
   // ============================================================================
+  if (wizardMode === 'hidden') {
+    return null;
+  }
+
   if (wizardMode === 'step3') {
     const numLocale = locale === 'en' ? 'en-US' : 'fr-FR';
     const partialBannerText = t.step3.partialPreviewBanner

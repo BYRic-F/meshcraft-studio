@@ -389,7 +389,7 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
     expect(rebuilt.pubmedQuery).toMatch(/\)\s*AND\s*\("Aged"\[Mesh\]/);
   });
 
-  it('Bug 1 (P0) : supprime l\'ancien ACTIVE_DRAFT_ID d\'IndexedDB et journalise l\'erreur si putRecord échoue hors quota', async () => {
+  it('P2-01 : préserve ACTIVE_DRAFT_ID sur disque et journalise l\'erreur si putRecord échoue sur erreur transitoire hors quota', async () => {
     const deletedKeys: string[] = [];
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -426,8 +426,8 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
                 onabort: null,
                 objectStore: () => ({
                   put: () => {
-                    tx.error = new Error('Simulated IDB DataCloneError');
-                    queueMicrotask(() => tx.onerror?.());
+                    tx.error = new Error('Simulated IDB AbortError');
+                    queueMicrotask(() => tx.onabort?.());
                   },
                   delete: (key: string) => {
                     deletedKeys.push(key);
@@ -456,7 +456,7 @@ describe('Service de persistance complète des revues (reviewStorageService)', (
       void _unused;
       const saved = await saveActiveDraft(draftPayload);
       expect(saved.id).toBe(ACTIVE_DRAFT_ID);
-      expect(deletedKeys).toContain(ACTIVE_DRAFT_ID);
+      expect(deletedKeys).not.toContain(ACTIVE_DRAFT_ID);
       expect(errorSpy).toHaveBeenCalled();
     } finally {
       Object.defineProperty(globalThis, 'indexedDB', {

@@ -294,7 +294,12 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
     expect(capturedPrompts[0]).toContain(samplePico.o);
-    expect(capturedPrompts[0]).toContain('(active in search query: false)');
+    expect(capturedPrompts[0]).toContain(
+      'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+    );
+    expect(capturedPrompts[0]).toContain(
+      'ACTIVE clinical protocol exclusion criterion — omitted from boolean NOT query for recall'
+    );
     expect(draftWithUncheckedO.fields.mainOutcomes).toContain('Heart failure hospitalizations - cardiovascular mortality');
     expect(draftWithUncheckedO.fields.mainOutcomes).not.toContain('\u2014');
     // Vérifie l'espace garanti avant '[' et le retrait du préfixe méta [Default: ...] sur context

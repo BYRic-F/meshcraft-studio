@@ -55,10 +55,83 @@ export function getUnspecifiedExclusionReasonLabel(locale: PrismaReportLocale = 
   return locale === 'en' ? 'Reason not specified' : 'Motif non précisé';
 }
 
+const CANONICAL_EXCLUSION_REASON_PAIRS: ReadonlyArray<{
+  readonly fr: string;
+  readonly en: string;
+  readonly aliases?: readonly string[];
+}> = [
+  {
+    fr: 'Population hors périmètre',
+    en: 'Out-of-scope population'
+  },
+  {
+    fr: 'Intervention / Exposition non conforme',
+    en: 'Non-eligible intervention / exposure'
+  },
+  {
+    fr: 'Comparateur non conforme',
+    en: 'Non-eligible comparator'
+  },
+  {
+    fr: 'Critère de jugement absent ou hors périmètre',
+    en: 'Target outcome not reported'
+  },
+  {
+    fr: "Plan d'étude ou type de publication hors protocole",
+    en: 'Study design or publication type outside protocol scope',
+    aliases: [
+      "Plan d'étude exclu (revue narrative, éditorial, protocole, cas isolé)",
+      'Excluded study design (narrative review, editorial, protocol, case report)'
+    ]
+  },
+  {
+    fr: 'Modèle préclinique (animal ou in vitro)',
+    en: 'Preclinical model (animal or in vitro)'
+  },
+  {
+    fr: "Autre motif d'exclusion",
+    en: 'Other exclusion reason'
+  },
+  {
+    fr: 'Motif non précisé',
+    en: 'Reason not specified'
+  }
+];
+
+function normalizeExclusionReasonKey(value: string): string {
+  return value.trim().replace(/[’']/g, "'").replace(/\s+/g, ' ').toLowerCase();
+}
+
+const EXCLUSION_REASON_LOOKUP: ReadonlyMap<string, { readonly fr: string; readonly en: string }> =
+  (() => {
+    const map = new Map<string, { readonly fr: string; readonly en: string }>();
+    for (const entry of CANONICAL_EXCLUSION_REASON_PAIRS) {
+      map.set(normalizeExclusionReasonKey(entry.fr), { fr: entry.fr, en: entry.en });
+      map.set(normalizeExclusionReasonKey(entry.en), { fr: entry.fr, en: entry.en });
+      for (const alias of entry.aliases ?? []) {
+        map.set(normalizeExclusionReasonKey(alias), { fr: entry.fr, en: entry.en });
+      }
+    }
+    return map;
+  })();
+
+export function localizeExclusionReasonLabel(
+  rawReason: string,
+  locale: PrismaReportLocale = 'fr'
+): string {
+  const trimmed = rawReason.trim();
+  if (!trimmed) return getUnspecifiedExclusionReasonLabel(locale);
+  const canonical = EXCLUSION_REASON_LOOKUP.get(normalizeExclusionReasonKey(trimmed));
+  if (canonical) {
+    return locale === 'en' ? canonical.en : canonical.fr;
+  }
+  return trimmed;
+}
+
 /**
  * Réconcilie arithmétiquement la ventilation des motifs d'exclusion par rapport au total d'exclus :
  * - Regroupe tout motif vide/absent dans « Motif non précisé » (FR) / « Reason not specified » (EN).
- * - Fusionne les libellés identiques après trim.
+ * - Traduit bidirectionnellement les 7 libellés canoniques FR/EN selon `locale` et fusionne les libellés identiques.
  * - Ajoute tout écart résiduel (`totalExcluded - sum`) dans le bucket « Motif non précisé » / « Reason not specified »
  *   afin de garantir strictement `sum(counts) === totalExcluded`.
  */
@@ -77,7 +150,7 @@ export function reconcileExclusionBreakdown(
     if (!item || !Number.isFinite(item.count) || item.count <= 0) continue;
     const count = Math.floor(item.count);
     const trimmed = typeof item.reason === 'string' ? item.reason.trim() : '';
-    const label = trimmed.length > 0 ? trimmed : fallbackLabel;
+    const label = trimmed.length > 0 ? localizeExclusionReasonLabel(trimmed, locale) : fallbackLabel;
     counts.set(label, (counts.get(label) ?? 0) + count);
   }
 
@@ -462,11 +535,15 @@ export function generateThesisMethodologyText(
           : queriedDbs.length === 2
             ? `${queriedDbs[0]} and ${queriedDbs[1]}`
             : `${queriedDbs.slice(0, -1).join(', ')}, and ${queriedDbs[queriedDbs.length - 1]}`;
+      const unqueriedDbsEn = [
+        ...(!hasEmbase ? ['Embase (Elsevier)'] : []),
+        ...(!hasCochrane ? ['Cochrane CENTRAL'] : [])
+      ];
       const remainingNote =
-        !hasEmbase
-          ? ' The translated strategy for Embase (Elsevier) is provided below for optional extension.'
-          : !hasCochrane
-            ? ' The translated strategy for Cochrane CENTRAL is provided below for optional extension.'
+        unqueriedDbsEn.length === 2
+          ? ` Translated strategies for ${unqueriedDbsEn[0]} and ${unqueriedDbsEn[1]} are provided below for optional extension.`
+          : unqueriedDbsEn.length === 1
+            ? ` The translated strategy for ${unqueriedDbsEn[0]} is provided below for optional extension.`
             : '';
       databasesParagraph = `${joinedDbs} were searched. Strategies combine controlled vocabulary descriptors (MeSH for PubMed/Cochrane${hasEmbase ? ', Emtree for Embase' : ''}) and title/abstract free-text terms [TiAb] linked by Boolean operators ${booleanOpsEn}.${remainingNote}`;
     }
@@ -486,11 +563,15 @@ export function generateThesisMethodologyText(
         : queriedDbs.length === 2
           ? `${queriedDbs[0]} et ${queriedDbs[1]}`
           : `${queriedDbs.slice(0, -1).join(', ')} et ${queriedDbs[queriedDbs.length - 1]}`;
+    const unqueriedDbsFr = [
+      ...(!hasEmbase ? ['Embase (Elsevier)'] : []),
+      ...(!hasCochrane ? ['Cochrane CENTRAL'] : [])
+    ];
     const remainingNote =
-      !hasEmbase
-        ? " L'équation traduite pour Embase (Elsevier) est fournie ci-dessous pour une extension ultérieure."
-        : !hasCochrane
-          ? " L'équation traduite pour Cochrane CENTRAL est fournie ci-dessous pour une extension ultérieure."
+      unqueriedDbsFr.length === 2
+        ? ` Les équations traduites pour ${unqueriedDbsFr[0]} et ${unqueriedDbsFr[1]} sont fournies ci-dessous pour une extension ultérieure.`
+        : unqueriedDbsFr.length === 1
+          ? ` L'équation traduite pour ${unqueriedDbsFr[0]} est fournie ci-dessous pour une extension ultérieure.`
           : '';
     databasesParagraph = `Les bases de données ${joinedDbs} ont été interrogées. Les équations combinent les descripteurs contrôlés (MeSH pour PubMed/Cochrane${hasEmbase ? ', Emtree pour Embase' : ''}) et les termes libres correspondants dans le titre et le résumé [TiAb], reliés par les opérateurs booléens ${booleanOpsFr}.${remainingNote}`;
   }
@@ -558,7 +639,7 @@ export function generateThesisMethodologyText(
         ? '- Cochrane CENTRAL date filters: the exported CENTRAL syntax does not embed publication date bounds natively; apply date limits directly in the Cochrane Library interface filters.'
         : '- Filtres de dates Cochrane CENTRAL : la syntaxe CENTRAL exportée n\'inclut pas nativement les bornes de dates ; celles-ci doivent être appliquées dans les filtres de l\'interface Cochrane Library.'
     );
-    if (activeFilters.includes('humans')) {
+    if (activeFilters.includes('humans') || activeFilters.includes('humans_cochrane')) {
       translationCaveatNotes.push(
         isEn
           ? '- Non-destructive human filter on CENTRAL: even when the strict "humans" option is enabled, Cochrane CENTRAL applies NOT ([mh "Animals"] NOT [mh "Humans"]) instead of AND [mh "Humans"] to avoid silently dropping unindexed ClinicalTrials.gov, WHO ICTRP, Embase, and In-Process records.'

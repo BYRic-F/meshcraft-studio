@@ -217,7 +217,7 @@ export function normalizeTitleForDedup(title: string): string {
     .replace(/\u00DF/g, 'ss')
     .replace(/[\u0142\u0141]/g, 'l')
     .replace(/[\u0111\u0110]/g, 'd')
-    .normalize('NFD')
+    .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
@@ -234,9 +234,9 @@ export function normalizeTitleForDedup(title: string): string {
  */
 export function extractBracketedEnglishTitleForDedup(title: string): string | null {
   if (!title) return null;
-  const trimmed = title.trim();
-  // Si tout le titre est déjà encadré par [...], normalizeTitleForDedup le gère déjà
-  if (/^\[[\s\S]+\]\s*\.?$/.test(trimmed)) return null;
+  const trimmed = title.trim().replace(TRAILING_LANGUAGE_BRACKET_RE, '').trim();
+  // Si tout le titre est déjà encadré par un seul [...], normalizeTitleForDedup le gère déjà
+  if (/^\[[^[\]]+\]\s*\.?$/.test(trimmed)) return null;
   const match = /\[([^[\]]{25,})\]\s*\.?$/.exec(trimmed);
   if (!match) return null;
   const normalized = normalizeTitleForDedup(match[1]);
