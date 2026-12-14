@@ -8,6 +8,7 @@
 import {
   aiScreenBatchArticles,
   allowsSecondaryLiterature,
+  isFatalAuthErrorMessage,
   isSystematicOnlyScreening,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
@@ -112,6 +113,11 @@ const PRIMARY_STUDY_PUBTYPE_SET = new Set([
   'controlled clinical trial',
   'pragmatic clinical trial',
   'clinical trial',
+  'clinical trial, phase i',
+  'clinical trial, phase ii',
+  'clinical trial, phase i/ii',
+  'clinical trial, phase iii',
+  'clinical trial, phase iv',
   'observational study',
   'comparative study',
   'multicenter study',
@@ -163,7 +169,8 @@ export function evaluateDeterministicScreeningPreFilter(
     readonly recordKind?: StudyRecordKind;
     readonly publicationTypes?: readonly string[];
     readonly identifiers?: StudyIdentifiers;
-  }
+  },
+  screeningContext?: ScreeningContext
 ): DeterministicScreeningPreFilterDecision | null {
   if (isTrialRegistryOrProtocolRecord(record)) {
     return {
@@ -202,6 +209,24 @@ export function evaluateDeterministicScreeningPreFilter(
         status: 'excluded',
         exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
         evidenceSnippet: `Type de publication non original (${matchedNonOriginal.join(', ')}) : exclu de façon déterministe avant dépouillement IA.`,
+        evaluatedBy: 'local_guardrail'
+      };
+    }
+  }
+
+  if (isSystematicOnlyScreening(screeningContext)) {
+    const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
+      EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
+    );
+    const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
+      PRIMARY_STUDY_PUBTYPE_SET.has(pt)
+    );
+    if (hasPrimaryStudyType && !hasExplicitSecondarySynthesis) {
+      return {
+        status: 'excluded',
+        exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
+        evidenceSnippet:
+          'Étude primaire isolée exclue de façon déterministe en mode Revues systématiques / Méta-analyses exclusif.',
         evaluatedBy: 'local_guardrail'
       };
     }
@@ -446,6 +471,7 @@ export async function runAgentScreeningDeep(
   let completedCount = 0;
   let failedPendingCount = 0;
   let lastErrorMessage: string | undefined;
+  let fatalAuthError: Error | null = null;
 
   const buildCanonicalBase = (art: RawPubMedArticleInput): ScreenedArticle => {
     const rawPmid = art.pmid !== undefined ? String(art.pmid).trim() : '';
@@ -590,6 +616,13 @@ export async function runAgentScreeningDeep(
     }
 
     if (lastErr !== null) {
+      if (isFatalAuthErrorMessage(lastErr)) {
+        const formattedFatal = mapErrorToUserMessage(lastErr);
+        lastErrorMessage = formattedFatal;
+        fatalAuthError = lastErr instanceof Error ? lastErr : new Error(formattedFatal);
+        markItemsPending(itemsWithAbstract, true);
+        return;
+      }
       if (isParseFailure && allowBisection && itemsWithAbstract.length > 2 && !isCancelled()) {
         const mid = Math.ceil(itemsWithAbstract.length / 2);
         await screenAbstractSubBatch(itemsWithAbstract.slice(0, mid), false);
@@ -674,7 +707,7 @@ export async function runAgentScreeningDeep(
   for (let i = 0; i < total; i++) {
     const article = articles[i];
     const base = buildCanonicalBase(article);
-    const deterministicDecision = evaluateDeterministicScreeningPreFilter(base);
+    const deterministicDecision = evaluateDeterministicScreeningPreFilter(base, screeningContext);
     if (deterministicDecision) {
       const screened: ScreenedArticle = {
         ...base,
@@ -725,8 +758,8 @@ export async function runAgentScreeningDeep(
   const processBatch = async (batchEntry: { startIdx: number; items: readonly IndexedArticle[] }) => {
     const { items: batch } = batchEntry;
 
-    if (isCancelled()) {
-      markItemsPending(batch, false);
+    if (isCancelled() || fatalAuthError !== null) {
+      markItemsPending(batch, fatalAuthError !== null);
       return;
     }
 
@@ -735,15 +768,15 @@ export async function runAgentScreeningDeep(
     // 2. Traitement résilient du sous-lot avec retry + bisection
     await screenAbstractSubBatch(batch, true);
 
-    if (!isCancelled()) {
+    if (!isCancelled() && fatalAuthError === null) {
       onProgress?.(completedCount, total, formatUnifiedProgressMessage());
     }
   };
 
   for (let b = 0; b < batches.length; b += CONCURRENCY) {
-    if (isCancelled()) {
+    if (isCancelled() || fatalAuthError !== null) {
       for (let rem = b; rem < batches.length; rem++) {
-        markItemsPending(batches[rem].items, false);
+        markItemsPending(batches[rem].items, fatalAuthError !== null);
       }
       break;
     }
@@ -754,6 +787,13 @@ export async function runAgentScreeningDeep(
 
   const screenedArticles = screenedSlots.filter((item): item is ScreenedArticle => Boolean(item));
   const metrics = computeScreeningMetrics(screenedArticles);
+
+  // Erreur fatale auth/quota (401, clé invalide, insufficient_quota) : propager même si des notices ont été pré-filtrées localement
+  if (fatalAuthError !== null && !isCancelled()) {
+    throw new Error(
+      `${lastErrorMessage || mapErrorToUserMessage(fatalAuthError)} (${failedPendingCount} notice(s) restée(s) en attente).`
+    );
+  }
 
   // Si aucune notice n'a pu être évaluée et qu'une erreur a laissé des notices en attente, propager l'erreur explicite
   if (failedPendingCount > 0 && metrics.totalScreened === 0 && !isCancelled()) {

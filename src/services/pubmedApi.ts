@@ -359,7 +359,14 @@ async function fetchNcbi(
     }
 
     if (shouldRetry && attempt < maxRetries) {
-      await abortableDelay(1800 * Math.pow(2, attempt), externalSignal);
+      const retryAfterRaw = lastResponse?.headers?.get('Retry-After');
+      const retryAfterSec = retryAfterRaw ? Number.parseInt(retryAfterRaw.trim(), 10) : Number.NaN;
+      const baseDelayMs =
+        Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(15000, retryAfterSec * 1000)
+          : 1800 * Math.pow(2, attempt);
+      const jitterMs = Math.floor(Math.random() * 500);
+      await abortableDelay(baseDelayMs + jitterMs, externalSignal);
     }
   }
 
@@ -710,25 +717,33 @@ interface ESummaryResponseJson {
 async function fetchSummarySampleForIds(
   idList: readonly string[],
   signal?: AbortSignal
-): Promise<PubMedArticle[]> {
-  if (!idList || idList.length === 0) return [];
+): Promise<{ readonly articles: PubMedArticle[]; readonly error?: string }> {
+  if (!idList || idList.length === 0) return { articles: [] };
 
   const sumRes = await fetchNcbi('esummary.fcgi', 3, 10000, signal, {
     db: 'pubmed',
     id: idList.join(','),
     retmode: 'json'
   });
-  let summaryDict: Record<string, ESummaryRecord | readonly string[]> = {};
-  if (sumRes.ok) {
-    try {
-      const sumData = (await sumRes.json()) as ESummaryResponseJson;
-      summaryDict = sumData.result || {};
-    } catch {
-      summaryDict = {};
-    }
+  if (!sumRes.ok) {
+    return {
+      articles: [],
+      error: `Impossible de récupérer l'échantillon de titres PubMed (esummary HTTP ${sumRes.status}). Réessayez dans quelques instants.`
+    };
   }
 
-  return idList.map((pmid) => {
+  let summaryDict: Record<string, ESummaryRecord | readonly string[]> = {};
+  try {
+    const sumData = (await sumRes.json()) as ESummaryResponseJson;
+    summaryDict = sumData.result || {};
+  } catch {
+    return {
+      articles: [],
+      error: "Réponse esummary PubMed illisible lors de la récupération de l'échantillon de titres."
+    };
+  }
+
+  const articles = idList.map((pmid) => {
     const rawItem = summaryDict[pmid];
     const item = rawItem && !Array.isArray(rawItem) ? (rawItem as ESummaryRecord) : undefined;
     const authorsList = item?.authors || [];
@@ -752,6 +767,7 @@ async function fetchSummarySampleForIds(
       url: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
     };
   });
+  return { articles };
 }
 
 export async function queryPubMedLive(
@@ -843,7 +859,18 @@ export async function queryPubMedLive(
 
     // Échantillonnage stratifié 10 Tête / 10 Milieu / 10 Queue (30 max) en 1 seul appel esummary (zéro efetch XML)
     const selection = selectStratifiedPmids(idList, 10);
-    const sampledArticles = await fetchSummarySampleForIds(selection.selectedIds);
+    const summaryResult = await fetchSummarySampleForIds(selection.selectedIds);
+    if (summaryResult.error) {
+      return {
+        count,
+        queryTranslation,
+        articles: [],
+        idList,
+        stratifiedSample: { top: [], middle: [], tail: [] },
+        error: summaryResult.error
+      };
+    }
+    const sampledArticles = summaryResult.articles;
     const titleByPmid = new Map<string, string>(
       sampledArticles.map((a) => [a.pmid, a.title])
     );
