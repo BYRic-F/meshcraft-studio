@@ -38,6 +38,7 @@ export interface AtomicConceptInput {
   readonly conceptFr?: string;
   readonly conceptEn: string;
   readonly broaderMeshRoot?: string;
+  readonly preferBroaderMeshRoot?: boolean;
   readonly kind?: ConceptKind;
   readonly lockedByUser?: boolean;
   readonly synonymsTiab?: readonly string[];
@@ -895,7 +896,7 @@ async function resolveConceptGroupInternal(
   const cleanBroader =
     rawBroader.length >= 2 &&
     isValidEnglishConceptLabel(rawBroader) &&
-    rawBroader.toLowerCase() !== cleanEn.toLowerCase()
+    (Boolean(concept.preferBroaderMeshRoot) || rawBroader.toLowerCase() !== cleanEn.toLowerCase())
       ? rawBroader
       : '';
 
@@ -910,44 +911,71 @@ async function resolveConceptGroupInternal(
   const descriptorMetadata = new Map<string, MeshDescriptorItem>();
   const unresolvedMeshTerms: string[] = [];
   let fellBackToBroader = false;
+  const preferBroader = Boolean(concept.preferBroaderMeshRoot && cleanBroader);
 
-  let details = await resolveAtomicConceptOfficial(
-    {
-      conceptFr: cleanFr || undefined,
-      conceptEn: cleanEn
-    },
-    targetAxis
-  );
-
-  if (!details) {
-    if (cleanEn) {
-      unresolvedMeshTerms.push(cleanEn);
-    }
-    if (cleanBroader) {
-      details = await resolveAtomicConceptOfficial(
-        {
-          conceptFr: cleanBroader,
-          conceptEn: cleanBroader
-        },
-        targetAxis
-      );
-      if (details) {
-        const fallbackTrees = [
-          ...(details.treeNumbers || []),
-          ...(details.descriptors || []).flatMap((d) => d.treeNumbers || [])
-        ];
-        if (
-          details.resolutionState !== 'supplementary_concept' &&
-          isTooBroadFallbackTree(fallbackTrees, targetAxis)
-        ) {
-          details = null;
-          fellBackToBroader = false;
-          unresolvedMeshTerms.push(cleanBroader);
-        } else {
-          fellBackToBroader = true;
-        }
-      } else {
+  let details: OfficialMeshDetails | null = null;
+  if (preferBroader) {
+    details = await resolveAtomicConceptOfficial(
+      {
+        conceptFr: cleanBroader,
+        conceptEn: cleanBroader
+      },
+      targetAxis
+    );
+    if (details) {
+      const fallbackTrees = [
+        ...(details.treeNumbers || []),
+        ...(details.descriptors || []).flatMap((d) => d.treeNumbers || [])
+      ];
+      if (
+        details.resolutionState !== 'supplementary_concept' &&
+        isTooBroadFallbackTree(fallbackTrees, targetAxis)
+      ) {
+        details = null;
         unresolvedMeshTerms.push(cleanBroader);
+      }
+    } else {
+      unresolvedMeshTerms.push(cleanBroader);
+    }
+  } else {
+    details = await resolveAtomicConceptOfficial(
+      {
+        conceptFr: cleanFr || undefined,
+        conceptEn: cleanEn
+      },
+      targetAxis
+    );
+
+    if (!details) {
+      if (cleanEn) {
+        unresolvedMeshTerms.push(cleanEn);
+      }
+      if (cleanBroader) {
+        details = await resolveAtomicConceptOfficial(
+          {
+            conceptFr: cleanBroader,
+            conceptEn: cleanBroader
+          },
+          targetAxis
+        );
+        if (details) {
+          const fallbackTrees = [
+            ...(details.treeNumbers || []),
+            ...(details.descriptors || []).flatMap((d) => d.treeNumbers || [])
+          ];
+          if (
+            details.resolutionState !== 'supplementary_concept' &&
+            isTooBroadFallbackTree(fallbackTrees, targetAxis)
+          ) {
+            details = null;
+            fellBackToBroader = false;
+            unresolvedMeshTerms.push(cleanBroader);
+          } else {
+            fellBackToBroader = true;
+          }
+        } else {
+          unresolvedMeshTerms.push(cleanBroader);
+        }
       }
     }
   }
@@ -1072,6 +1100,9 @@ async function resolveConceptGroupInternal(
             : []
         : [
             ...(details.entryTerms || []),
+            ...(preferBroader && cleanEn && isValidEnglishSearchTerm(cleanEn)
+              ? [cleanEn.toLowerCase()]
+              : []),
             ...validSyns
           ];
       const freeTermsEn = Array.from(
@@ -1233,6 +1264,121 @@ export function deduplicateIntraAxisGroups(groups: ConceptGroup[]): ConceptGroup
   }
 
   return result;
+}
+
+function lookupMetaInMapCaseInsensitive(
+  metaMap: ReadonlyMap<string, MeshDescriptorItem>,
+  descName: string
+): MeshDescriptorItem | undefined {
+  const direct = metaMap.get(descName);
+  if (direct) return direct;
+  const cleaned = descName
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/"/g, '')
+    .split('/')[0]
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return undefined;
+  for (const [key, item] of metaMap.entries()) {
+    const cleanKey = key
+      .replace(/\[[^\]]+\]/g, '')
+      .replace(/"/g, '')
+      .split('/')[0]
+      .trim()
+      .toLowerCase();
+    if (cleanKey === cleaned || item.descriptor.trim().toLowerCase() === cleaned) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Réapplique les invariants intra-axe après résolution incrémentale d'un patch (`add_group`, `update_broader_root`) :
+ * 1. Report démographique Cochrane (`excludedByCochraneDefault: true`) sur tout groupe `dirty` démographique
+ *    (ou exclusivement Branche M) ajouté sur `P` lorsqu'au moins un groupe clinique non démographique existe sur `P`,
+ *    sans jamais écraser un groupe non modifié que l'utilisateur aurait activé manuellement.
+ * 2. Déduplication intra-axe (`deduplicateIntraAxisGroups`) des groupes actifs partageant la même clé canonique.
+ */
+export function applyPostIncrementalAxisInvariants(
+  axis: StructuredAxis,
+  axisMetaMap: ReadonlyMap<string, MeshDescriptorItem>,
+  dirtyGroupIds: ReadonlySet<string>
+): StructuredAxis {
+  const isEmittableGroup = (g: ConceptGroup): boolean =>
+    g.meshDescriptors.length > 0 ||
+    g.scrTerms.length > 0 ||
+    g.freeTermsEn.length > 0 ||
+    (g.expandedInnTerms?.length ?? 0) > 0;
+
+  const hasClinicalPhysiologicalTree = (metas: readonly MeshDescriptorItem[]): boolean =>
+    metas.some((item) =>
+      (item.treeNumbers ?? []).some((tn) => {
+        const upper = tn.trim().toUpperCase();
+        return (
+          upper.startsWith('C') ||
+          upper.startsWith('F') ||
+          upper.startsWith('E') ||
+          matchesTreeBranch(upper, 'G08')
+        );
+      })
+    );
+
+  let nextGroups: ConceptGroup[] = [...axis.groups];
+
+  if (axis.picoType === 'P') {
+    const hasConditionGroup = nextGroups.some((g) => {
+      if (!isEmittableGroup(g)) return false;
+      const metas = g.meshDescriptors
+        .map((d) => lookupMetaInMapCaseInsensitive(axisMetaMap, d))
+        .filter((m): m is MeshDescriptorItem => Boolean(m));
+      if (metas.length > 0) {
+        return (
+          (g.kind === 'condition' || hasClinicalPhysiologicalTree(metas)) &&
+          !isExclusivelyBranchM(metas)
+        );
+      }
+      return g.kind !== 'demographic';
+    });
+
+    if (hasConditionGroup) {
+      nextGroups = nextGroups.map((g) => {
+        if (!dirtyGroupIds.has(g.id)) {
+          return g;
+        }
+        const metas = g.meshDescriptors
+          .map((d) => lookupMetaInMapCaseInsensitive(axisMetaMap, d))
+          .filter((m): m is MeshDescriptorItem => Boolean(m));
+        if (metas.length > 0 && hasClinicalPhysiologicalTree(metas) && !isExclusivelyBranchM(metas)) {
+          return g.kind === 'demographic'
+            ? {
+                ...g,
+                kind: 'condition',
+                excludedByCochraneDefault: false
+              }
+            : g;
+        }
+        const shouldExcludeAsDemographic =
+          isExclusivelyBranchM(metas) ||
+          (g.kind === 'demographic' && (metas.length === 0 || isExclusivelyBranchM(metas)));
+        if (shouldExcludeAsDemographic) {
+          return {
+            ...g,
+            kind: 'demographic',
+            excludedByCochraneDefault: true
+          };
+        }
+        return g;
+      });
+    }
+  }
+
+  const deduplicatedGroups = deduplicateIntraAxisGroups(nextGroups);
+  return {
+    ...axis,
+    active: axis.active && deduplicatedGroups.length > 0,
+    groups: deduplicatedGroups
+  };
 }
 
 /**

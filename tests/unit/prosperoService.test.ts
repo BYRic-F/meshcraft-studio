@@ -372,7 +372,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     const fullDraft: ProsperoDraftRecord = {
       generatedAt: '2026-12-01T10:00:00.000Z',
       sourceFingerprint: '0123456789abcdef',
-      modelUsed: 'gpt-5-mini',
+      modelUsed: 'gpt-6.1-terra',
       fields: {
         reviewTitle: 'Effectiveness of sodium glucose cotransporter two inhibitors in chronic heart failure',
         conditionTags: ['Heart Failure'],

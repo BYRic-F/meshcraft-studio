@@ -121,7 +121,7 @@ describe('Lot 9 — BUG-9 (négation ATC4), BUG-8b (screening C/O actifs) & PROS
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot9-screening',
-        model: 'gpt-5-mini'
+        model: 'gpt-6.1-terra'
       });
 
       let capturedSystem = '';
@@ -206,7 +206,7 @@ describe('Lot 9 — BUG-9 (négation ATC4), BUG-8b (screening C/O actifs) & PROS
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot9-prospero',
-        model: 'gpt-5-mini'
+        model: 'gpt-6.1-terra'
       });
 
       let capturedSystem = '';

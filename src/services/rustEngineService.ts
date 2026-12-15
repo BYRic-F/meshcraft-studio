@@ -132,7 +132,8 @@ const RE_INN_MONO = /^[a-z]{4,25}$/;
 const RE_INN_ACID = /^[a-z]{4,20}\s+acid$/;
 const RE_ALPHA_TOKEN = /[a-z]{4,}/g;
 const RE_CLINICAL_WORD = /[a-z]{2,}/g;
-const RE_NLM_INVERTED_COMMA = /^([^,]+),\s*(.+)$/;
+const RE_NLM_INVERTED_COMMA = /^([^,]+),\s+(.+)$/;
+const RE_CHEMICAL_LOCANT_HEAD_END = /\d['’′]?$/;
 
 const PHRASE_FUNCTION_WORDS = new Set<string>([
   'of', 'in', 'on', 'at', 'to', 'by', 'or', 'and', 'for', 'the', 'as', 'an', 'vs', 'non', 'pre', 'post'
@@ -157,17 +158,29 @@ const NON_CLINICAL_STEMS = new Set<string>([
   'medical', 'medicine', 'general', 'primary', 'traditional', 'standard', 'usual', 'routine',
 ]);
 
-function normalizeMonolexicalBaseStem(word: string): string {
+function hasNonTruncatablePluralOrGrecoLatinEsSuffix(word: string): boolean {
+  return (
+    word.endsWith('ies') ||
+    word.endsWith('tes') ||
+    word.endsWith('pes') ||
+    word.endsWith('ces') ||
+    word.endsWith('xes')
+  );
+}
+
+export function normalizeMonolexicalBaseStem(word: string): string {
+  const lower = word.trim().toLowerCase();
   if (
-    word.length >= 6 &&
-    word.endsWith('s') &&
-    !word.endsWith('ss') &&
-    !word.endsWith('is') &&
-    !word.endsWith('us')
+    lower.length >= 6 &&
+    lower.endsWith('s') &&
+    !lower.endsWith('ss') &&
+    !lower.endsWith('is') &&
+    !lower.endsWith('us') &&
+    !hasNonTruncatablePluralOrGrecoLatinEsSuffix(lower)
   ) {
-    return word.slice(0, -1);
+    return lower.slice(0, -1);
   }
-  return word;
+  return lower;
 }
 
 /**
@@ -295,6 +308,7 @@ export function computeDerivationalStemsRust(
       mono.endsWith('isms') ||
       mono.endsWith('ian') ||
       mono.endsWith('ians') ||
+      hasNonTruncatablePluralOrGrecoLatinEsSuffix(mono) ||
       isWhoInnMorphologicalTerm(mono)
     ) {
       continue;
@@ -376,27 +390,36 @@ export function normalizeNlmEntryForTiabRust(raw: string): string {
   if (commaMatch) {
     const head = commaMatch[1].trim();
     const tail = commaMatch[2].trim();
-    if (head && tail && !tail.includes(',')) {
+    if (head && tail && !tail.includes(',') && !RE_CHEMICAL_LOCANT_HEAD_END.test(head)) {
       return `${tail} ${head}`;
     }
   }
   return trimmed;
 }
 
+const CHEMICAL_PRIME_PLACEHOLDER = '\uE000';
+
 /**
- * Sécurise un littéral Embase entouré d'apostrophes `'...'` :
- * élimine toute apostrophe interne (ex. `alzheimer's disease` -> `alzheimer disease`,
- * `patients' satisfaction` -> `patients satisfaction`) afin de ne jamais casser la délimitation.
+ * Sécurise un littéral Embase :
+ * élimine les apostrophes possessives anglaises (`alzheimer's disease` -> `alzheimer disease`,
+ * `patients' satisfaction` -> `patients satisfaction`) tout en préservant intacts les primes
+ * de locants chimiques (`5'-nucleotidase`, `3',5'-cyclic-amp`).
  */
 export function sanitizeEmbaseLiteralRust(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
+    .replace(/\b(\d+[a-z]?)['’′](?=[-\s,]|$)/g, `$1${CHEMICAL_PRIME_PLACEHOLDER}`)
     .replace(/['’]s\b/g, '')
     .replace(/s['’]\b/g, 's')
     .replace(/['’]/g, ' ')
+    .replace(new RegExp(CHEMICAL_PRIME_PLACEHOLDER, 'g'), "'")
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function quoteEmbaseLiteralRust(sanitizedLiteral: string): string {
+  return sanitizedLiteral.includes("'") ? `"${sanitizedLiteral}"` : `'${sanitizedLiteral}'`;
 }
 
 /**
@@ -413,13 +436,13 @@ export function formatEmbaseDescriptorTermRust(
   const embaseDesc = sanitizeEmbaseLiteralRust(uninverted);
   if (!embaseDesc) return '';
 
-  if (embaseDesc.includes(',')) {
+  if (embaseDesc.includes(',') && !/\d'?,(?=\d)/.test(embaseDesc)) {
     const cleanFree = embaseDesc.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
-    return cleanFree ? `'${cleanFree}':ti,ab,kw` : '';
+    return cleanFree ? `${quoteEmbaseLiteralRust(cleanFree)}:ti,ab,kw` : '';
   }
 
   const suffix = isMajor ? (noExp ? '/mj' : '/exp/mj') : noExp ? '/de' : '/exp';
-  return `'${embaseDesc}'${suffix}`;
+  return `${quoteEmbaseLiteralRust(embaseDesc)}${suffix}`;
 }
 
 const RE_IUPAC_CHEMICAL_RADICAL =
@@ -504,15 +527,31 @@ function resolveActiveSubheadingsRust(
   node: MeshDescriptorNodeRust,
   impliedSubheadings: readonly string[]
 ): string[] {
-  const combined: string[] = [];
+  const explicitSelected: string[] = [];
   const seenKeys = new Set<string>();
   for (const sh of node.selectedSubheadings ?? []) {
     const key = normalizeSubheadingComparisonKey(sh);
     if (key && !seenKeys.has(key)) {
       seenKeys.add(key);
-      combined.push(key);
+      explicitSelected.push(key);
     }
   }
+
+  if (node.allowedSubheadings === undefined) {
+    // Lorsque la liste blanche NLM `allowedSubheadings` est inconnue (ex. descripteur non hydraté
+    // après patch incrémental), n'appliquer jamais aveuglément `impliedSubheadings` et refuser
+    // tout subheading sur un identifiant synthétique (`D-MeSH`).
+    if (!/^D\d+$/i.test(node.meshId.trim())) {
+      return [];
+    }
+    return explicitSelected;
+  }
+
+  if (node.allowedSubheadings.length === 0) {
+    return [];
+  }
+
+  const combined = [...explicitSelected];
   for (const sh of impliedSubheadings) {
     const key = normalizeSubheadingComparisonKey(sh);
     if (key && !seenKeys.has(key)) {
@@ -520,9 +559,7 @@ function resolveActiveSubheadingsRust(
       combined.push(key);
     }
   }
-  const allowed = node.allowedSubheadings ?? [];
-  if (allowed.length === 0) return combined;
-  const allowedSet = new Set(allowed.map((s) => normalizeSubheadingComparisonKey(s)));
+  const allowedSet = new Set(node.allowedSubheadings.map((s) => normalizeSubheadingComparisonKey(s)));
   return combined.filter((sh) => allowedSet.has(sh));
 }
 
@@ -696,7 +733,7 @@ function compileStructuredGroupRust(
       scrTiabTerms.push(tiabTag);
     }
     const embaseClean = sanitizeEmbaseLiteralRust(clean);
-    const embaseTerm = `'${embaseClean}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embaseClean)}:ti,ab,kw`;
     if (embaseClean && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -778,7 +815,7 @@ function compileStructuredGroupRust(
       tiabTermsEmitted.push(tiabTag);
     }
     const embasePhrase = sanitizeEmbaseLiteralRust(p);
-    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embasePhrase)}:ti,ab,kw`;
     if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -810,7 +847,7 @@ function compileStructuredGroupRust(
       tiabTermsEmitted.push(tiabTag);
     }
     const embasePhrase = sanitizeEmbaseLiteralRust(clean);
-    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embasePhrase)}:ti,ab,kw`;
     if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -1130,7 +1167,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       scrTiabTerms.push(tiabTag);
     }
     const embaseClean = sanitizeEmbaseLiteralRust(clean);
-    const embaseTerm = `'${embaseClean}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embaseClean)}:ti,ab,kw`;
     if (embaseClean && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -1198,7 +1235,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       tiabTermsEmitted.push(tiabTag);
     }
     const embasePhrase = sanitizeEmbaseLiteralRust(p);
-    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embasePhrase)}:ti,ab,kw`;
     if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -1227,7 +1264,7 @@ export function compileAxisBlockRust(input: AxisCompilationInputRust): CompiledA
       tiabTermsEmitted.push(tiabTag);
     }
     const embasePhrase = sanitizeEmbaseLiteralRust(clean);
-    const embaseTerm = `'${embasePhrase}':ti,ab,kw`;
+    const embaseTerm = `${quoteEmbaseLiteralRust(embasePhrase)}:ti,ab,kw`;
     if (embasePhrase && !seenEmbase.has(embaseTerm)) {
       seenEmbase.add(embaseTerm);
       embaseParts.push(embaseTerm);
@@ -1340,7 +1377,12 @@ export function compileStructuredAxisRust(
       descriptors.push({
         descriptor: meta.descriptor || descName,
         meshId: meta.meshId,
-        allowedSubheadings: meta.allowedSubheadings ?? [],
+        allowedSubheadings:
+          meta.allowedSubheadings !== undefined
+            ? meta.allowedSubheadings
+            : /^D\d+$/i.test(meta.meshId.trim())
+              ? undefined
+              : [],
         selectedSubheadings: combinedSubheadings,
         treeNumbers: meta.treeNumbers ?? [],
         isPharmacologicalSubstance: Boolean(meta.isPharmacologicalSubstance),
@@ -1396,6 +1438,7 @@ export interface PressCriterionScore {
 
 export interface PressAuditBlockInput {
   readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly meshId?: string;
   readonly originalText?: string;
   readonly descriptors: ReadonlyArray<{ readonly meshId: string; readonly descriptor?: string }>;
   readonly structuredAxis?: StructuredAxis;
@@ -1913,11 +1956,32 @@ export function evaluatePressIndexDeterministic(input: PressAuditInput): Critiqu
   const recommendations: string[] = [];
   const breakdown: PressCriterionScore[] = [];
 
-  // 1. Couverture MeSH officielle NLM sur les axes cliniques actifs (/25)
+  // 1. Couverture MeSH / Concept-SCR officielle NLM sur les axes cliniques actifs (/25)
   const coreBlocks = input.blocks.filter((b) => b.picoType !== 'NOT');
-  const axesWithOfficialMesh = coreBlocks.filter((b) =>
-    b.descriptors.some((d) => Boolean(d.meshId) && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom')
-  ).length;
+  const axesWithOfficialMesh = coreBlocks.filter((b) => {
+    const hasDescriptorOrScrId = b.descriptors.some((d) => {
+      const id = (d.meshId || '').trim();
+      if (!id) return false;
+      if (/^[DC]\d+$/i.test(id)) return true;
+      return !id.startsWith('Concept-') && id !== 'Custom';
+    });
+    if (hasDescriptorOrScrId) return true;
+    const blockMeshId = (b.meshId || '').trim();
+    if (blockMeshId === 'Concept-SCR' || /^C\d+$/i.test(blockMeshId)) return true;
+    const hasStructuredScr = Boolean(
+      b.structuredAxis?.groups.some(
+        (g) =>
+          !g.excludedByCochraneDefault &&
+          (g.resolutionState === 'supplementary_concept' || g.scrTerms.length > 0)
+      )
+    );
+    if (hasStructuredScr) return true;
+    return Boolean(
+      input.compiledInventory?.some(
+        (inv) => inv.axis === b.picoType && inv.scrTermsEmitted.length > 0
+      )
+    );
+  }).length;
   const expectedAxes = Math.max(1, input.activeCoreAxesCount, coreBlocks.length);
 
   let meshScore = 0;
@@ -2188,18 +2252,25 @@ function areDelimitersBalanced(query: string, checkSingleQuotes: boolean): boole
   let bracketDepth = 0;
   let doubleQuotes = 0;
   let singleQuotes = 0;
+  let inDoubleQuote = false;
 
   for (const ch of query) {
-    if (ch === '(') parenDepth += 1;
-    else if (ch === ')') {
-      parenDepth -= 1;
-      if (parenDepth < 0) return false;
-    } else if (ch === '[') bracketDepth += 1;
-    else if (ch === ']') {
-      bracketDepth -= 1;
-      if (bracketDepth < 0) return false;
-    } else if (ch === '"') doubleQuotes += 1;
-    else if (ch === "'") singleQuotes += 1;
+    if (ch === '"') {
+      doubleQuotes += 1;
+      inDoubleQuote = !inDoubleQuote;
+    } else if (ch === "'" && !inDoubleQuote) {
+      singleQuotes += 1;
+    } else if (!inDoubleQuote) {
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')') {
+        parenDepth -= 1;
+        if (parenDepth < 0) return false;
+      } else if (ch === '[') bracketDepth += 1;
+      else if (ch === ']') {
+        bracketDepth -= 1;
+        if (bracketDepth < 0) return false;
+      }
+    }
   }
 
   if (parenDepth !== 0 || bracketDepth !== 0 || doubleQuotes % 2 !== 0) {
@@ -2240,12 +2311,17 @@ function scanEmbaseSingleQuotedLiterals(query: string): {
     }
   };
 
-  // Scanner séquentiel des vrais littéraux '...' (jamais de faux positif entre deux littéraux distincts)
+  // Scanner séquentiel des vrais littéraux '...' hors segments entre guillemets doubles "..."
   let inQuote = false;
+  let inDoubleQuote = false;
   let quoteStart = -1;
   for (let i = 0; i < query.length; i += 1) {
     const ch = query[i];
-    if (ch !== "'") continue;
+    if (ch === '"' && !inQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (inDoubleQuote || ch !== "'") continue;
     if (!inQuote) {
       inQuote = true;
       quoteStart = i;
@@ -2325,7 +2401,7 @@ export function auditMultiBaseTranslationDeterministic(params: {
       checks.push({ code: 'embase_syntax_ok', severity: 'ok' });
     }
 
-    const emtreeRegex = /'([^']+)'\/(?:exp|de)\b/gi;
+    const emtreeRegex = /(?:'([^']+)'|"([^"]+)")\/(?:exp|de)\b/gi;
     let emtreeCount = 0;
     const invertedExamples: string[] = [];
     const seenInverted = new Set<string>();
@@ -2333,8 +2409,8 @@ export function auditMultiBaseTranslationDeterministic(params: {
     while (match !== null) {
       emtreeCount += 1;
       const fullTag = match[0];
-      const termInside = match[1] ?? '';
-      if (termInside.includes(',')) {
+      const termInside = match[1] ?? match[2] ?? '';
+      if (termInside.includes(',') && !/\d'?,(?=\d)/.test(termInside)) {
         const dedupKey = fullTag.toLowerCase();
         if (!seenInverted.has(dedupKey) && invertedExamples.length < 3) {
           seenInverted.add(dedupKey);

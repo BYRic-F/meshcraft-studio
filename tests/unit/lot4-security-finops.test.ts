@@ -157,7 +157,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
         provider: 'openai',
         apiKey: 'sk-proj-TestKeyLot4PromptCaching123456',
         reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-5-mini'
+        fastModel: 'gpt-6.1-terra'
       });
 
       interface CapturedChatPayload {
@@ -362,7 +362,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
 
       await callOpenAiStructured({
         apiKey: 'sk-proj-TestUsageKey123456',
-        model: 'gpt-5-mini',
+        model: 'gpt-6.1-terra',
         prompt: 'Return ok true',
         jsonSchema: schema,
         promptCacheKey: 'meshcraft:test:v1'
@@ -373,13 +373,13 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       expect(summaryAfterFirst.promptTokens).toBe(1500);
       expect(summaryAfterFirst.cachedTokens).toBe(1024);
       expect(summaryAfterFirst.completionTokens).toBe(120);
-      expect(summaryAfterFirst.byModel['gpt-5-mini']?.cachedTokens).toBe(1024);
+      expect(summaryAfterFirst.byModel['gpt-6.1-terra']?.cachedTokens).toBe(1024);
 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-proj-TestUsageKey123456',
         reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-5-mini'
+        fastModel: 'gpt-6.1-terra'
       });
 
       const mappedBlocks: MappedBlock[] = [
@@ -411,7 +411,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
 
       const prosperoCalls = requestedPayloads.filter((r) => r.prompt_cache_key === 'meshcraft:prospero:v1');
       expect(prosperoCalls).toHaveLength(1);
-      expect(prosperoCalls[0].model).toBe('gpt-5-mini');
+      expect(prosperoCalls[0].model).toBe('gpt-6.1-terra');
       expect(requestedPayloads.some((r) => r.model === 'gpt-5.4')).toBe(false);
 
       const finalUsage = getSessionOpenAiUsage();
@@ -427,7 +427,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
         provider: 'openai',
         apiKey: 'sk-proj-Rob2IsolationTest123456',
         reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-5-mini'
+        fastModel: 'gpt-6.1-terra'
       });
 
       vi.stubGlobal(

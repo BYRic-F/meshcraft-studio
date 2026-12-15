@@ -415,7 +415,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-valid-key-1234567890',
-        reasoningModel: 'gpt-5-nano'
+        reasoningModel: 'gpt-6-luna'
       });
 
       let capturedBody = '';
@@ -438,7 +438,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
           model?: string;
           response_format?: { type?: string; json_schema?: { strict?: boolean } };
         };
-        expect(payload.model).toBe('gpt-5-nano');
+        expect(payload.model).toBe('gpt-6-luna');
         expect(payload.response_format?.type).toBe('json_schema');
         expect(payload.response_format?.json_schema?.strict).toBe(true);
       } finally {
@@ -1477,21 +1477,21 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   });
 
   describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
-    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-5.4) et le modèle Fast/Batch (gpt-5-mini)', () => {
+    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-5.4) et le modèle Fast/Batch (gpt-6.1-terra)', () => {
       const baseConf = getAiConfig();
       expect(baseConf.provider).toBe('openai');
       expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe('gpt-5.4');
-      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-5-mini');
-      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-5-mini');
+      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-6.1-terra');
+      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-6.1-terra');
 
       const customConf = {
         ...baseConf,
-        fastModel: 'gpt-5-nano',
-        reasoningModel: 'gpt-5-mini'
+        fastModel: 'gpt-6-luna',
+        reasoningModel: 'gpt-6.1-terra'
       };
-      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-5-mini');
-      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-5-nano');
-      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-5-nano');
+      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-6.1-terra');
+      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-6-luna');
+      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-6-luna');
 
       const legacyConf = {
         ...baseConf,
@@ -1499,13 +1499,13 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         reasoningModel: 'gpt-4.1'
       };
       expect(resolveActiveModelForTask(legacyConf, 'reasoning')).toBe('gpt-5.4');
-      expect(resolveActiveModelForTask(legacyConf, 'fast')).toBe('gpt-5-mini');
+      expect(resolveActiveModelForTask(legacyConf, 'fast')).toBe('gpt-6.1-terra');
     });
 
     it('doit migrer automatiquement toute ancienne configuration (ollama / gemini / anthropic) vers OpenAI', () => {
       const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'openai' });
       expect(migrated.provider).toBe('openai');
-      expect(migrated.fastModel).toBe('gpt-5-mini');
+      expect(migrated.fastModel).toBe('gpt-6.1-terra');
       expect(migrated.reasoningModel).toBe('gpt-5.4');
     });
 

@@ -423,7 +423,7 @@ describe('LOT 7 — Durcissement Étape 4 (RoB, Contexte PICO, Omissions partiel
         overall: 'high',
         studyDesign: 'rct',
         justification: 'Analyse post-hoc suspectée sur D5.',
-        evaluatedBy: 'OpenAI · gpt-5-mini'
+        evaluatedBy: 'OpenAI · gpt-6.1-terra'
       }
     };
 

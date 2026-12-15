@@ -1,14 +1,22 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
+  LEGACY_OPENAI_MODEL_ALIASES,
   PROTOCOL_REGISTRY_MENTION_RE,
   aiEvaluateBatchRoB2,
   aiScreenBatchArticles,
+  callOpenAiStructured,
+  getAiConfig,
   hasProtocolOrRegistryIdentifier,
   inferStudyDesignFromText,
+  isFatalAuthErrorMessage,
   isPassiveComparatorConcept,
   parseScreeningResponse,
+  resolveLegacyOpenAiModelAlias,
   saveAiConfig,
-  selectUnassessedRobBatch
+  selectUnassessedRobBatch,
+  validateOpenAiModel
 } from '../../src/services/localAiService';
 import {
   evaluateDeterministicScreeningPreFilter,
@@ -112,7 +120,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
   describe('3. P1-06 & P1-07 — Axe P décoché dans queryOmittedClinicalAxes & mode systematic exclusif', () => {
     it('place P renseigné mais décoché dans queryOmittedClinicalAxes (et non nonDiscriminantAxes)', async () => {
       vi.stubGlobal('sessionStorage', createMemoryStorage());
-      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-p', model: 'gpt-5-mini' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-p', fastModel: 'gpt-6.1-terra' });
 
       let capturedSystem = '';
       vi.stubGlobal(
@@ -179,7 +187,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
 
     it('en mode systematic exclusif : retire la directive primaire L2990 et exclut un ECR sans résumé en pré-filtre', async () => {
       vi.stubGlobal('sessionStorage', createMemoryStorage());
-      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-sys', model: 'gpt-5-mini' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-sys', fastModel: 'gpt-6.1-terra' });
 
       const prefilterDecision = evaluateDeterministicScreeningPreFilter(
         {
@@ -273,7 +281,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
       expect(PROTOCOL_REGISTRY_MENTION_RE.test('EU CT 2024-510001-22-00')).toBe(true);
 
       vi.stubGlobal('sessionStorage', createMemoryStorage());
-      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-rob', model: 'gpt-5-mini' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-rob', fastModel: 'gpt-6.1-terra' });
 
       vi.stubGlobal(
         'fetch',
@@ -346,7 +354,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
   describe('5. P2-02 — Arrêt immédiat sur erreur fatale 401 / insufficient_quota', () => {
     it('stoppe dès la 1re vague et propage l erreur fatale même si une notice a été pré-filtrée localement', async () => {
       vi.stubGlobal('sessionStorage', createMemoryStorage());
-      saveAiConfig({ provider: 'openai', apiKey: 'sk-invalid-key-401', model: 'gpt-5-mini' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-invalid-key-401', fastModel: 'gpt-6.1-terra' });
 
       let fetchCalls = 0;
       vi.stubGlobal(
@@ -418,7 +426,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
       expect(parsed.map((item) => item.pmid)).toEqual(['doi:10.1001/jama.2024.1', 'ris:batch-42']);
 
       vi.stubGlobal('sessionStorage', createMemoryStorage());
-      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-idlot', model: 'gpt-5-mini' });
+      saveAiConfig({ provider: 'openai', apiKey: 'sk-test-lot12-idlot', fastModel: 'gpt-6.1-terra' });
 
       vi.stubGlobal(
         'fetch',
@@ -509,6 +517,153 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
       expect(res.count).toBe(2);
       expect(res.articles).toEqual([]);
       expect(res.error).toMatch(/esummary HTTP 400/i);
+    });
+  });
+
+  describe('8. Migration modèles OpenAI (11/12/2026) & coupe-circuit 404 model_not_found', () => {
+    it('remappe silencieusement les alias dépréciés (gpt-5-mini/nano/pro, gpt-5, o3) tout en préservant gpt-5.4', () => {
+      expect(LEGACY_OPENAI_MODEL_ALIASES['gpt-5-mini']).toBe('gpt-6.1-terra');
+      expect(LEGACY_OPENAI_MODEL_ALIASES['gpt-5-nano']).toBe('gpt-6-luna');
+      expect(LEGACY_OPENAI_MODEL_ALIASES['gpt-5']).toBe('gpt-6.2-sol');
+      expect(LEGACY_OPENAI_MODEL_ALIASES.o3).toBe('gpt-6.2-sol');
+
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-mini')).toBe('gpt-6.1-terra');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-mini-2025-08-07')).toBe('gpt-6.1-terra');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-nano')).toBe('gpt-6-luna');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-nano-2025-08-07')).toBe('gpt-6-luna');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5')).toBe('gpt-6.2-sol');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-2025-08-07')).toBe('gpt-6.2-sol');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5-pro')).toBe('gpt-6.2-sol');
+      expect(resolveLegacyOpenAiModelAlias('o3')).toBe('gpt-6.2-sol');
+      expect(resolveLegacyOpenAiModelAlias('o3-pro')).toBe('gpt-6.2-sol');
+      expect(resolveLegacyOpenAiModelAlias('gpt-5.4')).toBeNull();
+
+      expect(validateOpenAiModel('gpt-5-mini', DEFAULT_FAST_MODEL)).toBe('gpt-6.1-terra');
+      expect(validateOpenAiModel('gpt-5-nano', DEFAULT_FAST_MODEL)).toBe('gpt-6-luna');
+      expect(validateOpenAiModel('o3', DEFAULT_REASONING_MODEL)).toBe('gpt-6.2-sol');
+      expect(validateOpenAiModel('gpt-5.4', DEFAULT_REASONING_MODEL)).toBe('gpt-5.4');
+
+      // Migration transparente depuis sessionStorage sauvegardé avant le 11/12/2026
+      const storage = createMemoryStorage();
+      storage.setItem(
+        'meshcraft_ai_config',
+        JSON.stringify({
+          provider: 'openai',
+          apiKey: 'sk-test-migrated-legacy-01',
+          fastModel: 'gpt-5-mini-2025-08-07',
+          reasoningModel: 'gpt-5'
+        })
+      );
+      vi.stubGlobal('sessionStorage', storage);
+      const loaded = getAiConfig();
+      expect(loaded.fastModel).toBe('gpt-6.1-terra');
+      expect(loaded.reasoningModel).toBe('gpt-6.2-sol');
+    });
+
+    it('envoie des paramètres OpenAI conformes sur gpt-6.1-terra (max_completion_tokens, reasoning_effort none sans minimal, strict json_schema, zéro temperature)', async () => {
+      const capturedBodies: Array<Record<string, unknown>> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          capturedBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              model: 'gpt-6.1-terra',
+              choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+              usage: { prompt_tokens: 42, completion_tokens: 8, total_tokens: 50 }
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        })
+      );
+
+      const schema = {
+        name: 'gpt6_probe',
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { ok: { type: 'boolean' } },
+          required: ['ok']
+        }
+      };
+
+      const resNone = await callOpenAiStructured<{ ok: boolean }>({
+        apiKey: 'sk-test-gpt6-params',
+        model: 'gpt-6.1-terra',
+        prompt: 'Check none effort',
+        reasoningEffort: 'none',
+        maxCompletionTokens: 512,
+        jsonSchema: schema
+      });
+
+      const resFromMinimal = await callOpenAiStructured<{ ok: boolean }>({
+        apiKey: 'sk-test-gpt6-params',
+        model: 'gpt-6.1-terra',
+        prompt: 'Check minimal normalized to none',
+        reasoningEffort: 'minimal',
+        maxCompletionTokens: 512,
+        jsonSchema: schema
+      });
+
+      expect(resNone.data).toEqual({ ok: true });
+      expect(resNone.modelUsed).toBe('gpt-6.1-terra');
+      expect(resFromMinimal.data).toEqual({ ok: true });
+      expect(capturedBodies).toHaveLength(2);
+      for (const body of capturedBodies) {
+        expect(body.model).toBe('gpt-6.1-terra');
+        expect(body.max_completion_tokens).toBe(512);
+        expect(body.reasoning_effort).toBe('none');
+        expect(body.reasoning_effort).not.toBe('minimal');
+        expect(body).not.toHaveProperty('temperature');
+        expect(body.response_format).toEqual(expect.objectContaining({ type: 'json_schema' }));
+      }
+    });
+
+    it('interrompt immédiatement le screener dès la 1re vague sur HTTP 404 model_not_found / has been deprecated', async () => {
+      expect(isFatalAuthErrorMessage(new Error('OpenAI (404) : model_not_found: The model has been deprecated'))).toBe(true);
+      expect(isFatalAuthErrorMessage(new Error('The model `gpt-5-mini` does not exist'))).toBe(true);
+
+      vi.stubGlobal('sessionStorage', createMemoryStorage());
+      saveAiConfig({
+        provider: 'openai',
+        apiKey: 'sk-test-404-deprecated',
+        fastModel: 'gpt-6.1-terra'
+      });
+
+      let fetchCalls = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          fetchCalls += 1;
+          return new Response(
+            JSON.stringify({
+              error: {
+                message: 'The model `gpt-6.1-terra` has been deprecated and does not exist.',
+                type: 'invalid_request_error',
+                code: 'model_not_found'
+              }
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        })
+      );
+
+      // 105 notices avec résumé = 6 lots (3 vagues de 2 lots) -> doit stopper dès la 1re vague (<= 4 appels avec fallback cascade)
+      const corpus = Array.from({ length: 105 }, (_, i) => ({
+        pmid: String(60000001 + i),
+        title: `Randomized trial #${i + 1}`,
+        authors: 'Martin L',
+        source: 'NEJM',
+        pubDate: '2026',
+        abstract: 'Randomized double-blind clinical trial evaluating active therapy versus placebo over 12 months.'
+      }));
+
+      await expect(
+        runAgentScreeningDeep(corpus, { p: 'Adults', i: 'Active therapy', c: 'Placebo', o: 'Mortality', not: '' })
+      ).rejects.toThrow(/404|déprécié|introuvable|en attente/i);
+
+      // 1re vague uniquement (2 lots concurrents x 2 modèles dans la cascade batch = 4 appels max, jamais 12)
+      expect(fetchCalls).toBeLessThanOrEqual(4);
     });
   });
 });

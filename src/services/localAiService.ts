@@ -2,8 +2,8 @@
  * Service d'Intelligence Artificielle Cloud (OpenAI) pour MeSHcraft Studio
  *
  * Modèles autorisés :
- * - Tier 'fast' / 'batch' : gpt-5-mini (défaut) -> gpt-5-nano (dépouillement, RoB 2)
- * - Tier 'reasoning' : gpt-5.4 (défaut) -> gpt-5-mini (structuration PICO, normalisation, audit PRESS 2015, patch AST)
+ * - Tier 'fast' / 'batch' : gpt-6.1-terra (défaut) -> gpt-6-luna (dépouillement, RoB 2)
+ * - Tier 'reasoning' : gpt-5.4 (défaut) -> gpt-6.1-terra (structuration PICO, normalisation, audit PRESS 2015, patch AST)
  * - Optimisations : Structured Outputs (json_schema strict), compression des résumés, cache d'idempotence et lots isolés
  */
 
@@ -38,6 +38,7 @@ import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService'
 import { setNcbiApiKey } from './pubmedApi';
 import {
   OPENAI_ALLOWED_MODELS,
+  LEGACY_OPENAI_MODEL_ALIASES,
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
   OpenAiAuthError,
@@ -47,6 +48,7 @@ import {
   type OpenAiStructuredCallParams,
   type OpenAiStructuredResult,
   cleanApiKey,
+  resolveLegacyOpenAiModelAlias,
   validateOpenAiModel,
   redactSecretPatterns,
   computeBackoffDelayMs,
@@ -57,9 +59,11 @@ import {
 
 export {
   OPENAI_ALLOWED_MODELS,
+  LEGACY_OPENAI_MODEL_ALIASES,
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
   cleanApiKey,
+  resolveLegacyOpenAiModelAlias,
   validateOpenAiModel,
   redactSecretPatterns,
   computeBackoffDelayMs,
@@ -91,11 +95,12 @@ const DEFAULT_CONFIG: AiConfig = {
 };
 
 const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
-const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-5-mini', 'gpt-5-nano'];
+const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-6.1-terra', 'gpt-6-luna'];
 const REASONING_FALLBACK_MODELS: readonly string[] = [
   'gpt-5.4',
-  'gpt-5-mini',
-  'gpt-5-nano'
+  'gpt-6.1-terra',
+  'gpt-6-luna',
+  'gpt-6.2-sol'
 ];
 
 export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
@@ -108,7 +113,7 @@ export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: str
 /**
  * Sélectionne automatiquement le modèle OpenAI optimal selon la criticité de la tâche :
  * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel (défaut gpt-5.4)
- * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-5-mini)
+ * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-6.1-terra)
  */
 export function resolveActiveModelForTask(config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
   if (taskTier === 'reasoning') {
@@ -249,6 +254,15 @@ export function mapErrorToUserMessage(err: unknown): string {
   }
   if (lower.includes('api key') || lower.includes('incorrect api key') || lower.includes('401') || lower.includes('403') || lower.includes('non configurée') || lower.includes('clé api')) {
     return "Clé API OpenAI manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé OpenAI.";
+  }
+  if (
+    lower.includes('model_not_found') ||
+    lower.includes('has been deprecated') ||
+    lower.includes('does not exist') ||
+    lower.includes('modèle introuvable') ||
+    /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b/i.test(lower)
+  ) {
+    return "Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. gpt-6.1-terra, gpt-5.4).";
   }
   if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
     return "Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.";
@@ -2938,7 +2952,7 @@ export interface BatchScreeningArticleInput {
 }
 
 /**
- * AGENT DE SCREENING PAR LOTS (Routé strictement sur le tier 'batch' mini : gpt-5-mini -> gpt-5-nano) :
+ * AGENT DE SCREENING PAR LOTS (Routé strictement sur le tier 'batch' rapide : gpt-6.1-terra -> gpt-6-luna) :
  * Évaluation clinique simultanée des notices avec cache d'idempotence.
  */
 export async function aiScreenBatchArticles(
@@ -4172,6 +4186,12 @@ export function isFatalAuthErrorMessage(err: unknown): boolean {
     msg.includes('api key') ||
     msg.includes('401') ||
     msg.includes('403') ||
+    msg.includes('model_not_found') ||
+    msg.includes('has been deprecated') ||
+    msg.includes('does not exist') ||
+    msg.includes('modèle introuvable') ||
+    msg.includes('modèle openai') ||
+    /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b|\b404\b.*(?:model|mod[eè]le|not[_\s]found|deprecat)/i.test(msg) ||
     msg.includes('insufficient_quota') ||
     msg.includes('quota exceeded') ||
     msg.includes('exceeded your current quota') ||
@@ -4249,6 +4269,7 @@ export async function runRoB2BatchEvaluationIsolated(
   let failedBatches = 0;
   let processedCount = 0;
   let aborted = false;
+  let fatalError: unknown = null;
 
   if (!articles || articles.length === 0) {
     return { results, completedCount: 0, failedBatches: 0, failedArticleKeys, aborted: false };
@@ -4385,6 +4406,7 @@ export async function runRoB2BatchEvaluationIsolated(
         throw err;
       }
       if (isFatalAuthErrorMessage(err)) {
+        fatalError = err;
         throw err;
       }
       if (err instanceof Rob2JsonParseError && chunk.length > 2) {
@@ -4405,8 +4427,10 @@ export async function runRoB2BatchEvaluationIsolated(
 
   const worker = async (): Promise<void> => {
     while (nextChunkIndex < chunks.length) {
-      if (abortSignal?.aborted) {
-        aborted = true;
+      if (abortSignal?.aborted || fatalError !== null) {
+        if (abortSignal?.aborted) {
+          aborted = true;
+        }
         return;
       }
       const idx = nextChunkIndex++;

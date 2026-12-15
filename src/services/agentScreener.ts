@@ -1,5 +1,5 @@
 /**
- * Agent de Dépouillement Clinique — OpenAI Cloud (Tier 'batch' : gpt-5-mini -> gpt-5-nano)
+ * Agent de Dépouillement Clinique — OpenAI Cloud (Tier 'batch' : gpt-6.1-terra -> gpt-6-luna)
  *
  * L'analyse sémantique est effectuée par le modèle OpenAI haut-débit (Tier 'batch')
  * qui lit le titre, le résumé compressé et les descripteurs MeSH réels de chaque notice bibliographique.
@@ -788,7 +788,7 @@ export async function runAgentScreeningDeep(
   const screenedArticles = screenedSlots.filter((item): item is ScreenedArticle => Boolean(item));
   const metrics = computeScreeningMetrics(screenedArticles);
 
-  // Erreur fatale auth/quota (401, clé invalide, insufficient_quota) : propager même si des notices ont été pré-filtrées localement
+  // Erreur fatale auth/quota/modèle (401, clé invalide, insufficient_quota, 404 model_not_found / deprecated) : propager même si des notices ont été pré-filtrées localement
   if (fatalAuthError !== null && !isCancelled()) {
     throw new Error(
       `${lastErrorMessage || mapErrorToUserMessage(fatalAuthError)} (${failedPendingCount} notice(s) restée(s) en attente).`

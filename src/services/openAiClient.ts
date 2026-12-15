@@ -2,17 +2,59 @@
  * Client OpenAI Cloud officiel pour MeSHcraft Studio
  *
  * Centralise :
- * - la liste blanche des modèles autorisés (`gpt-5-mini`, `gpt-5.4`, `gpt-5-nano`) et leur table de capacités ;
+ * - la liste blanche des modèles autorisés (`gpt-6.1-terra`, `gpt-5.4`, `gpt-6-luna`, `gpt-6.2-sol`),
+ *   les alias rétrocompatibles (`LEGACY_OPENAI_MODEL_ALIASES`) et leur table de capacités ;
  * - les appels structurés (`response_format: { type: 'json_schema', strict: true }`) ;
- * - la résilience réseau (fail-fast 401/403, backoff + jitter sur 429/5xx, fallback modèles, AbortSignal) ;
+ * - la résilience réseau (fail-fast 401/403, remontée explicite 404 model_not_found/deprecated,
+ *   backoff + jitter sur 429/5xx, fallback modèles, AbortSignal) ;
  * - le masquage des secrets (`sk-...`) et le suivi d'utilisation (`usage`).
  */
 
-export const OPENAI_ALLOWED_MODELS = ['gpt-5-mini', 'gpt-5.4', 'gpt-5-nano'] as const;
+export const OPENAI_ALLOWED_MODELS = [
+  'gpt-6.1-terra',
+  'gpt-5.4',
+  'gpt-6-luna',
+  'gpt-6.2-sol'
+] as const;
 export type OpenAiAllowedModel = (typeof OPENAI_ALLOWED_MODELS)[number];
 
-export const DEFAULT_FAST_MODEL: OpenAiAllowedModel = 'gpt-5-mini';
+export const DEFAULT_FAST_MODEL: OpenAiAllowedModel = 'gpt-6.1-terra';
 export const DEFAULT_REASONING_MODEL: OpenAiAllowedModel = 'gpt-5.4';
+
+/**
+ * Table de migration transparente des modèles OpenAI dépréciés (11/12/2026)
+ * vers leurs remplaçants officiels actifs. `gpt-5.4` reste actif et n'est pas remappé.
+ */
+export const LEGACY_OPENAI_MODEL_ALIASES: Readonly<Record<string, OpenAiAllowedModel>> = {
+  'gpt-5-mini': 'gpt-6.1-terra',
+  'gpt-5-mini-2025-08-07': 'gpt-6.1-terra',
+  'gpt-5-nano': 'gpt-6-luna',
+  'gpt-5-nano-2025-08-07': 'gpt-6-luna',
+  'gpt-5': 'gpt-6.2-sol',
+  'gpt-5-2025-08-07': 'gpt-6.2-sol',
+  'gpt-5-pro': 'gpt-6.2-sol',
+  o3: 'gpt-6.2-sol',
+  'o3-pro': 'gpt-6.2-sol'
+};
+
+export function resolveLegacyOpenAiModelAlias(model: string | undefined): OpenAiAllowedModel | null {
+  const cleaned = (model || '').trim().toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned in LEGACY_OPENAI_MODEL_ALIASES) {
+    return LEGACY_OPENAI_MODEL_ALIASES[cleaned];
+  }
+  if (cleaned.startsWith('gpt-5-mini')) return 'gpt-6.1-terra';
+  if (cleaned.startsWith('gpt-5-nano')) return 'gpt-6-luna';
+  if (
+    cleaned === 'gpt-5' ||
+    cleaned.startsWith('gpt-5-2025-') ||
+    cleaned.startsWith('gpt-5-pro') ||
+    /^o3(?:$|-)/.test(cleaned)
+  ) {
+    return 'gpt-6.2-sol';
+  }
+  return null;
+}
 
 export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -22,30 +64,57 @@ export interface OpenAiModelCapabilities {
   readonly minimalEffortToken: 'minimal' | 'none';
 }
 
+const DEFAULT_GPT6_REASONING_CAPABILITIES: OpenAiModelCapabilities = {
+  supportsTemperature: false,
+  supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+  minimalEffortToken: 'none'
+};
+
 export const OPENAI_MODEL_CAPABILITIES: Readonly<Record<OpenAiAllowedModel, OpenAiModelCapabilities>> = {
-  'gpt-5-mini': {
+  'gpt-6.1-terra': {
     supportsTemperature: false,
-    supportedEfforts: ['minimal', 'low', 'medium', 'high'],
-    minimalEffortToken: 'minimal'
+    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    minimalEffortToken: 'none'
   },
-  'gpt-5-nano': {
+  'gpt-6-luna': {
     supportsTemperature: false,
-    supportedEfforts: ['minimal', 'low', 'medium', 'high'],
-    minimalEffortToken: 'minimal'
+    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    minimalEffortToken: 'none'
   },
   'gpt-5.4': {
+    supportsTemperature: false,
+    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    minimalEffortToken: 'none'
+  },
+  'gpt-6.2-sol': {
     supportsTemperature: false,
     supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
     minimalEffortToken: 'none'
   }
 };
 
+export function isReasoningFamilyOpenAiModel(model: string): boolean {
+  const normalized = (model || '').trim().toLowerCase();
+  return /^(?:gpt-[56](?:$|[.-])|o[134](?:$|-))/.test(normalized);
+}
+
+export function getOpenAiModelCapabilities(model: string): OpenAiModelCapabilities | undefined {
+  const normalized = (model || '').trim();
+  if (normalized in OPENAI_MODEL_CAPABILITIES) {
+    return OPENAI_MODEL_CAPABILITIES[normalized as OpenAiAllowedModel];
+  }
+  if (isReasoningFamilyOpenAiModel(normalized)) {
+    return DEFAULT_GPT6_REASONING_CAPABILITIES;
+  }
+  return undefined;
+}
+
 export function resolveReasoningEffortForModel(
   model: string,
   requestedEffort?: OpenAiReasoningEffort
 ): OpenAiReasoningEffort | undefined {
   if (!requestedEffort) return undefined;
-  const caps = OPENAI_MODEL_CAPABILITIES[model as OpenAiAllowedModel];
+  const caps = getOpenAiModelCapabilities(model);
   if (!caps) return requestedEffort;
   if (caps.supportedEfforts.includes(requestedEffort)) {
     return requestedEffort;
@@ -234,14 +303,22 @@ export function cleanApiKey(key?: string): string {
 }
 
 export function validateOpenAiModel(model: string | undefined, fallback: string): string {
+  const aliasedFallback = resolveLegacyOpenAiModelAlias(fallback);
   const safeFallback = (OPENAI_ALLOWED_MODELS as readonly string[]).includes(fallback)
     ? fallback
-    : DEFAULT_FAST_MODEL;
+    : aliasedFallback ?? DEFAULT_FAST_MODEL;
   const cleaned = (model || '').trim();
-  if (!cleaned || !(OPENAI_ALLOWED_MODELS as readonly string[]).includes(cleaned)) {
+  if (!cleaned) {
     return safeFallback;
   }
-  return cleaned;
+  if ((OPENAI_ALLOWED_MODELS as readonly string[]).includes(cleaned)) {
+    return cleaned;
+  }
+  const aliasedModel = resolveLegacyOpenAiModelAlias(cleaned);
+  if (aliasedModel) {
+    return aliasedModel;
+  }
+  return safeFallback;
 }
 
 export function redactSecretPatterns(rawText: string): string {
@@ -373,7 +450,7 @@ export async function callOpenAiChatRaw(params: {
     const currentModel = cascade[modelIdx];
     const hasFallback = modelIdx + 1 < cascade.length;
     const maxAttempts = 2;
-    const modelCaps = OPENAI_MODEL_CAPABILITIES[currentModel as OpenAiAllowedModel];
+    const modelCaps = getOpenAiModelCapabilities(currentModel);
     const resolvedEffort = resolveReasoningEffortForModel(currentModel, params.reasoningEffort);
 
     const requestBody: Record<string, unknown> = {
@@ -422,11 +499,19 @@ export async function callOpenAiChatRaw(params: {
           };
         }
 
-        if (res.status === 404) break;
-
-        const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        const errMsg = redactSecretPatterns(errJson?.error?.message || `HTTP ${res.status}`);
+        const errJson = (await res.json().catch(() => null)) as {
+          error?: { message?: string; code?: string };
+        } | null;
+        const rawCode = typeof errJson?.error?.code === 'string' ? errJson.error.code.trim() : '';
+        const rawMsg = errJson?.error?.message || `HTTP ${res.status}`;
+        const combinedErrMsg =
+          rawCode && !rawMsg.toLowerCase().includes(rawCode.toLowerCase())
+            ? `${rawCode}: ${rawMsg}`
+            : rawMsg;
+        const errMsg = redactSecretPatterns(combinedErrMsg);
         lastErrorMessage = `OpenAI (${res.status}) : ${errMsg}`;
+
+        if (res.status === 404) break;
 
         if (res.status === 401 || res.status === 403) {
           throw new OpenAiAuthError(`Clé API OpenAI invalide ou refusée (HTTP ${res.status}) — ${errMsg}`);
