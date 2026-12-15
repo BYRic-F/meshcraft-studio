@@ -145,6 +145,8 @@ function parseRawRisBlocks(rawContent: string): RawRisEntry[] {
       if (cleanedVal.length > 0) {
         existing.push(cleanedVal);
         currentFields.set(tag, existing);
+      } else if (!currentFields.has(tag)) {
+        currentFields.set(tag, existing);
       }
       lastTag = tag;
       continue;
@@ -157,6 +159,8 @@ function parseRawRisBlocks(rawContent: string): RawRisEntry[] {
         const list = currentFields.get(lastTag);
         if (list && list.length > 0) {
           list[list.length - 1] = `${list[list.length - 1]} ${trimmedContinuation}`.trim();
+        } else {
+          currentFields.set(lastTag, [trimmedContinuation]);
         }
       }
     }
@@ -463,7 +467,6 @@ export function parseRisContent(
     const rawDo = getFirst(fields, 'DO');
     const rawL2 = getFirst(fields, 'L2');
     const doi = normalizeDoi(rawDo) ?? normalizeDoi(rawL2);
-    const c5Pmid = normalizePmid(getFirst(fields, 'C5'));
     const u2Raw = getFirst(fields, 'U2');
     const u2EmbaseId = normalizeEmbaseId(u2Raw);
     const an = getFirst(fields, 'AN');
@@ -475,17 +478,39 @@ export function parseRisContent(
       detectedRecordSource === 'embase' ||
       detectedRecordSource === 'cochrane_reviews' ||
       detectedRecordSource === 'cochrane_central';
-    const extractFallbackPmid = (candidate: string): string | undefined => {
+    const extractPrefixedPmid = (candidate: string): string | undefined => {
       const clean = candidate.trim();
       if (!clean) return undefined;
       const prefixed = /^(?:pmid|pubmed)\s*[:\s]\s*(\d{5,10})$/i.exec(clean);
-      if (prefixed) return normalizePmid(prefixed[1]);
-      if (!isEmbaseOrCochrane) return normalizePmid(clean);
+      return prefixed ? normalizePmid(prefixed[1]) : undefined;
+    };
+    const extractPubMedUrlPmid = (candidate: string): string | undefined => {
+      const clean = candidate.trim();
+      if (!clean) return undefined;
+      const match =
+        /(?:pubmed\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pubmed)\/(\d{5,10})(?:[/?#]|$)/i.exec(
+          clean
+        );
+      return match ? normalizePmid(match[1]) : undefined;
+    };
+    const extractFallbackPmid = (candidate: string): string | undefined => {
+      const prefixed = extractPrefixedPmid(candidate);
+      if (prefixed) return prefixed;
+      if (!isEmbaseOrCochrane) return normalizePmid(candidate.trim());
       return undefined;
     };
+    const rawC5 = getFirst(fields, 'C5');
+    const c5Pmid = normalizePmid(rawC5) ?? extractPrefixedPmid(rawC5);
+    const rawPm = getFirst(fields, 'PM');
+    const pmPmid = normalizePmid(rawPm) ?? extractPrefixedPmid(rawPm);
+    let urlPmid: string | undefined;
+    for (const candidateUrl of getAll(fields, 'UR', 'L2')) {
+      urlPmid = extractPubMedUrlPmid(candidateUrl);
+      if (urlPmid) break;
+    }
     const fallbackPmid = extractFallbackPmid(an) ?? extractFallbackPmid(rawId);
 
-    const pmid = c5Pmid ?? c3Parsed.pmid ?? fallbackPmid;
+    const pmid = c5Pmid ?? pmPmid ?? c3Parsed.pmid ?? urlPmid ?? fallbackPmid;
     const embaseId = u2EmbaseId ?? c3Parsed.embaseId;
     const embasePui = u2Raw ? u2Raw.trim() : undefined;
 

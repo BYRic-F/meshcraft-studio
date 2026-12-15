@@ -9,8 +9,15 @@ import {
   isValidEnglishSearchTerm,
   summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
-import { resolveConceptGroupOfficial } from './meshDatabase';
-import { MeshDescriptorItem } from './rustEngineService';
+import {
+  applyPostIncrementalAxisInvariants,
+  resolveConceptGroupOfficial
+} from './meshDatabase';
+import {
+  compileStructuredAxisRust,
+  type MeshDescriptorItem,
+  type MeshDescriptorNodeRust
+} from './rustEngineService';
 import { isPassiveComparatorConcept } from './localAiService';
 import {
   expandMoleculeSearchTerms,
@@ -22,6 +29,7 @@ import {
 export interface ApplyQueryPatchOptions {
   readonly initialComparatorActive?: boolean;
   readonly articleCount?: number;
+  readonly disableTruncation?: boolean;
   readonly pharmaClassesByGroupId?: ReadonlyMap<
     string,
     PharmaClassLookupResult | readonly PharmaClassLookupResult[]
@@ -237,6 +245,52 @@ function findGroupLocation(
 
 const FORBIDDEN_BROADER_ROOT_SYNTAX_RE = /[[\]"“”«»*;#=<>\\|]/;
 
+function normalizeMeshDescriptorLabelForComparison(raw: string): string {
+  return raw
+    .replace(/\[[^\]]+\]/g, '')
+    .replace(/"/g, '')
+    .split('/')[0]
+    .trim()
+    .toLowerCase();
+}
+
+function compileAxisDryRunPubmedClause(
+  axis: StructuredAxis,
+  disableTruncation = false
+): string {
+  const syntheticMeta = new Map<string, MeshDescriptorNodeRust>();
+  let idx = 1;
+  for (const group of axis.groups) {
+    for (const rawDesc of group.meshDescriptors) {
+      const cleanDesc = rawDesc
+        .replace(/\[[^\]]+\]/g, '')
+        .replace(/"/g, '')
+        .split('/')[0]
+        .trim();
+      if (!cleanDesc) continue;
+      const node: MeshDescriptorNodeRust = {
+        descriptor: cleanDesc,
+        meshId: `D9999${String(idx).padStart(2, '0')}`,
+        allowedSubheadings: [],
+        noExp: false,
+        isMajor: false
+      };
+      idx += 1;
+      if (!syntheticMeta.has(rawDesc)) {
+        syntheticMeta.set(rawDesc, node);
+      }
+      if (!syntheticMeta.has(cleanDesc)) {
+        syntheticMeta.set(cleanDesc, node);
+      }
+    }
+  }
+  return compileStructuredAxisRust(axis, {
+    strategy: 'balanced',
+    useTruncation: !disableTruncation,
+    descriptorMetadata: syntheticMeta
+  }).pubmedClause;
+}
+
 /**
  * Valide une racine MeSH NLM anglaise pour `update_broader_root` / `broaderMeshRoot`.
  * Autorise la virgule NLM inversée (ex. "Nephritis, Interstitial", "Administration, Oral")
@@ -346,7 +400,23 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      const targetAxis = nextAxes[loc.axisIndex];
+      const targetGroup = targetAxis.groups[loc.groupIndex];
+      if (!targetAxis.active) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : l'axe "${targetAxis.picoType}" ciblé par add_synonyms est inactif.`
+        });
+        continue;
+      }
+      if (targetGroup.excludedByCochraneDefault === true) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : le groupe "${op.groupId}" est reporté hors équation par défaut Cochrane (excludedByCochraneDefault).`
+        });
+        continue;
+      }
+
       const newTerms = deduplicateEnglishTerms(op.freeTermsEn || [], [
         ...targetGroup.freeTermsEn,
         ...(targetGroup.expandedInnTerms ?? [])
@@ -364,9 +434,33 @@ export function applyQueryPatchTransaction(
         freeTermsEn: [...targetGroup.freeTermsEn, ...newTerms]
       };
       const matchedPharmaClasses = options?.pharmaClassesByGroupId?.get(targetGroup.id);
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = matchedPharmaClasses
+      const reconciledGroup = matchedPharmaClasses
         ? reconcileGroupFreeTermsWithPharmaClasses(updatedRawGroup, matchedPharmaClasses)
         : updatedRawGroup;
+
+      const beforeClause = compileAxisDryRunPubmedClause(
+        targetAxis,
+        Boolean(options?.disableTruncation)
+      );
+      const candidateAxis: StructuredAxis = {
+        ...targetAxis,
+        groups: targetAxis.groups.map((g, idx) =>
+          idx === loc.groupIndex ? reconciledGroup : g
+        )
+      };
+      const afterClause = compileAxisDryRunPubmedClause(
+        candidateAxis,
+        Boolean(options?.disableTruncation)
+      );
+      if (afterClause === beforeClause) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : les synonymes proposés pour "${op.groupId}" (${newTerms.join(', ')}) sont intégralement absorbés par subsomption de troncature ou filtrage lexical.`
+        });
+        continue;
+      }
+
+      targetAxis.groups[loc.groupIndex] = reconciledGroup;
       appliedOps.push({
         ...op,
         freeTermsEn: newTerms
@@ -384,7 +478,23 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      const targetAxis = nextAxes[loc.axisIndex];
+      const targetGroup = targetAxis.groups[loc.groupIndex];
+      if (!targetAxis.active) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : l'axe "${targetAxis.picoType}" ciblé par remove_synonyms est inactif.`
+        });
+        continue;
+      }
+      if (targetGroup.excludedByCochraneDefault === true) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : le groupe "${op.groupId}" est reporté hors équation par défaut Cochrane (excludedByCochraneDefault).`
+        });
+        continue;
+      }
+
       const requestedNorm = new Set(
         (op.freeTermsEn || []).map((t) => t.trim().toLowerCase()).filter(Boolean)
       );
@@ -449,10 +559,33 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+      const candidateGroup: ConceptGroup = {
         ...targetGroup,
         freeTermsEn: remainingFreeTerms
       };
+      const beforeClause = compileAxisDryRunPubmedClause(
+        targetAxis,
+        Boolean(options?.disableTruncation)
+      );
+      const candidateAxis: StructuredAxis = {
+        ...targetAxis,
+        groups: targetAxis.groups.map((g, idx) =>
+          idx === loc.groupIndex ? candidateGroup : g
+        )
+      };
+      const afterClause = compileAxisDryRunPubmedClause(
+        candidateAxis,
+        Boolean(options?.disableTruncation)
+      );
+      if (afterClause === beforeClause) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : les synonymes retirés sur "${op.groupId}" étaient déjà masqués par subsomption (clause compilée inchangée).`
+        });
+        continue;
+      }
+
+      targetAxis.groups[loc.groupIndex] = candidateGroup;
       appliedOps.push({
         ...op,
         freeTermsEn: matchedTerms
@@ -479,7 +612,22 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      const targetGroup = nextAxes[loc.axisIndex].groups[loc.groupIndex];
+      const targetAxis = nextAxes[loc.axisIndex];
+      const targetGroup = targetAxis.groups[loc.groupIndex];
+      if (!targetAxis.active) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : l'axe "${targetAxis.picoType}" ciblé par update_broader_root est inactif.`
+        });
+        continue;
+      }
+      if (targetGroup.excludedByCochraneDefault === true) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : le groupe "${op.groupId}" est reporté hors équation par défaut Cochrane (excludedByCochraneDefault).`
+        });
+        continue;
+      }
       if (targetGroup.lockedByUser === true || targetGroup.kind === 'drug_inn') {
         rejectedOps.push({
           op,
@@ -488,7 +636,21 @@ export function applyQueryPatchTransaction(
         continue;
       }
 
-      nextAxes[loc.axisIndex].groups[loc.groupIndex] = {
+      const cleanBroaderLower = cleanBroader.toLowerCase();
+      const alreadySameBroader =
+        (targetGroup.broaderMeshRoot || '').trim().toLowerCase() === cleanBroaderLower ||
+        (targetGroup.meshDescriptors.length === 1 &&
+          normalizeMeshDescriptorLabelForComparison(targetGroup.meshDescriptors[0]) ===
+            cleanBroaderLower);
+      if (alreadySameBroader) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : le groupe "${targetGroup.id}" utilise déjà la racine MeSH "${cleanBroader}".`
+        });
+        continue;
+      }
+
+      targetAxis.groups[loc.groupIndex] = {
         ...targetGroup,
         broaderMeshRoot: cleanBroader
       };
@@ -506,6 +668,23 @@ export function applyQueryPatchTransaction(
         rejectedOps.push({
           op,
           reason: `Axe "${op.axis}" introuvable pour set_axis_operator.`
+        });
+        continue;
+      }
+
+      if (!targetAxis.active) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : l'axe "${op.axis}" est inactif.`
+        });
+        continue;
+      }
+
+      const activeNonDeferredGroups = targetAxis.groups.filter((g) => !g.excludedByCochraneDefault);
+      if (targetAxis.interGroupOperator === op.operator || activeNonDeferredGroups.length <= 1) {
+        rejectedOps.push({
+          op,
+          reason: `Opération sans effet (no-op) : l'opérateur "${op.operator}" sur l'axe "${op.axis}" ne modifie pas la clause compilée.`
         });
         continue;
       }
@@ -691,6 +870,13 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       }
 
       resolvedCount += 1;
+      const v1Group = v1GroupsById.get(group.id);
+      const isBroaderRootUpdate = Boolean(
+        v1Group &&
+          group.broaderMeshRoot &&
+          group.broaderMeshRoot.trim().toLowerCase() !==
+            (v1Group.broaderMeshRoot || '').trim().toLowerCase()
+      );
       let candidateGroup: ConceptGroup;
       if (resolver) {
         candidateGroup = await resolver(cloneGroup(group));
@@ -700,6 +886,7 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
             conceptFr: group.labelFr,
             conceptEn: group.conceptEn,
             broaderMeshRoot: group.broaderMeshRoot,
+            preferBroaderMeshRoot: isBroaderRootUpdate,
             kind: group.kind,
             lockedByUser: group.lockedByUser,
             synonymsTiab: group.freeTermsEn
@@ -713,7 +900,6 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
         }
       }
 
-      const v1Group = v1GroupsById.get(group.id);
       const hasOfficialMeshMeta = (g: ConceptGroup): boolean =>
         g.resolutionState === 'mesh' &&
         g.meshDescriptors.length > 0 &&
@@ -788,12 +974,18 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       descriptorMetadataByAxis.set(axis.picoType, axisMetaMap);
     }
 
-    resolvedAxes.push({
-      picoType: axis.picoType,
-      active: axis.active && resolvedGroups.length > 0,
-      interGroupOperator: axis.interGroupOperator,
-      groups: resolvedGroups
-    });
+    const postInvariantAxis = applyPostIncrementalAxisInvariants(
+      {
+        picoType: axis.picoType,
+        active: axis.active && resolvedGroups.length > 0,
+        interGroupOperator: axis.interGroupOperator,
+        groups: resolvedGroups
+      },
+      axisMetaMap,
+      dirtySet
+    );
+
+    resolvedAxes.push(postInvariantAxis);
   }
 
   return {

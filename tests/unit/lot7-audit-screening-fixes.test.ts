@@ -190,7 +190,7 @@ describe('Lot 7 — BUG-7 (convergence & audit IA), QUALITÉ-1 (littérature sec
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot7-screening-key',
-        model: 'gpt-5-mini'
+        model: 'gpt-6.1-terra'
       });
 
       const capturedSystems: string[] = [];

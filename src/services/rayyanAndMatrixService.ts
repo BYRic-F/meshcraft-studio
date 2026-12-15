@@ -141,7 +141,7 @@ export interface BuildReadingMatrixOptions {
 
 export function escapeCsvCell(value: string): string {
   const raw = value || '';
-  const singleLine = raw.replace(/\r?\n/g, ' ');
+  const singleLine = raw.replace(/\r\n?|\n/g, ' ');
   const trimmed = singleLine.trim();
   const safe =
     /^[\s\t\r]*[=+\-@]/.test(singleLine) || /^[\t\r]/.test(raw)
@@ -915,12 +915,20 @@ export function exportReadingMatrixCsv(
  */
 export function escapeMarkdownTableCell(value: string): string {
   return String(value ?? '')
-    .replace(/\r?\n/g, ' ')
+    .replace(/\r\n?|\n/g, ' ')
     .replace(/\|/g, '\\|')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '[$1]')
-    .replace(/\[([^\]]*)\]\(\s*(?:javascript|vbscript|data)\s*:[^)]*\)/gi, '$1')
+    .replace(/\[([^\]]*)\]\(([^)]*)\)/g, (_match, label: string, dest: string) => {
+      const cleanDest = dest.trim();
+      const hasNumericEntity = /&#(?:x[0-9a-f]+|\d+);?/i.test(cleanDest);
+      const isDangerousScheme = /^(?:javascript|vbscript|data)\s*:/i.test(cleanDest);
+      if (hasNumericEntity || isDangerousScheme) {
+        return label;
+      }
+      return `[${label}](${cleanDest})`;
+    })
     .replace(/\b(?:javascript|vbscript|data)\s*:/gi, 'blocked:')
     .trim();
 }

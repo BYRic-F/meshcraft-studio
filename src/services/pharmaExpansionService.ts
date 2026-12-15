@@ -214,8 +214,17 @@ const NEGATION_PREFIX_TOKENS = new Set<string>([
   'sans',
   'except',
   'hors',
-  'sauf'
+  'sauf',
+  'pas',
+  'absence',
+  'aucun',
+  'aucune',
+  'ni'
 ]);
+
+const FRENCH_NEGATION_BRIDGE_SUFFIX_RE =
+  /(?:^|[\s\-/–—])(?:de\s+la|de\s+l['’]|du|des|de|[dl]['’])$/i;
+const FOLDED_FRENCH_BRIDGE_TOKENS = new Set<string>(['d', 'l', 'de', 'du', 'des']);
 
 const GENERIC_BROAD_ATC4_SINGLE_WORDS = new Set<string>([
   'antibiotics',
@@ -235,7 +244,10 @@ const GENERIC_BROAD_ATC4_SINGLE_WORDS = new Set<string>([
 
 function isPrecededByNegationToken(text: string, matchIndex: number): boolean {
   if (matchIndex <= 0) return false;
-  const prefix = text.slice(0, matchIndex).replace(/[\s\-/–—]+$/, '');
+  let prefix = text.slice(0, matchIndex).replace(/[\s\-/–—]+$/, '');
+  if (FRENCH_NEGATION_BRIDGE_SUFFIX_RE.test(prefix)) {
+    prefix = prefix.replace(FRENCH_NEGATION_BRIDGE_SUFFIX_RE, '').replace(/[\s\-/–—]+$/, '');
+  }
   const prevMatch = /([a-zàâäæçéèêëîïôöœùûüÿ]+)$/i.exec(prefix);
   if (!prevMatch) return false;
   return NEGATION_PREFIX_TOKENS.has(foldPharmaText(prevMatch[1]));
@@ -259,11 +271,15 @@ function hasUnnegatedFoldedPhrase(paddedText: string, foldedNeedle: string): boo
   while (searchFrom < paddedText.length) {
     const foundIdx = paddedText.indexOf(token, searchFrom);
     if (foundIdx < 0) return false;
-    // Le texte qui précède `foundIdx` se termine par le mot précédent éventuel
-    const before = paddedText.slice(0, foundIdx).trimEnd();
-    const lastSpace = before.lastIndexOf(' ');
-    const prevWord = lastSpace >= 0 ? before.slice(lastSpace + 1) : before;
-    if (!prevWord || !NEGATION_PREFIX_TOKENS.has(prevWord)) {
+    const beforeWords = paddedText.slice(0, foundIdx).trim().split(/\s+/).filter(Boolean);
+    const w1 = beforeWords[beforeWords.length - 1] ?? '';
+    const w2 = beforeWords[beforeWords.length - 2] ?? '';
+    const w3 = beforeWords[beforeWords.length - 3] ?? '';
+    const isNegated =
+      (Boolean(w1) && NEGATION_PREFIX_TOKENS.has(w1)) ||
+      (FOLDED_FRENCH_BRIDGE_TOKENS.has(w1) && Boolean(w2) && NEGATION_PREFIX_TOKENS.has(w2)) ||
+      ((w1 === 'la' || w1 === 'l') && w2 === 'de' && Boolean(w3) && NEGATION_PREFIX_TOKENS.has(w3));
+    if (!isNegated) {
       return true;
     }
     searchFrom = foundIdx + 1;
@@ -755,17 +771,20 @@ export function lookupPharmaClassesForBlockSync(
     if (hasUnnegatedRegexMatch(combinedRawText, VKA_CLASS_SIGNAL_RE)) {
       addIfAvailable('B01AA');
     }
-    if (FACTOR_XA_CLASS_SIGNAL_RE.test(combinedRawText)) {
+    if (hasUnnegatedRegexMatch(combinedRawText, FACTOR_XA_CLASS_SIGNAL_RE)) {
       addIfAvailable('B01AF');
     }
-    if (DIRECT_THROMBIN_CLASS_SIGNAL_RE.test(combinedRawText)) {
+    if (hasUnnegatedRegexMatch(combinedRawText, DIRECT_THROMBIN_CLASS_SIGNAL_RE)) {
       addIfAvailable('B01AE');
     }
-    if (DOAC_CLASS_SIGNAL_RE.test(combinedRawText)) {
+    if (hasUnnegatedRegexMatch(combinedRawText, DOAC_CLASS_SIGNAL_RE)) {
       addIfAvailable('B01AF');
       addIfAvailable('B01AE');
     }
-    if (hasUnnegatedRegexMatch(combinedRawText, INHALED_CORTICOSTEROID_PHRASE_RE)) {
+    if (
+      hasUnnegatedRegexMatch(combinedRawText, INHALED_CORTICOSTEROID_PHRASE_RE) ||
+      hasUnnegatedRegexMatch(combinedRawText, INHALED_CORTICOSTEROID_ACRONYM_RE)
+    ) {
       addIfAvailable('R03BA');
     }
     if (hasUnnegatedRegexMatch(combinedRawText, SYSTEMIC_CORTICOSTEROID_SIGNAL_RE)) {

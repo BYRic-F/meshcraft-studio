@@ -1044,8 +1044,9 @@ describe('Lot 8 — Expansion pharmacologique déterministe (ANSM/BDPM × NLM Me
       expect(compiledVka.embaseClause).not.toContain(`${inn}*`);
     }
 
-    // Les noms cliniques non-DCI conservent bien leur troncature normale
-    const clinicalStems = computeDerivationalStemsRust([], ['diabetes', 'parkinsonism', 'arthritis']);
-    expect(clinicalStems).toEqual(expect.arrayContaining(['diabete', 'parkinsonis', 'arthritis']));
+    // Les noms cliniques non-DCI conservent bien leur troncature normale (sans dégrader "diabetes" en "diabete*")
+    const clinicalStems = computeDerivationalStemsRust([], ['fractures', 'parkinsonism', 'arthritis', 'diabetes']);
+    expect(clinicalStems).toEqual(expect.arrayContaining(['fracture', 'parkinsonis', 'arthritis']));
+    expect(clinicalStems).not.toContain('diabete');
   });
 });

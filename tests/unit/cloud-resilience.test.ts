@@ -78,7 +78,7 @@ function makeJsonResponse(
 function makeOpenAiOk(
   content: string | Record<string, unknown>,
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number },
-  model = 'gpt-5-mini'
+  model = 'gpt-6.1-terra'
 ): Response {
   const text = typeof content === 'string' ? content : JSON.stringify(content);
   return makeJsonResponse(200, {
@@ -167,8 +167,13 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
   // ===========================================================================
   describe('1. Client OpenAI (openAiClient.ts) & Cascade HTTP 404 / 429 / 503', () => {
     it('exporte la liste blanche officielle et les modèles par défaut OpenAI', () => {
-      expect(OPENAI_ALLOWED_MODELS).toEqual(['gpt-5-mini', 'gpt-5.4', 'gpt-5-nano']);
-      expect(DEFAULT_FAST_MODEL).toBe('gpt-5-mini');
+      expect(OPENAI_ALLOWED_MODELS).toEqual([
+        'gpt-6.1-terra',
+        'gpt-5.4',
+        'gpt-6-luna',
+        'gpt-6.2-sol'
+      ]);
+      expect(DEFAULT_FAST_MODEL).toBe('gpt-6.1-terra');
       expect(DEFAULT_REASONING_MODEL).toBe('gpt-5.4');
     });
 
@@ -194,14 +199,14 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         return makeOpenAiOk(
           { ok: true, label: 'validated' },
           { prompt_tokens: 142, completion_tokens: 38, total_tokens: 180 },
-          'gpt-5-mini'
+          'gpt-6.1-terra'
         );
       });
       vi.stubGlobal('fetch', fetchMock);
 
       const res = await callOpenAiStructured<{ ok: boolean; label: string }>({
         apiKey: 'sk-test-usage-0001',
-        model: 'gpt-5-mini',
+        model: 'gpt-6.1-terra',
         systemPrompt: 'System strict',
         prompt: 'User probe',
         jsonSchema: schemaSpec,
@@ -210,12 +215,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
 
       assertStrictJsonSchemaPayload(capturedBody);
-      expect(capturedBody.model).toBe('gpt-5-mini');
+      expect(capturedBody.model).toBe('gpt-6.1-terra');
       expect(capturedBody).not.toHaveProperty('temperature');
-      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody.reasoning_effort).toBe('none');
       expect(capturedBody.max_completion_tokens).toBe(1024);
       expect(res.data).toEqual({ ok: true, label: 'validated' });
-      expect(res.modelUsed).toBe('gpt-5-mini');
+      expect(res.modelUsed).toBe('gpt-6.1-terra');
       expect(res.usage).toEqual({
         prompt_tokens: 142,
         completion_tokens: 38,
@@ -223,12 +228,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
     });
 
-    it('OpenAI reasoning (429 + 503 -> 200) : cascade de fallback gpt-5.4 -> gpt-5-mini avec retries 503 et zéro temperature', async () => {
+    it('OpenAI reasoning (429 + 503 -> 200) : cascade de fallback gpt-5.4 -> gpt-6.1-terra avec retries 503 et zéro temperature', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-openai-reasoning',
-        fastModel: 'gpt-5-mini',
+        fastModel: 'gpt-6.1-terra',
         reasoningModel: 'gpt-5.4'
       });
 
@@ -250,12 +255,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         if (model === 'gpt-5.4') {
           return makeJsonResponse(429, { error: { message: 'Rate limit reached for gpt-5.4' } });
         }
-        if (model === 'gpt-5-mini') {
+        if (model === 'gpt-6.1-terra') {
           gpt5MiniCalls++;
           if (gpt5MiniCalls === 1) {
             return makeJsonResponse(503, { error: { message: 'Server overloaded' } });
           }
-          return makeOpenAiOk('{"provider":"openai","fallback":"gpt-5-mini"}', undefined, 'gpt-5-mini');
+          return makeOpenAiOk('{"provider":"openai","fallback":"gpt-6.1-terra"}', undefined, 'gpt-6.1-terra');
         }
 
         throw new Error(`Modèle OpenAI inattendu : ${model}`);
@@ -266,11 +271,11 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const outcome = await settleWithFakeTimers(queryAiModel('Test reasoning cascade', 'System', 'reasoning'));
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value).toBe('{"provider":"openai","fallback":"gpt-5-mini"}');
-      expect(requestedModels).toEqual(['gpt-5.4', 'gpt-5-mini', 'gpt-5-mini']);
+      expect(outcome.value).toBe('{"provider":"openai","fallback":"gpt-6.1-terra"}');
+      expect(requestedModels).toEqual(['gpt-5.4', 'gpt-6.1-terra', 'gpt-6.1-terra']);
     });
 
-    it('callOpenAiStructured mappe automatiquement reasoning_effort none <-> minimal lors d une bascule en cascade 429/503 (gpt-5.4 <-> gpt-5-mini)', async () => {
+    it('callOpenAiStructured normalise reasoning_effort minimal -> none lors d une bascule en cascade 429/503 (gpt-5.4 <-> gpt-6.1-terra)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const capturedCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
 
@@ -290,7 +295,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
           return makeOpenAiOk(
             { ok: true },
             { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-            'gpt-5-mini'
+            'gpt-6.1-terra'
           );
         })
       );
@@ -299,7 +304,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         callOpenAiStructured<{ ok: boolean }>({
           apiKey: 'sk-test-structured-fallback',
           model: 'gpt-5.4',
-          fallbackModels: ['gpt-5-mini'],
+          fallbackModels: ['gpt-6.1-terra'],
           reasoningEffort: 'minimal',
           prompt: 'Ping',
           jsonSchema: {
@@ -315,14 +320,14 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
       if (!outcome.ok) throw outcome.error;
 
-      expect(outcome.value.modelUsed).toBe('gpt-5-mini');
+      expect(outcome.value.modelUsed).toBe('gpt-6.1-terra');
       expect(outcome.value.data).toEqual({ ok: true });
       expect(capturedCalls).toEqual([
         { model: 'gpt-5.4', effort: 'none', hasTemp: false },
-        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false }
+        { model: 'gpt-6.1-terra', effort: 'none', hasTemp: false }
       ]);
 
-      // Sens inverse : gpt-5-mini (minimal) -> 429 -> gpt-5.4 (none)
+      // Sens inverse : gpt-6.1-terra (none) -> 429 -> gpt-5.4 (none)
       const reverseCalls: Array<{ model: string; effort?: unknown; hasTemp: boolean }> = [];
       vi.stubGlobal(
         'fetch',
@@ -334,8 +339,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
             effort: body.reasoning_effort,
             hasTemp: Object.prototype.hasOwnProperty.call(body, 'temperature')
           });
-          if (model === 'gpt-5-mini') {
-            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-5-mini' } });
+          if (model === 'gpt-6.1-terra') {
+            return makeJsonResponse(429, { error: { message: 'Rate limit on gpt-6.1-terra' } });
           }
           return makeOpenAiOk({ ok: true }, undefined, 'gpt-5.4');
         })
@@ -344,7 +349,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const revOutcome = await settleWithFakeTimers(
         callOpenAiStructured<{ ok: boolean }>({
           apiKey: 'sk-test-structured-fallback-rev',
-          model: 'gpt-5-mini',
+          model: 'gpt-6.1-terra',
           fallbackModels: ['gpt-5.4'],
           reasoningEffort: 'minimal',
           prompt: 'Ping reverse',
@@ -361,17 +366,17 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
       if (!revOutcome.ok) throw revOutcome.error;
       expect(reverseCalls).toEqual([
-        { model: 'gpt-5-mini', effort: 'minimal', hasTemp: false },
+        { model: 'gpt-6.1-terra', effort: 'none', hasTemp: false },
         { model: 'gpt-5.4', effort: 'none', hasTemp: false }
       ]);
     });
 
-    it('FinOps — Non-escalade absolue du tier batch (gpt-5-mini -> gpt-5-nano, jamais gpt-5.4)', async () => {
+    it('FinOps — Non-escalade absolue du tier batch (gpt-6.1-terra -> gpt-6-luna, jamais gpt-5.4)', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-no-escalate-batch',
-        fastModel: 'gpt-5-mini',
+        fastModel: 'gpt-6.1-terra',
         reasoningModel: 'gpt-5.4'
       });
 
@@ -381,7 +386,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
         vi.fn(async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
           const body = parseBodyJson(init);
           expect(body).not.toHaveProperty('temperature');
-          expect(body.reasoning_effort).toBe('minimal');
+          expect(body.reasoning_effort).toBe('none');
           requestedModels.push(String(body.model ?? ''));
           return makeJsonResponse(429, { error: { message: 'rate limit' } });
         })
@@ -390,7 +395,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const outcome = await settleWithFakeTimers(queryAiModel('Batch prompt', 'System', 'batch'));
       expect(outcome.ok).toBe(false);
       expect(requestedModels.length).toBeGreaterThan(0);
-      expect(requestedModels.every(m => m === 'gpt-5-mini' || m === 'gpt-5-nano')).toBe(true);
+      expect(requestedModels.every(m => m === 'gpt-6.1-terra' || m === 'gpt-6-luna')).toBe(true);
       expect(requestedModels).not.toContain('gpt-5.4');
     });
 
@@ -476,12 +481,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-          expect(String(input)).toBe('https://api.openai.com/v1/models/gpt-5-mini');
+          expect(String(input)).toBe('https://api.openai.com/v1/models/gpt-6.1-terra');
           expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-proj-ValidTestKey0001');
-          return makeJsonResponse(200, { id: 'gpt-5-mini' });
+          return makeJsonResponse(200, { id: 'gpt-6.1-terra' });
         })
       );
-      const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', 'gpt-5-mini');
+      const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', 'gpt-6.1-terra');
       expect(okConn.ok).toBe(true);
       expect(okConn.httpStatus).toBe(200);
 
@@ -491,7 +496,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
           makeJsonResponse(401, { error: { message: 'Invalid sk-proj-SecretTestKey0002' } })
         )
       );
-      const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', 'gpt-5-mini');
+      const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', 'gpt-6.1-terra');
       expect(errConn.ok).toBe(false);
       expect(errConn.httpStatus).toBe(401);
       expect(errConn.message).not.toContain('sk-proj-SecretTestKey0002');
@@ -640,8 +645,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       );
       const evaluations = await aiEvaluateBatchRoB2(articles);
 
-      expect(capturedBody.model).toBe('gpt-5-mini');
-      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody.model).toBe('gpt-6.1-terra');
+      expect(capturedBody.reasoning_effort).toBe('none');
       expect(capturedBody).not.toHaveProperty('temperature');
       assertStrictJsonSchemaPayload(capturedBody);
       expect(evaluations.size).toBe(2);
@@ -707,8 +712,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
 
       assertStrictJsonSchemaPayload(capturedBody);
-      expect(capturedBody.model).toBe('gpt-5-mini');
-      expect(capturedBody.reasoning_effort).toBe('minimal');
+      expect(capturedBody.model).toBe('gpt-6.1-terra');
+      expect(capturedBody.reasoning_effort).toBe('none');
       expect(capturedBody).not.toHaveProperty('temperature');
       expect(res).toHaveLength(1);
       expect(res[0].pmid).toBe('50000001');
@@ -1101,8 +1106,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       expect(capturedBody).not.toBeNull();
       assertStrictJsonSchemaPayload(capturedBody!);
-      expect(capturedBody?.model).toBe('gpt-5-mini');
-      expect(capturedBody?.reasoning_effort).toBe('minimal');
+      expect(capturedBody?.model).toBe('gpt-6.1-terra');
+      expect(capturedBody?.reasoning_effort).toBe('none');
       expect(capturedBody).not.toHaveProperty('temperature');
       expect(secondBatchAttempts).toBe(2);
       expect(streamedPmids).toHaveLength(24);
@@ -1402,7 +1407,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-audit-gpt5',
-        fastModel: 'gpt-5-mini',
+        fastModel: 'gpt-6.1-terra',
         reasoningModel: 'gpt-5.4'
       });
 

@@ -45,7 +45,7 @@ function createMemoryStorage(): Storage {
   };
 }
 
-function makeOpenAiJsonResponse(contentObj: unknown, model = 'gpt-5-mini'): Response {
+function makeOpenAiJsonResponse(contentObj: unknown, model = 'gpt-6.1-terra'): Response {
   return new Response(
     JSON.stringify({
       model,
@@ -144,7 +144,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
     saveAiConfig({
       provider: 'openai',
       apiKey: 'sk-test-lot4-valid-key-123456',
-      fastModel: 'gpt-5-mini',
+      fastModel: 'gpt-6.1-terra',
       reasoningModel: 'gpt-5.4'
     });
   });
@@ -386,7 +386,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
   // 3. P1-Lot B.3 : Cache screening indexé par result.modelUsed (pas safeBatchPrimary)
   // =========================================================================
   describe('3. Cache screening indexé par le modèle réellement exécuté', () => {
-    it('ne pollue pas la clé cache du modèle principal lors un fallback vers gpt-5-nano', async () => {
+    it('ne pollue pas la clé cache du modèle principal lors un fallback vers gpt-6-luna', async () => {
       const requestedModels: string[] = [];
       let callCount = 0;
 
@@ -398,16 +398,16 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
           const model = body.model || '';
           requestedModels.push(model);
 
-          // 1re vague : gpt-5-mini échoue en 404/400 ou erreur non-retryable -> bascule immédiate sur gpt-5-nano
-          if (callCount === 1 && model === 'gpt-5-mini') {
+          // 1re vague : gpt-6.1-terra échoue en 404/400 ou erreur non-retryable -> bascule immédiate sur gpt-6-luna
+          if (callCount === 1 && model === 'gpt-6.1-terra') {
             return new Response(
               JSON.stringify({ error: { message: 'Model overloaded temporarily' } }),
               { status: 404, headers: { 'Content-Type': 'application/json' } }
             );
           }
 
-          // Réponse fallback gpt-5-nano (décision 'maybe')
-          if (model === 'gpt-5-nano') {
+          // Réponse fallback gpt-6-luna (décision 'maybe')
+          if (model === 'gpt-6-luna') {
             return makeOpenAiJsonResponse(
               {
                 results: [
@@ -419,11 +419,11 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
                   }
                 ]
               },
-              'gpt-5-nano'
+              'gpt-6-luna'
             );
           }
 
-          // 2e appel : gpt-5-mini répond enfin normalement (décision 'included')
+          // 2e appel : gpt-6.1-terra répond enfin normalement (décision 'included')
           return makeOpenAiJsonResponse(
             {
               results: [
@@ -431,11 +431,11 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
                   pmid: '1',
                   status: 'included',
                   exclusionCategory: null,
-                  evidenceSnippet: 'Décision issue du modèle principal gpt-5-mini.'
+                  evidenceSnippet: 'Décision issue du modèle principal gpt-6.1-terra.'
                 }
               ]
             },
-            'gpt-5-mini'
+            'gpt-6.1-terra'
           );
         })
       );
@@ -450,20 +450,20 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
       };
       const pico = { p: 'Hypertension', i: 'SGLT2 inhibitors', c: '', o: 'Heart failure' };
 
-      // 1er appel : gpt-5-mini -> 404 -> fallback gpt-5-nano -> stocké sous ::gpt-5-nano
+      // 1er appel : gpt-6.1-terra -> 404 -> fallback gpt-6-luna -> stocké sous ::gpt-6-luna
       const firstRun = await aiScreenBatchArticles([article], pico);
       expect(firstRun[0].status).toBe('maybe');
-      expect(requestedModels).toEqual(['gpt-5-mini', 'gpt-5-nano']);
+      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna']);
 
-      // 2e appel toujours configuré sur gpt-5-mini : NE DOIT PAS recevoir la réponse cachée de gpt-5-nano !
+      // 2e appel toujours configuré sur gpt-6.1-terra : NE DOIT PAS recevoir la réponse cachée de gpt-6-luna !
       const secondRun = await aiScreenBatchArticles([article], pico);
       expect(secondRun[0].status).toBe('included');
-      expect(requestedModels).toEqual(['gpt-5-mini', 'gpt-5-nano', 'gpt-5-mini']);
+      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-terra']);
 
-      // 3e appel sur gpt-5-mini : maintenant servi depuis le cache ::gpt-5-mini (aucun nouvel appel réseau)
+      // 3e appel sur gpt-6.1-terra : maintenant servi depuis le cache ::gpt-6.1-terra (aucun nouvel appel réseau)
       const thirdRun = await aiScreenBatchArticles([article], pico);
       expect(thirdRun[0].status).toBe('included');
-      expect(requestedModels).toEqual(['gpt-5-mini', 'gpt-5-nano', 'gpt-5-mini']);
+      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-terra']);
     });
   });
 

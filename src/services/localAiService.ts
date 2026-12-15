@@ -2,8 +2,8 @@
  * Service d'Intelligence Artificielle Cloud (OpenAI) pour MeSHcraft Studio
  *
  * Modèles autorisés :
- * - Tier 'fast' / 'batch' : gpt-5-mini (défaut) -> gpt-5-nano (dépouillement, RoB 2)
- * - Tier 'reasoning' : gpt-5.4 (défaut) -> gpt-5-mini (structuration PICO, normalisation, audit PRESS 2015, patch AST)
+ * - Tier 'fast' / 'batch' : gpt-6.1-terra (défaut) -> gpt-6-luna (dépouillement, RoB 2)
+ * - Tier 'reasoning' : gpt-5.4 (défaut) -> gpt-6.1-terra (structuration PICO, normalisation, audit PRESS 2015, patch AST)
  * - Optimisations : Structured Outputs (json_schema strict), compression des résumés, cache d'idempotence et lots isolés
  */
 
@@ -38,6 +38,7 @@ import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService'
 import { setNcbiApiKey } from './pubmedApi';
 import {
   OPENAI_ALLOWED_MODELS,
+  LEGACY_OPENAI_MODEL_ALIASES,
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
   OpenAiAuthError,
@@ -47,6 +48,7 @@ import {
   type OpenAiStructuredCallParams,
   type OpenAiStructuredResult,
   cleanApiKey,
+  resolveLegacyOpenAiModelAlias,
   validateOpenAiModel,
   redactSecretPatterns,
   computeBackoffDelayMs,
@@ -57,9 +59,11 @@ import {
 
 export {
   OPENAI_ALLOWED_MODELS,
+  LEGACY_OPENAI_MODEL_ALIASES,
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
   cleanApiKey,
+  resolveLegacyOpenAiModelAlias,
   validateOpenAiModel,
   redactSecretPatterns,
   computeBackoffDelayMs,
@@ -91,11 +95,12 @@ const DEFAULT_CONFIG: AiConfig = {
 };
 
 const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
-const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-5-mini', 'gpt-5-nano'];
+const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-6.1-terra', 'gpt-6-luna'];
 const REASONING_FALLBACK_MODELS: readonly string[] = [
   'gpt-5.4',
-  'gpt-5-mini',
-  'gpt-5-nano'
+  'gpt-6.1-terra',
+  'gpt-6-luna',
+  'gpt-6.2-sol'
 ];
 
 export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
@@ -108,7 +113,7 @@ export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: str
 /**
  * Sélectionne automatiquement le modèle OpenAI optimal selon la criticité de la tâche :
  * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel (défaut gpt-5.4)
- * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-5-mini)
+ * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel (défaut gpt-6.1-terra)
  */
 export function resolveActiveModelForTask(config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
   if (taskTier === 'reasoning') {
@@ -249,6 +254,15 @@ export function mapErrorToUserMessage(err: unknown): string {
   }
   if (lower.includes('api key') || lower.includes('incorrect api key') || lower.includes('401') || lower.includes('403') || lower.includes('non configurée') || lower.includes('clé api')) {
     return "Clé API OpenAI manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé OpenAI.";
+  }
+  if (
+    lower.includes('model_not_found') ||
+    lower.includes('has been deprecated') ||
+    lower.includes('does not exist') ||
+    lower.includes('modèle introuvable') ||
+    /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b/i.test(lower)
+  ) {
+    return "Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. gpt-6.1-terra, gpt-5.4).";
   }
   if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
     return "Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.";
@@ -938,7 +952,7 @@ const EXPLICIT_ACTIVE_ALTERNATIVE_RE =
   /\b(?:vs\.?|versus|contre|plut[ôo]t\s+que|mais|but|instead\s+of|avec|with|plus)\b|[()]/i;
 
 const PASSIVE_SINGLE_CLAUSE_RE =
-  /^(?:placebo|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+(?:th[ée]rapeutique|hormonale|m[ée]dicamenteuse))?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle|conservatrice|symptomatique|expectative)|traitement\s+(?:habituel|standard|usuel|courant|conventionnel|conservateur|symptomatique)|suivi\s+(?:habituel|usuel|standard|courant)|surveillance\s+(?:simple|active|usuelle|habituelle)|observation(?:\s+(?:simple|clinique|seule))?|active\s+surveillance|watchful\s+waiting|conservative\s+(?:management|care|treatment|approach|strategy)|expectant\s+management|supportive\s+care(?:\s+(?:alone|only))?|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)|standard(?:\s+of)?\s+care|standard\s+(?:treatment|therapy)|routine\s+care|treatment\s+as\s+usual|tau|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
+  /^(?:placebo(?:\s+(?:alone|only|seul))?|aucun\s+traitement|sans\s+traitement(?:\s+actif)?|absence\s+de\s+traitement|pas\s+de\s+traitement|abstention(?:\s+(?:th[ée]rapeutique|hormonale|m[ée]dicamenteuse))?|groupe\s+(?:t[ée]moin|contr[ôo]le)|control\s+group|soins?\s+(?:habituels?|courants?|standards?|usuels?|ordinaires?|conventionnels?|de\s+routine)(?:\s+seuls?)?|soins?\s+de\s+support(?:\s+optimaux)?(?:\s+seuls?)?|prise\s+en\s+charge\s+(?:habituelle|standard|usuelle|courante|conventionnelle|conservatrice|symptomatique|expectative)(?:\s+seule)?|traitement\s+(?:habituel|standard|usuel|courant|conventionnel|conservateur|symptomatique)(?:\s+seul)?|suivi\s+(?:habituel|usuel|standard|courant)(?:\s+seul)?|surveillance\s+(?:simple|active|usuelle|habituelle)(?:\s+seule)?|observation(?:\s+(?:simple|clinique|seule))?|active\s+surveillance(?:\s+(?:alone|only))?|watchful\s+waiting(?:\s+(?:alone|only))?|conservative\s+(?:management|care|treatment|approach|strategy)(?:\s+(?:alone|only))?|expectant\s+management(?:\s+(?:alone|only))?|(?:best\s+)?supportive\s+care(?:\s+(?:alone|only))?|liste\s+d['’]attente|wait(?:ing)?\s*list(?:\s+control)?|sham(?:\s+(?:procedure|intervention|treatment|therapy|control))?|no\s+(?:treatment|intervention|therapy|active\s+treatment|comparator|control)|usual\s+(?:care|treatment|diet)(?:\s+(?:alone|only))?|standard(?:\s+of)?\s+care(?:\s+(?:alone|only))?|standard\s+(?:treatment|therapy)(?:\s+(?:alone|only))?|routine\s+care(?:\s+(?:alone|only))?|treatment\s+as\s+usual(?:\s+(?:alone|only))?|tau(?:\s+(?:alone|only))?|habitual\s+diet|normal\s+diet|usual\s+diet|r[ée]gime\s+habituel|alimentation\s+(?:habituelle|normale|usuelle)|apprentissage\s+traditionnel|traditional\s+learning|non[\s-]+expos[ée]s?|unexposed|absence\s+d['’](?:exposition|intervention|restriction|traitement)|sans\s+(?:exposition|intervention|restriction)|no\s+exposure)$/i;
 
 function extractOuterParentheticalParts(
   clause: string
@@ -2564,7 +2578,12 @@ export function parseScreeningResponse(rawResponse: string): BatchScreenItemResu
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') continue;
     const rawPmid = String(item.pmid ?? '').trim();
-    const normalizedPmid = rawPmid.replace(/\D+/g, '') || rawPmid;
+    const prefixedDigits = /^(?:pmid|idlot|id|notice|#)\s*[:#-]?\s*(\d+)$/i.exec(rawPmid);
+    const normalizedPmid = /^\d+$/.test(rawPmid)
+      ? rawPmid
+      : prefixedDigits
+        ? prefixedDigits[1]
+        : rawPmid;
     const normalizedStatus = String(item.status ?? '').toLowerCase().trim();
     if (
       !normalizedPmid ||
@@ -2668,7 +2687,7 @@ const STRUCTURED_SECTION_HEADING_RE =
   /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
 
 export const PROTOCOL_REGISTRY_MENTION_RE =
-  /\b(?:NCT\d{6,}|ISRCTN\d{5,}|EUCTR\d{4}-\d{6}-\d{2}|CRD\d{6,}|PROSPERO\s*(?:CRD)?\d{5,}|ACTRN\d{8,}|ChiCTR\d{6,}|DRKS\d{6,}|JPRN-[A-Za-z0-9]+|UMIN\d{6,}|RBR-[A-Za-z0-9]+)\b/gi;
+  /\b(?:NCT\d{6,}|ISRCTN\d{5,}|EUCTR\d{4}-\d{6}-\d{2}|EudraCT[\s:-]*\d{4}-\d{6}-\d{2}|CTIS[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|EU\s*CT[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|CRD\d{6,}|PROSPERO\s*(?:CRD)?\d{5,}|ACTRN\d{8,}|ChiCTR\d{6,}|DRKS\d{6,}|JPRN-[A-Za-z0-9]+|UMIN\d{6,}|RBR-[A-Za-z0-9]+)\b/gi;
 
 function appendMissingRegistryMentions(sourceText: string, compressedText: string, maxChars: number): string {
   const sourceMatches = Array.from(sourceText.matchAll(PROTOCOL_REGISTRY_MENTION_RE)).map((m) => m[0].trim());
@@ -2933,7 +2952,7 @@ export interface BatchScreeningArticleInput {
 }
 
 /**
- * AGENT DE SCREENING PAR LOTS (Routé strictement sur le tier 'batch' mini : gpt-5-mini -> gpt-5-nano) :
+ * AGENT DE SCREENING PAR LOTS (Routé strictement sur le tier 'batch' rapide : gpt-6.1-terra -> gpt-6-luna) :
  * Évaluation clinique simultanée des notices avec cache d'idempotence.
  */
 export async function aiScreenBatchArticles(
@@ -2980,6 +2999,13 @@ export async function aiScreenBatchArticles(
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
+  const secondaryLiteratureAllowed = allowsSecondaryLiterature(screeningContext);
+  const systematicOnlyMode = isSystematicOnlyScreening(screeningContext);
+
+  const studyDesignIncludedDirective = systematicOnlyMode
+    ? `   - Mode Revues systématiques / Méta-analyses exclusif : seules les revues systématiques, méta-analyses et méta-analyses en réseau (NMA) portant sur la question clinique sont éligibles au statut "included" ; toute étude primaire isolée (ECR, cohorte, cas-témoins, transversale, série de cas) doit être exclue (exclusionCategory "study_design").`
+    : `   - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).`;
+
   const SCREENING_STATIC_DIRECTIVES = `Tu es un médecin méthodologiste senior expert en revues systématiques (directives PRISMA 2020 et Cochrane Handbook for Systematic Reviews of Interventions).
 Tu assures la pré-sélection rigoureuse sur titres et résumés (Title & Abstract Screening) avec sensibilité clinique maximale et traçabilité reproductible.
 
@@ -2987,7 +3013,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
 1. STATUT "included" :
    - La population étudiée (P), l'intervention ou l'exposition évaluée (I/E), le comparateur actif nommé (C, lorsqu'un comparateur actif spécifique est exigé), le domaine du critère de jugement cible (O, lorsqu'il est renseigné) et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
    - Exigence sur le critère de jugement (O) : lorsqu'un critère O est renseigné (y compris s'il a été retiré du AND de l'équation), le statut "included" exige qu'au moins un critère O (ou une composante directe de O) soit réellement évalué dans les RÉSULTATS (pas simplement mentionné dans le contexte / Background). Si un ECR valide concorde sur P/I/C mais que le résumé ne rapporte que des biomarqueurs ou critères intermédiaires sans mention de O dans les résultats, classer en "maybe" (ou en "excluded" avec exclusionCategory "outcome" si totalement hors sujet), JAMAIS en "included".
-   - Les essais cliniques randomisés (ECR), études observationnelles analytiques (cohortes, cas-témoins, transversales analytiques) ou études de pharmacovigilance portant sur la question clinique doivent être retenus pour lecture sur texte intégral (les revues systématiques et méta-analyses suivent la directive dédiée du contexte méthodologique ci-dessous).
+${studyDesignIncludedDirective}
    - Ne JAMAIS classer en "included" une étude qui compare l'intervention I uniquement à un placebo, à l'absence de traitement ou à une autre classe active lorsqu'un comparateur actif spécifique (C) est exigé, ni une étude centrée exclusivement sur un événement/objectif hors du critère de jugement cible (O).
    - Essais contrôlés randomisés multi-bras (≥ 3 bras) : un essai comportant un bras Intervention (I) éligible et un bras Comparateur (C) éligible distincts reste éligible — ne JAMAIS l'exclure du seul fait de la présence d'un 3e bras supplémentaire.
    - Comparateur abstention / absence de traitement / prise en charge conservatrice (ex. « sans antibiotique », « observation ») : un essai contrôlé contre placebo ou sham (contrôle passif aveuglé) reste pleinement éligible — ne JAMAIS l'exclure pour motif "comparator".
@@ -2997,7 +3023,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
    - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
    - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : lorsque le résumé reste compatible avec le PICO mais ne détaille pas les critères secondaires (O muet) ou ne précise pas le bras comparateur (C non précisé), ou lorsqu'un axe est passif/non renseigné, NE JAMAIS exclure par défaut : classer impérativement en "maybe". En revanche, cette prudence NE s'applique PAS lorsque le résumé documente explicitement un comparateur incompatible (ex. placebo seul, traitement de fond commun ou autre classe active sans bras C) ou porte exclusivement sur un critère/objectif sans lien avec O (dans ces cas -> "excluded").
    - Classer également en "maybe" toute étude dont l'intervention, la population, le comparateur ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
-   - Ne JAMAIS classer en "included" une communication ou un abstract de congrès isolé ("Conference Abstract", "Meeting Abstract", "Conference Paper") : les classer en "maybe" (pour vérifier l'existence d'une publication complète) ou en "excluded" si hors périmètre.
+   - Protocoles d'essais sans résultats publiés ("Study protocol", "Rationale and design for...", "Trial design", "Baseline characteristics" sans résultats comparatifs), fiches de registres ClinicalTrials/ICTRP seules et abstracts de congrès isolés ("Conference Abstract", "Meeting Abstract", "Conference Paper") : ne JAMAIS les classer en "included" — les classer en "maybe" par précaution Cochrane (pour vérifier l'existence d'une publication complète de résultats), ou en "excluded" uniquement si le sujet (P/I/C/O) est manifestement hors périmètre.
 3. STATUT "excluded" :
    - À n'utiliser QUE lorsqu'une cause d'inéligibilité formelle et certaine est explicitement établie dès le titre, le résumé, les types de publication ou les descripteurs MeSH :
      * modèle exclusivement animal, cellulaire, in vitro ou in silico sans données cliniques humaines ;
@@ -3008,7 +3034,7 @@ DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded"
      * comparateur incompatible (exclusionCategory "comparator") : lorsque C spécifie un comparateur actif nommé (ex. une classe pharmacologique ou molécule précise), exclure toute étude qui compare I uniquement à un placebo, à l'absence de traitement ou à une autre classe active distincte sans bras C (même si C a été retiré de l'équation booléenne pour préserver la sensibilité) ;
      * comparaison intra-intervention I vs I (exclusionCategory "comparator") : exclure toute étude comparant uniquement deux schémas, doses, durées ou voies d'administration de la même intervention I (ex. antibiotique IV vs oral, 1 jour vs 4 jours) sans bras contrôle / abstention / placebo / comparateur C distinct ;
      * critère de jugement incompatible (exclusionCategory "outcome") : lorsque O précise un événement ou objectif clinique ciblé, exclure toute étude dont le résumé rapporte exclusivement un autre type d'événement, de mécanisme ou d'objectif sans rapport avec O (ex. pharmacovigilance thrombotique pure ou procédure endoscopique thérapeutique sans évaluation du critère préventif O) ;
-     * plan d'étude inéligible sans données originales ni résultats exploitables (exclusionCategory "study_design") : classer SYSTÉMATIQUEMENT en "excluded" (jamais en "included" ni "maybe") les protocoles d'essais sans résultats publiés ("Study protocol", "Rationale and design for...", "Trial design", "Baseline characteristics" sans résultats comparatifs), les enregistrements ClinicalTrials/ICTRP seuls, les revues narratives de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai (y compris sur une question observationnelle PECO), les commentaires/opinions/éditoriaux/lettres/recommandations/errata et les cas cliniques isolés hors série. Ne JAMAIS classer une revue narrative, un protocole sans résultats, un éditorial ou une recommandation en "included".
+     * plan d'étude inéligible sans données originales (exclusionCategory "study_design") : exclure les revues narratives de type "Review" sans méthodologie systématique "Systematic Review" / "Meta-Analysis" ni données primaires de cohorte/cas-témoins/transversale/essai (y compris sur une question observationnelle PECO), les commentaires/opinions/éditoriaux/lettres/recommandations/errata et les cas cliniques isolés hors série. Ne JAMAIS classer une revue narrative, un protocole sans résultats, un éditorial ou une recommandation en "included".
 
 TAXONOMIE PRISMA 2020 POUR "exclusionCategory" :
 - Si et UNIQUEMENT si status === "excluded", renseigne "exclusionCategory" avec EXACTEMENT l'une de ces 7 clés normalisées :
@@ -3048,8 +3074,6 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
   const normalizedFilters = Array.from(
     new Set((screeningContext?.activeFilters || []).map((f) => f.trim().toLowerCase()).filter(Boolean))
   );
-  const secondaryLiteratureAllowed = allowsSecondaryLiterature(screeningContext);
-  const systematicOnlyMode = isSystematicOnlyScreening(screeningContext);
   if (systematicOnlyMode) {
     contextLines.push(
       `- Littérature secondaire autorisée (filtre Revues systématiques / Méta-analyses exclusif actif) : cette revue cible EXCLUSIVEMENT des revues systématiques, méta-analyses et méta-analyses en réseau (NMA) pertinentes portant sur le PICO (statut "included"). Exclure impérativement (status "excluded", exclusionCategory "study_design") toute étude primaire isolée (ECR, cohorte, étude cas-témoins, étude transversale, série de cas) ainsi que les revues narratives sans méthode systématique.`
@@ -3080,11 +3104,21 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
   if (screeningContext?.activePico) {
     const nonDiscriminantAxes: string[] = [];
     const queryOmittedClinicalAxes: string[] = [];
+    const cleanP = (pico.p || '').trim();
     const cleanC = (pico.c || '').trim();
     const cleanO = (pico.o || '').trim();
+    const isGenericPopulation =
+      !cleanP ||
+      /^(?:non\s+sp[ée]cifi[ée]e?|not\s+specified|aucune?|none|all\s+populations?|toutes?\s+populations?|population\s+g[ée]n[ée]rale|general\s+population)$/i.test(
+        cleanP
+      );
 
     if (screeningContext.activePico.p === false) {
-      nonDiscriminantAxes.push('P');
+      if (!isGenericPopulation) {
+        queryOmittedClinicalAxes.push('P');
+      } else {
+        nonDiscriminantAxes.push('P');
+      }
     }
     if (screeningContext.activePico.i === false) {
       nonDiscriminantAxes.push('I/E');
@@ -3106,6 +3140,11 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
 
     if (queryOmittedClinicalAxes.length > 0) {
       const incompatibilityExamples: string[] = [];
+      if (queryOmittedClinicalAxes.includes('P')) {
+        incompatibilityExamples.push(
+          'population clinique incompatible avec P (ex. âge, pathologie ou contexte hors périmètre) -> exclusionCategory "population"'
+        );
+      }
       if (queryOmittedClinicalAxes.includes('C')) {
         incompatibilityExamples.push(
           'comparateur placebo seul ou autre bras incompatible au lieu du comparateur actif C -> exclusionCategory "comparator"'
@@ -3232,10 +3271,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
     for (const cleanItem of validFresh) {
       const rawKey = String(cleanItem.pmid || '').trim();
       let matchedArticle = uncachedArticles.find(
-        (a) =>
-          getArticleKey(a) === rawKey ||
-          (Boolean(a.id) && a.id === rawKey) ||
-          (Boolean(a.pmid) && a.pmid.trim() === rawKey)
+        (a) => getArticleKey(a) === rawKey || (Boolean(a.id) && a.id === rawKey)
       );
 
       if (!matchedArticle && /^\d{1,3}$/.test(rawKey)) {
@@ -3243,6 +3279,12 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         if (batchIdx >= 0 && batchIdx < uncachedArticles.length) {
           matchedArticle = uncachedArticles[batchIdx];
         }
+      }
+
+      if (!matchedArticle) {
+        matchedArticle = uncachedArticles.find(
+          (a) => Boolean(a.pmid) && a.pmid.trim() === rawKey
+        );
       }
 
       if (!matchedArticle) continue;
@@ -3619,12 +3661,17 @@ export function inferStudyDesignFromText(
     return 'trial_registry';
   }
 
+  const titleLower = title.toLowerCase();
   const titleAndAbstract = `${title} ${abstract}`.toLowerCase();
   const combinedWithSnippet = `${title} ${abstract} ${recordMeta?.evidenceSnippet || ''}`.toLowerCase();
-  const isSystematicReviewText =
-    /\b(?:systematic\s+review|meta-analysis|meta\s+analysis|umbrella\s+review|scoping\s+review|prospero)\b/.test(
-      titleAndAbstract
-    );
+  const systematicReviewRe =
+    /\b(?:systematic\s+review|meta-analysis|meta\s+analysis|umbrella\s+review|scoping\s+review|prospero)\b/;
+  const isSystematicReviewTitle = systematicReviewRe.test(titleLower);
+  const isSystematicReviewText = systematicReviewRe.test(titleAndAbstract);
+  const hasExplicitNonRandomized = /\b(?:non[\s-]+randomi[sz]ed|unrandomi[sz]ed)\b/.test(combinedWithSnippet);
+  const hasRandomizedTextMarker =
+    !hasExplicitNonRandomized &&
+    /\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|rct)\b/.test(titleAndAbstract);
 
   const normalizedTypes = new Set(
     (publicationTypes ?? []).map(pt => pt.trim().toLowerCase()).filter(Boolean)
@@ -3642,8 +3689,7 @@ export function inferStudyDesignFromText(
     if (
       normalizedTypes.has('systematic review') ||
       normalizedTypes.has('meta-analysis') ||
-      normalizedTypes.has('network meta-analysis') ||
-      isSystematicReviewText
+      normalizedTypes.has('network meta-analysis')
     ) {
       return 'review';
     }
@@ -3657,7 +3703,16 @@ export function inferStudyDesignFromText(
     }
 
     if (
+      normalizedTypes.has('clinical trial') ||
+      normalizedTypes.has('clinical trial, phase iii') ||
+      normalizedTypes.has('clinical trial, phase iv')
+    ) {
+      return hasRandomizedTextMarker ? 'rct' : 'observational';
+    }
+
+    if (
       normalizedTypes.has('observational study') ||
+      normalizedTypes.has('cohort studies') ||
       normalizedTypes.has('comparative study') ||
       normalizedTypes.has('multicenter study') ||
       normalizedTypes.has('clinical trial, phase ii') ||
@@ -3665,6 +3720,10 @@ export function inferStudyDesignFromText(
       normalizedTypes.has('clinical trial, phase i/ii')
     ) {
       return 'observational';
+    }
+
+    if (isSystematicReviewTitle) {
+      return 'review';
     }
 
     if (
@@ -3681,14 +3740,10 @@ export function inferStudyDesignFromText(
     }
   }
 
-  if (isSystematicReviewText) {
+  if (isSystematicReviewTitle) {
     return 'review';
   }
-  const hasExplicitNonRandomized = /\b(?:non[\s-]+randomi[sz]ed|unrandomi[sz]ed)\b/.test(combinedWithSnippet);
-  if (
-    !hasExplicitNonRandomized &&
-    /\b(?:randomi[sz]ed|double-blind|single-blind|placebo-controlled|crossover\s+trial|rct)\b/.test(titleAndAbstract)
-  ) {
+  if (hasRandomizedTextMarker) {
     return 'rct';
   }
   if (
@@ -3697,6 +3752,9 @@ export function inferStudyDesignFromText(
     )
   ) {
     return 'observational';
+  }
+  if (isSystematicReviewText) {
+    return 'review';
   }
   if (
     /\b(?:narrative\s+review|literature\s+review|state\s+of\s+the\s+art|clinical\s+seminar|editorial|commentary|letter\s+to\s+the\s+editor|guidelines?|consensus\s+(?:statement|recommendations?)|case\s+report)\b/.test(
@@ -3920,7 +3978,7 @@ CRITÈRES DÉTAILLÉS DE COTATION PAR DOMAINE (VALEURS AUTORISÉES : "low", "mod
   * "moderate" : critère clinique ou score potentiellement sensible à l'observateur sans précision sur l'insu de l'évaluateur.
   * "high" : critère purement subjectif auto-déclaré en ouvert sans adjudication ni aveugle.
 - Domaine D5 — Sélection du résultat rapporté (Selection of the reported result) :
-  * "low" : UNIQUEMENT si un identifiant d'enregistrement prospectif de protocole (NCT..., ISRCTN..., EudraCT..., PROSPERO CRD..., UMIN...) ou un plan d'analyse statistique pré-spécifié est explicitement cité.
+  * "low" : UNIQUEMENT si un identifiant d'enregistrement prospectif de protocole (NCT..., ISRCTN..., EudraCT..., CTIS..., PROSPERO CRD..., UMIN...) ou un plan d'analyse statistique pré-spécifié est explicitement cité.
   * "moderate" : aucun numéro d'enregistrement ni protocole pré-enregistré mentionné dans le résumé.
   * "high" : discordance explicite ou changement suspecté de critère de jugement principal / analyse en sous-groupe post-hoc présentée comme critère principal.
 
@@ -4027,10 +4085,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
     const rawKey = String(item?.pmid ?? item?.recordId ?? '').trim();
 
     let matchedArticle = articles.find(
-      (a) =>
-        getArticleKey(a) === rawKey ||
-        (Boolean(a.id) && a.id === rawKey) ||
-        (Boolean(a.pmid) && a.pmid.trim() === rawKey)
+      (a) => getArticleKey(a) === rawKey || (Boolean(a.id) && a.id === rawKey)
     );
 
     if (!matchedArticle && /^\d{1,3}$/.test(rawKey)) {
@@ -4038,6 +4093,10 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       if (batchIdx >= 0 && batchIdx < articles.length) {
         matchedArticle = articles[batchIdx];
       }
+    }
+
+    if (!matchedArticle) {
+      matchedArticle = articles.find((a) => Boolean(a.pmid) && a.pmid.trim() === rawKey);
     }
 
     if (!matchedArticle) continue;
@@ -4062,10 +4121,19 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
     const d5: 'low' | 'moderate' | 'high' = d5Downgraded ? 'moderate' : d5Raw;
     const overall = computeCochraneOverallRating(d1, d2, d3, d4, d5);
 
-    const rawJustification =
+    const baseJustification =
       typeof item.justification === 'string' && item.justification.trim().length > 0
         ? item.justification.trim()
         : "Pré-évaluation sur résumé (domaines non documentés cotés 'Modéré' à vérifier sur texte intégral)";
+    const isEnglishJustification =
+      /\b(?:the|and|with|not\s+reported|randomized|blinding|abstract)\b/i.test(baseJustification) &&
+      !/[àâäçéèêëîïôöùûü]/i.test(baseJustification);
+    const d5DowngradeNote = isEnglishJustification
+      ? " [D5 guardrail: downgraded to 'Moderate' because no protocol/registry identifier was detected in the abstract.]"
+      : " [Garde-fou D5 : reclassé en « Modéré » faute d'identifiant de protocole/registre détecté dans le résumé.]";
+    const rawJustification = d5Downgraded
+      ? `${baseJustification}${d5DowngradeNote}`
+      : baseJustification;
 
     resultMap.set(mapKey, {
       recordId: recordKey,
@@ -4110,14 +4178,26 @@ export interface Rob2IsolatedEvaluationOutcome {
   readonly aborted: boolean;
 }
 
-function isFatalAuthErrorMessage(err: unknown): boolean {
+export function isFatalAuthErrorMessage(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return (
     err instanceof OpenAiAuthError ||
     msg.includes('clé api') ||
     msg.includes('api key') ||
     msg.includes('401') ||
-    msg.includes('403')
+    msg.includes('403') ||
+    msg.includes('model_not_found') ||
+    msg.includes('has been deprecated') ||
+    msg.includes('does not exist') ||
+    msg.includes('modèle introuvable') ||
+    msg.includes('modèle openai') ||
+    /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b|\b404\b.*(?:model|mod[eè]le|not[_\s]found|deprecat)/i.test(msg) ||
+    msg.includes('insufficient_quota') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('exceeded your current quota') ||
+    msg.includes('quota openai') ||
+    msg.includes('crédit openai') ||
+    msg.includes('billing')
   );
 }
 
@@ -4189,6 +4269,7 @@ export async function runRoB2BatchEvaluationIsolated(
   let failedBatches = 0;
   let processedCount = 0;
   let aborted = false;
+  let fatalError: unknown = null;
 
   if (!articles || articles.length === 0) {
     return { results, completedCount: 0, failedBatches: 0, failedArticleKeys, aborted: false };
@@ -4325,6 +4406,7 @@ export async function runRoB2BatchEvaluationIsolated(
         throw err;
       }
       if (isFatalAuthErrorMessage(err)) {
+        fatalError = err;
         throw err;
       }
       if (err instanceof Rob2JsonParseError && chunk.length > 2) {
@@ -4345,8 +4427,10 @@ export async function runRoB2BatchEvaluationIsolated(
 
   const worker = async (): Promise<void> => {
     while (nextChunkIndex < chunks.length) {
-      if (abortSignal?.aborted) {
-        aborted = true;
+      if (abortSignal?.aborted || fatalError !== null) {
+        if (abortSignal?.aborted) {
+          aborted = true;
+        }
         return;
       }
       const idx = nextChunkIndex++;

@@ -298,9 +298,21 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
       ? raw.recordKind
       : inferRecordKindFromPubTypes(raw.publicationTypes, sources[0]);
 
-  const title = raw.title || '';
-  const authors = raw.authors || '';
-  const pubDate = raw.pubDate || '';
+  const title = typeof raw.title === 'string' ? raw.title : '';
+  const authors = Array.isArray(raw.authors)
+    ? (raw.authors as unknown[])
+        .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+        .map((entry) => entry.trim())
+        .join(', ')
+    : typeof raw.authors === 'string'
+      ? raw.authors
+      : '';
+  const pubDate =
+    typeof raw.pubDate === 'string'
+      ? raw.pubDate
+      : typeof raw.pubDate === 'number' && Number.isFinite(raw.pubDate)
+        ? String(raw.pubDate)
+        : '';
 
   const id =
     typeof raw.id === 'string' && raw.id.trim().length > 0
@@ -317,6 +329,15 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
     sanitizeExternalUrl(typeof raw.url === 'string' ? raw.url : '') ||
     resolvePreferredUrl(identifiers, pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : '');
 
+  const validStatuses = new Set<ScreenedArticle['status']>(['included', 'maybe', 'excluded', 'pending']);
+  const status: ScreenedArticle['status'] = validStatuses.has(raw.status) ? raw.status : 'pending';
+  const volume = typeof raw.volume === 'string' && raw.volume.trim() ? raw.volume.trim() : undefined;
+  const issue = typeof raw.issue === 'string' && raw.issue.trim() ? raw.issue.trim() : undefined;
+  const startPage =
+    typeof raw.startPage === 'string' && raw.startPage.trim() ? raw.startPage.trim() : undefined;
+  const endPage =
+    typeof raw.endPage === 'string' && raw.endPage.trim() ? raw.endPage.trim() : undefined;
+
   return {
     id,
     pmid,
@@ -326,17 +347,31 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
     recordKind,
     title,
     authors,
-    source: raw.source || '',
+    source: typeof raw.source === 'string' ? raw.source : '',
     pubDate,
-    abstract: raw.abstract || '',
-    meshHeadings: Array.isArray(raw.meshHeadings) ? [...raw.meshHeadings] : [],
-    publicationTypes: Array.isArray(raw.publicationTypes) ? [...raw.publicationTypes] : [],
-    ...(raw.language ? { language: raw.language } : {}),
+    ...(volume ? { volume } : {}),
+    ...(issue ? { issue } : {}),
+    ...(startPage ? { startPage } : {}),
+    ...(endPage ? { endPage } : {}),
+    abstract: typeof raw.abstract === 'string' ? raw.abstract : '',
+    meshHeadings: Array.isArray(raw.meshHeadings)
+      ? raw.meshHeadings.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    publicationTypes: Array.isArray(raw.publicationTypes)
+      ? raw.publicationTypes.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    ...(typeof raw.language === 'string' && raw.language.trim() ? { language: raw.language.trim() } : {}),
     url,
-    status: raw.status || 'pending',
-    ...(raw.exclusionReason ? { exclusionReason: raw.exclusionReason } : {}),
-    ...(raw.evidenceSnippet ? { evidenceSnippet: raw.evidenceSnippet } : {}),
-    ...(raw.evaluatedBy ? { evaluatedBy: raw.evaluatedBy } : {})
+    status,
+    ...(typeof raw.exclusionReason === 'string' && raw.exclusionReason.trim()
+      ? { exclusionReason: raw.exclusionReason }
+      : {}),
+    ...(typeof raw.evidenceSnippet === 'string' && raw.evidenceSnippet.trim()
+      ? { evidenceSnippet: raw.evidenceSnippet }
+      : {}),
+    ...(typeof raw.evaluatedBy === 'string' && raw.evaluatedBy.trim()
+      ? { evaluatedBy: raw.evaluatedBy }
+      : {})
   };
 }
 
@@ -465,18 +500,9 @@ async function putRecord(record: SavedReviewSnapshot): Promise<SavedReviewSnapsh
     }
     if (normalized.id === ACTIVE_DRAFT_ID) {
       console.error(
-        '[MeSHcraft Storage] Échec de persistance IndexedDB du brouillon actif ; nettoyage du brouillon périmé tenté :',
+        '[MeSHcraft Storage] Échec de persistance IndexedDB du brouillon actif (repli mémoire sans suppression du dernier brouillon valide sur disque) :',
         err
       );
-      if (db) {
-        db.close();
-        db = null;
-      }
-      try {
-        await deleteRecord(ACTIVE_DRAFT_ID);
-      } catch {
-        // Ignorer si IndexedDB reste inaccessible pendant le nettoyage
-      }
     }
     memoryStore.set(normalized.id, normalized);
     return normalized;
@@ -504,8 +530,43 @@ async function getRecord(id: string): Promise<SavedReviewSnapshot | null> {
       req.onsuccess = () => resolve((req.result as SavedReviewSnapshot | undefined) ?? null);
       req.onerror = () => reject(req.error ?? new Error('IndexedDB read error'));
     });
-    if (record && record.schemaVersion === 1) {
-      return normalizeSnapshotForStorage(record, { preserveUpdatedAt: true });
+    if (record !== null && record !== undefined) {
+      const isStructurallyValid =
+        isPlainObject(record) &&
+        isPlainObject(record.picoInputs) &&
+        Array.isArray(record.screenedArticles);
+      if (!isStructurallyValid) {
+        if (id === ACTIVE_DRAFT_ID) {
+          if (db) {
+            db.close();
+            db = null;
+          }
+          try {
+            await deleteRecord(ACTIVE_DRAFT_ID);
+          } catch {
+            // Ignorer si IndexedDB reste inaccessible pendant le nettoyage
+          }
+        }
+        return null;
+      }
+      if (record.schemaVersion === 1) {
+        try {
+          return normalizeSnapshotForStorage(record, { preserveUpdatedAt: true });
+        } catch {
+          if (id === ACTIVE_DRAFT_ID) {
+            if (db) {
+              db.close();
+              db = null;
+            }
+            try {
+              await deleteRecord(ACTIVE_DRAFT_ID);
+            } catch {
+              // Ignorer si IndexedDB reste inaccessible pendant le nettoyage
+            }
+          }
+          return null;
+        }
+      }
     }
     return record;
   } catch {
@@ -720,9 +781,53 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
   const screenedArticles = (stripSensitiveKeys(parsed.screenedArticles) as ScreenedArticle[]).map(
     art => hydrateLegacyScreenedArticle(art)
   );
-  const robEvaluations = stripSensitiveKeys(parsed.robEvaluations) as Record<string, Rob2ArticleEvaluation>;
-  const importBatches = Array.isArray(parsed.importBatches)
-    ? (stripSensitiveKeys(parsed.importBatches) as SourceImportBatch[])
+  const rawRobObj = stripSensitiveKeys(parsed.robEvaluations) as Record<string, unknown>;
+  const robEvaluations: Record<string, Rob2ArticleEvaluation> = {};
+  for (const [key, value] of Object.entries(rawRobObj)) {
+    if (key.trim().length > 0 && isPlainObject(value)) {
+      robEvaluations[key] = value as unknown as Rob2ArticleEvaluation;
+    }
+  }
+  const validSourceSet = new Set<string>(CANONICAL_SOURCE_ORDER);
+  const importBatches: SourceImportBatch[] | undefined = Array.isArray(parsed.importBatches)
+    ? (stripSensitiveKeys(parsed.importBatches) as unknown[])
+        .filter((entry): entry is Record<string, unknown> => {
+          if (!isPlainObject(entry)) return false;
+          const src = entry.source;
+          const rawCount = entry.rawRecordCount;
+          if (typeof src !== 'string' || !validSourceSet.has(src)) return false;
+          if (typeof rawCount !== 'number' || !Number.isFinite(rawCount) || rawCount < 0) {
+            return false;
+          }
+          if (
+            entry.registryRecordCount !== undefined &&
+            (typeof entry.registryRecordCount !== 'number' ||
+              !Number.isFinite(entry.registryRecordCount) ||
+              entry.registryRecordCount < 0)
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((entry, idx) => ({
+          ...(entry as unknown as SourceImportBatch),
+          id:
+            typeof entry.id === 'string' && entry.id.trim().length > 0
+              ? entry.id.trim()
+              : `batch-imported-${idx + 1}`,
+          label:
+            typeof entry.label === 'string' && entry.label.trim().length > 0
+              ? entry.label.trim()
+              : String(entry.source),
+          rawRecordCount: Math.floor(entry.rawRecordCount as number),
+          ...(typeof entry.registryRecordCount === 'number'
+            ? { registryRecordCount: Math.floor(entry.registryRecordCount) }
+            : {}),
+          importedAt:
+            typeof entry.importedAt === 'number' && Number.isFinite(entry.importedAt)
+              ? entry.importedAt
+              : Date.now()
+        }))
     : undefined;
 
   let deduplicationStats: CorpusDeduplicationStats | undefined;
@@ -734,15 +839,32 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
       CANONICAL_SOURCE_ORDER.every(
         (src) => typeof rawBySource[src] === 'number' && Number.isFinite(rawBySource[src]) && (rawBySource[src] as number) >= 0
       );
+    const optionalNumericStatKeys = [
+      'totalIdentifiedDatabases',
+      'totalIdentifiedRegisters',
+      'duplicatesRemovedIntraSource',
+      'duplicatesRemovedInterSource',
+      'pubmedUnloadedCount'
+    ] as const;
+    const validOptionalStats =
+      isPlainObject(rawStats) &&
+      optionalNumericStatKeys.every((key) => {
+        const val = rawStats[key];
+        return val === undefined || (typeof val === 'number' && Number.isFinite(val) && val >= 0);
+      });
     if (
       !isPlainObject(rawStats) ||
       !validRawBySource ||
+      !validOptionalStats ||
       typeof rawStats.totalIdentified !== 'number' ||
       !Number.isFinite(rawStats.totalIdentified) ||
+      rawStats.totalIdentified < 0 ||
       typeof rawStats.duplicatesRemoved !== 'number' ||
       !Number.isFinite(rawStats.duplicatesRemoved) ||
+      rawStats.duplicatesRemoved < 0 ||
       typeof rawStats.uniqueCorpusCount !== 'number' ||
-      !Number.isFinite(rawStats.uniqueCorpusCount)
+      !Number.isFinite(rawStats.uniqueCorpusCount) ||
+      rawStats.uniqueCorpusCount < 0
     ) {
       return {
         ok: false,

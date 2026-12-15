@@ -195,20 +195,20 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
       const saved = saveAiConfig({
         provider: 'openai',
         apiKey: '  "sk-proj-test-session-123456"  ',
-        fastModel: 'gpt-5-mini',
+        fastModel: 'gpt-6.1-terra',
         reasoningModel: 'gpt-5.4'
       });
 
       expect(saved).toEqual({
         provider: 'openai',
         apiKey: 'sk-proj-test-session-123456',
-        fastModel: 'gpt-5-mini',
+        fastModel: 'gpt-6.1-terra',
         reasoningModel: 'gpt-5.4'
       });
       expect(sessionStorage.getItem('meshcraft_ai_config')).not.toBeNull();
       expect(localStorage.getItem('meshcraft_ai_config')).toBeNull();
 
-      // Migration silencieuse d'un ancien payload mixte (gpt-4o-mini / gpt-4o retirés -> repli sur les défauts GPT-5)
+      // Migration silencieuse d'un ancien payload mixte (gpt-4o-mini / gpt-4o retirés -> repli sur les défauts actifs)
       sessionStorage.setItem(
         'meshcraft_ai_config',
         JSON.stringify({

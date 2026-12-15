@@ -187,7 +187,7 @@ describe('Lot 8 — BUG-8 (parité C protocole/équation), QUALITÉ-2 (cohortes 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot8-screener',
-        model: 'gpt-5-mini'
+        model: 'gpt-6.1-terra'
       });
 
       const capturedSystems: string[] = [];
@@ -346,7 +346,7 @@ describe('Lot 8 — BUG-8 (parité C protocole/équation), QUALITÉ-2 (cohortes 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot8-progress',
-        model: 'gpt-5-mini'
+        model: 'gpt-6.1-terra'
       });
 
       // 5 notices au total : 2 pré-filtrées localement (1 Editorial, 1 sans résumé) + 3 envoyées à l'IA

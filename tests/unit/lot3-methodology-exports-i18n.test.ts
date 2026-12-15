@@ -189,8 +189,9 @@ describe('Lot 3 — Méthodologie PRESS/CENTRAL, Exports (PROSPERO / PRISMA / PD
         reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
       });
 
-      // NOT désactivé : strictement filtré
-      expect(prospero.section12.originalLanguageNote).not.toContain('Patients pédiatriques');
+      // NOT désactivé dans l'équation : conservé dans le protocole clinique PROSPERO et documenté en Section 6 (P1-10)
+      expect(prospero.section12.originalLanguageNote).toContain('Patients pédiatriques');
+      expect(prospero.section6.searchStrategyCaveats.join(' ')).toContain('Exclusion criteria axis (NOT)');
       // C et O désactivés dans l'équation : conservés dans le protocole clinique (parité C = O),
       // exclus des descripteurs de l'équation (meshHeadings) et documentés explicitement en Section 6
       expect(prospero.section2.hasComparator).toBe(true);

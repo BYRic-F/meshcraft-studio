@@ -400,12 +400,15 @@ function resolveActivePicoInputs(
   activePico?: PipelineSettings['activePico']
 ): {
   readonly p: string;
+  readonly queryP: string;
   readonly i: string;
   readonly c: string;
   readonly queryC: string;
   readonly o: string;
   readonly queryO: string;
   readonly not: string;
+  readonly queryNot: string;
+  readonly isPActive: boolean;
   readonly isCActive: boolean;
   readonly isOActive: boolean;
   readonly isNotActive: boolean;
@@ -415,20 +418,24 @@ function resolveActivePicoInputs(
   const isCActive = activePico ? Boolean(activePico.c) : true;
   const isOActive = activePico ? Boolean(activePico.o) : true;
   const isNotActive = activePico ? Boolean(activePico.not) : true;
+  const cleanP = (pico.p || '').trim();
   const cleanC = (pico.c || '').trim();
   const cleanO = (pico.o || '').trim();
+  const cleanNot = (pico.not || '').trim();
   return {
-    p: isPActive ? (pico.p || '').trim() : '',
+    // Conformément à Cochrane / PRESS : tous les critères cliniques renseignés (P, C, O, NOT) restent
+    // présents dans le protocole clinique PROSPERO même lorsqu'ils sont retirés de l'équation booléenne
+    // (`isPActive === false`, `isCActive === false`, `isOActive === false`, `isNotActive === false`).
+    p: cleanP,
+    queryP: isPActive ? cleanP : '',
     i: isIActive ? (pico.i || '').trim() : '',
-    // Conformément à Cochrane / PRESS : pico.c et pico.o restent présents dans le protocole clinique
-    // (Title, Rationale, Objectives, Section 2 Comparator, Section 8 Main outcomes, Original language note),
-    // même lorsqu'ils sont retirés du AND de l'équation booléenne (`isCActive === false` / `isOActive === false`)
-    // pour préserver la sensibilité documentaire.
     c: cleanC,
     queryC: isCActive ? cleanC : '',
     o: cleanO,
     queryO: isOActive ? cleanO : '',
-    not: isNotActive ? (pico.not || '').trim() : '',
+    not: cleanNot,
+    queryNot: isNotActive ? cleanNot : '',
+    isPActive,
     isCActive,
     isOActive,
     isNotActive
@@ -550,6 +557,11 @@ export function buildDeterministicProsperoData(
   }
 
   const searchStrategyCaveats: string[] = [];
+  if (!activePicoResolved.isPActive && Boolean(activePicoResolved.p)) {
+    searchStrategyCaveats.push(
+      'Population axis (P) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; population eligibility is evaluated during title/abstract and full-text screening.'
+    );
+  }
   if (!activePicoResolved.isCActive && hasComparator) {
     searchStrategyCaveats.push(
       'Comparator axis (C) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; comparator eligibility is evaluated during title/abstract and full-text screening.'
@@ -558,6 +570,11 @@ export function buildDeterministicProsperoData(
   if (!activePicoResolved.isOActive && Boolean(activePicoResolved.o)) {
     searchStrategyCaveats.push(
       'Outcome axis (O) omitted from the electronic search query (not intersected with AND) to preserve recall per Cochrane Handbook / PRESS recommendations; outcomes are evaluated during title/abstract and full-text screening.'
+    );
+  }
+  if (!activePicoResolved.isNotActive && Boolean(activePicoResolved.not)) {
+    searchStrategyCaveats.push(
+      'Exclusion criteria axis (NOT) omitted from the electronic search query (not excluded with NOT) to avoid inadvertently removing comparative studies per Cochrane Handbook / PRESS recommendations; exclusions are applied during title/abstract and full-text screening.'
     );
   }
   if (embaseQuery && (!selectedDbSet || selectedDbSet.has('embase'))) {
@@ -570,7 +587,7 @@ export function buildDeterministicProsperoData(
       'Cochrane CENTRAL: exported search syntax does not embed publication date bounds natively; apply date limits directly in the Cochrane Library interface filters.'
     );
   }
-  if (filters.includes('humans') && cochraneQuery) {
+  if ((filters.includes('humans') || filters.includes('humans_cochrane')) && cochraneQuery) {
     searchStrategyCaveats.push(
       'Cochrane CENTRAL human filter: uses non-destructive animal exclusion NOT ([mh "Animals"] NOT [mh "Humans"]) instead of AND [mh "Humans"] to preserve unindexed ClinicalTrials.gov, WHO ICTRP, Embase, and In-Process records.'
     );
@@ -828,6 +845,10 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
    - additionalOutcomes (0-300 words): when picoInputs.o lists multiple distinct outcomes (e.g., separated by commas, semicolons, or "et"/"and"), you MUST translate and list ALL remaining explicit outcomes from picoInputs.o here so ZERO stated outcomes are dropped. NEVER invent outcomes absent from picoInputs.o. Return "" ONLY if picoInputs.o specifies a single outcome.
 5. Respond ONLY with valid JSON matching the strict schema.`;
 
+  const populationQueryNote =
+    !activeResolved.isPActive && Boolean(activeResolved.p)
+      ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+      : `active in search query: ${activeResolved.isPActive}`;
   const comparatorQueryNote =
     !activeResolved.isCActive && deterministic.section2.hasComparator
       ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
@@ -836,14 +857,18 @@ STRICT FIDELITY & ANTI-HALLUCINATION RULES:
     !activeResolved.isOActive && Boolean(activeResolved.o)
       ? 'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
       : `active in search query: ${activeResolved.isOActive}`;
+  const notQueryNote =
+    !activeResolved.isNotActive && Boolean(activeResolved.not)
+      ? 'ACTIVE clinical protocol exclusion criterion — omitted from boolean NOT query for recall'
+      : `active in search query: ${activeResolved.isNotActive}`;
 
   const prompt = `INPUT PROTOCOL DATA (from MeSHcraft Studio):
 - Review type / framework: "${deterministic.section1.reviewType}"
-- Population (P): "${activeResolved.p || 'Not specified'}"
+- Population (P): "${activeResolved.p || 'Not specified'}" (${populationQueryNote})
 - Intervention / Exposure (I/E): "${activeResolved.i || 'Not specified'}"
 - Comparator (C): "${activeResolved.c || 'None specified'}" (${comparatorQueryNote})
 - Outcome (O): "${outcomeInputForPrompt}" (${outcomeQueryNote})
-- Formal Exclusions (NOT): "${activeResolved.not || 'None specified'}" (active in search query: ${activeResolved.isNotActive})
+- Formal Exclusions (NOT): "${activeResolved.not || 'None specified'}" (${notQueryNote})
 ${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (preserve every explicit population or clinical exclusion clause found here in populationExclusion / interventionExclusion): ${JSON.stringify(params.rawClinicalQuestion.trim())}\n` : ''}- Validated HeTOP/NCBI Condition tags (P): ${JSON.stringify(deterministic.section1.defaultConditionTags)}
 - Validated HeTOP/NCBI Intervention tags (I): ${JSON.stringify(deterministic.section2.defaultInterventionTags)}
 - Validated HeTOP/NCBI Comparator tags (C): ${JSON.stringify(deterministic.section2.defaultComparatorTags)}

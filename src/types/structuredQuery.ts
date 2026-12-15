@@ -311,21 +311,24 @@ const FRENCH_LOWERCASE_SYNTACTIC_PATTERN_RE =
  * de diacritiques ou de structures grammaticales / morphologiques françaises.
  */
 export function isValidEnglishSearchTerm(term: string): boolean {
-  const trimmed = term.trim();
-  if (trimmed.length < 2) {
+  const normalized = term.trim().replace(/[’‘]/g, "'");
+  if (normalized.length < 2) {
     return false;
   }
-  if (FORBIDDEN_SEARCH_SYNTAX_CHARS_RE.test(trimmed)) {
+  if (!/[a-z0-9]/i.test(normalized)) {
     return false;
   }
-  if (FRENCH_DIACRITICS_RE.test(trimmed)) {
+  if (FORBIDDEN_SEARCH_SYNTAX_CHARS_RE.test(normalized)) {
     return false;
   }
-  if (!PRINTABLE_ASCII_RE.test(trimmed)) {
+  if (FRENCH_DIACRITICS_RE.test(normalized)) {
+    return false;
+  }
+  if (!PRINTABLE_ASCII_RE.test(normalized)) {
     return false;
   }
 
-  const residual = trimmed
+  const residual = normalized
     .replace(PROTECTED_MEDICAL_LOAN_PHRASES_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -350,10 +353,11 @@ export function isValidEnglishSearchTerm(term: string): boolean {
       return false;
     }
 
+    const morphCandidate = lower.replace(/'s$/, '');
     if (
-      /^[a-z]+$/.test(lower) &&
-      FRENCH_MORPHOLOGY_SUFFIX_RE.test(lower) &&
-      !ENGLISH_FRENCH_SUFFIX_EXCEPTIONS.has(lower)
+      /^[a-z]+$/.test(morphCandidate) &&
+      FRENCH_MORPHOLOGY_SUFFIX_RE.test(morphCandidate) &&
+      !ENGLISH_FRENCH_SUFFIX_EXCEPTIONS.has(morphCandidate)
     ) {
       return false;
     }

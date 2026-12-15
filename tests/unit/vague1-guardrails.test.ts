@@ -728,7 +728,7 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async () =>
           jsonResponse({
-            model: 'gpt-5-mini',
+            model: 'gpt-6.1-terra',
             choices: [
               {
                 message: {
@@ -940,7 +940,7 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async () =>
           jsonResponse({
-            model: 'gpt-5-mini',
+            model: 'gpt-6.1-terra',
             choices: [
               {
                 message: {

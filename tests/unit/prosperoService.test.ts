@@ -294,7 +294,12 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
       reviewProgress: { corpusLoadedCount: 0, totalScreened: 0, robEvaluatedCount: 0 }
     });
     expect(capturedPrompts[0]).toContain(samplePico.o);
-    expect(capturedPrompts[0]).toContain('(active in search query: false)');
+    expect(capturedPrompts[0]).toContain(
+      'ACTIVE clinical protocol criterion — omitted from boolean AND query for recall'
+    );
+    expect(capturedPrompts[0]).toContain(
+      'ACTIVE clinical protocol exclusion criterion — omitted from boolean NOT query for recall'
+    );
     expect(draftWithUncheckedO.fields.mainOutcomes).toContain('Heart failure hospitalizations - cardiovascular mortality');
     expect(draftWithUncheckedO.fields.mainOutcomes).not.toContain('\u2014');
     // Vérifie l'espace garanti avant '[' et le retrait du préfixe méta [Default: ...] sur context
@@ -367,7 +372,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     const fullDraft: ProsperoDraftRecord = {
       generatedAt: '2026-12-01T10:00:00.000Z',
       sourceFingerprint: '0123456789abcdef',
-      modelUsed: 'gpt-5-mini',
+      modelUsed: 'gpt-6.1-terra',
       fields: {
         reviewTitle: 'Effectiveness of sodium glucose cotransporter two inhibitors in chronic heart failure',
         conditionTags: ['Heart Failure'],

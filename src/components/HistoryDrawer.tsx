@@ -54,6 +54,8 @@ export default function HistoryDrawer({
   const [titleInput, setTitleInput] = useState<string>(defaultTitle);
   const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isResetting, setIsResetting] = useState<boolean>(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmNew, setConfirmNew] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -67,6 +69,8 @@ export default function HistoryDrawer({
     setPrevIsOpen(isOpen);
     if (isOpen) {
       setTitleInput(defaultTitle);
+      setIsResetting(false);
+      setDeletingId(null);
       setConfirmNew(false);
       setConfirmDeleteId(null);
       setFeedback(null);
@@ -172,10 +176,12 @@ export default function HistoryDrawer({
   };
 
   const handleNewReviewClick = async () => {
+    if (isResetting) return;
     if (hasActiveSession && !confirmNew) {
       setConfirmNew(true);
       return;
     }
+    setIsResetting(true);
     setConfirmNew(false);
     setFeedback(null);
     try {
@@ -183,16 +189,22 @@ export default function HistoryDrawer({
       onClose();
     } catch {
       setFeedback({ kind: 'error', text: t.reviewsDrawer.newReviewErrorFeedback });
+    } finally {
+      setIsResetting(false);
     }
   };
 
   const handleDeleteReviewConfirm = async (id: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
     setConfirmDeleteId(null);
     setFeedback(null);
     try {
       await onDeleteReview(id);
     } catch {
       setFeedback({ kind: 'error', text: t.reviewsDrawer.deleteErrorFeedback });
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -269,8 +281,9 @@ export default function HistoryDrawer({
 
             <button
               type="button"
+              disabled={isResetting}
               onClick={() => void handleNewReviewClick()}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-slate-500" />
               <span>{t.reviewsDrawer.newReviewBtn}</span>
@@ -283,8 +296,9 @@ export default function HistoryDrawer({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isResetting}
                   onClick={() => void handleNewReviewClick()}
-                  className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                  className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
                 >
                   {t.reviewsDrawer.confirmNewReviewApply}
                 </button>
@@ -391,8 +405,9 @@ export default function HistoryDrawer({
                     <div className="flex items-center justify-end gap-2 pt-0.5">
                       <button
                         type="button"
+                        disabled={Boolean(deletingId)}
                         onClick={() => void handleDeleteReviewConfirm(item.id)}
-                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
                       >
                         {t.reviewsDrawer.confirmDeleteBtn}
                       </button>

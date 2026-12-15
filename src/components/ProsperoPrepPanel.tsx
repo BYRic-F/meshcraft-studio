@@ -498,9 +498,9 @@ export default function ProsperoPrepPanel({
             <div className="rounded-xl border border-slate-200 p-4 space-y-2.5 text-xs">
               <h3 className="font-bold text-slate-900">{t.prospero.sec3Title}</h3>
               <p className="text-slate-700">
-                <span className="font-semibold">Recommendation: </span>
+                <span className="font-semibold">{t.prospero.sec3RecommendationLabel} </span>
                 <span className="text-emerald-700 font-semibold">{deterministic.section3.similarRecordsRecommendation}</span>
-                {' '}- ne jamais cocher le refus (affiché publiquement).
+                {' '}- {t.prospero.sec3NeverRefuseNote}
               </p>
               <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                 <span className="font-mono text-[11px] text-slate-700 break-words">

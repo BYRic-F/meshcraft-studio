@@ -5,7 +5,7 @@
  */
 
 const HETOP_UPSTREAM_BASE = 'https://www.hetop.eu/CISMeFhetopservice/REST';
-const ALLOWED_HETOP_PATH_REGEX = /^searchConcepts\/[^/]+\/fr\/\*$/;
+const ALLOWED_HETOP_PATH_REGEX = /^searchConcepts\/[^/?#]+\/fr\/\*$/;
 const LOCAL_DEV_ORIGIN_REGEX = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
 const ENCODED_CONTROL_CHAR_REGEX = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
 
@@ -132,9 +132,13 @@ export function normalizeAndValidateHetopPath(
     ENCODED_CONTROL_CHAR_REGEX.test(joinedPath) ||
     joinedPath.includes('..') ||
     joinedPath.includes('\\') ||
+    joinedPath.includes('?') ||
+    joinedPath.includes('#') ||
     /%2e/i.test(joinedPath) ||
     /%2f/i.test(joinedPath) ||
-    /%5c/i.test(joinedPath)
+    /%5c/i.test(joinedPath) ||
+    /%3f/i.test(joinedPath) ||
+    /%23/i.test(joinedPath)
   ) {
     return null;
   }

@@ -264,7 +264,7 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       const effectiveEmpty = resolveEffectiveProsperoComparatorMode(deterministic, {
         generatedAt: new Date().toISOString(),
         sourceFingerprint: deterministic.sourceFingerprint,
-        modelUsed: 'gpt-5-mini',
+        modelUsed: 'gpt-6.1-terra',
         fields: {
           reviewTitle: 'Hormone replacement therapy in postmenopausal women',
           conditionTags: [],

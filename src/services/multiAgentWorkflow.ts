@@ -4,6 +4,7 @@ import {
   finalizePressStatus,
   compileAxisBlockRust,
   compileStructuredAxisRust,
+  quoteEmbaseLiteralRust,
   sanitizeEmbaseLiteralRust,
   CompiledAxisOutputRust,
   CritiqueReport,
@@ -212,7 +213,7 @@ export function buildAxisCompilationPayload(
   const descriptorNodes: MeshDescriptorNodeRust[] = rawDescriptors.map((d) => ({
     descriptor: d.descriptor,
     meshId: d.meshId,
-    allowedSubheadings: d.allowedSubheadings ?? block.allowedSubheadings ?? [],
+    allowedSubheadings: d.allowedSubheadings ?? block.allowedSubheadings,
     selectedSubheadings: isNotBlock
       ? []
       : [...(d.qualifiers ?? []), ...(block.selectedQualifiers ?? [])],
@@ -930,9 +931,21 @@ async function evaluateQueryPressAndAudit(params: {
     try {
       const meshResolutionByAxis: AxisMeshResolutionSummary[] = mappedBlocks.map((b) => ({
         axis: b.picoType,
-        validatedDescriptors: b.descriptors
-          .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
-          .map((d) => d.descriptor),
+        validatedDescriptors: [
+          ...b.descriptors
+            .filter(
+              (d) =>
+                Boolean(
+                  d.meshId &&
+                    (/^[DC]\d+$/i.test(d.meshId.trim()) ||
+                      (!d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
+                )
+            )
+            .map((d) => d.descriptor),
+          ...(b.structuredAxis?.groups
+            .filter((g) => !g.excludedByCochraneDefault && g.scrTerms.length > 0)
+            .flatMap((g) => g.scrTerms.map((scr) => `${scr} [SCR NLM]`)) ?? [])
+        ],
         unresolvedTerms: b.unresolvedMeshTerms ?? []
       }));
 
@@ -1053,19 +1066,44 @@ function buildUpdatedMappedBlocksFromAxes(
     const activeGroups = axis.groups.filter((g) => !g.excludedByCochraneDefault);
     const groupsForSummary = activeGroups.length > 0 ? activeGroups : axis.groups;
 
+    const findInMergedMetaMap = (rawName: string): MeshDescriptorItem | undefined => {
+      const direct = mergedMetaMap.get(rawName);
+      if (direct) return direct;
+      const clean = rawName
+        .replace(/\[[^\]]+\]/g, '')
+        .replace(/"/g, '')
+        .split('/')[0]
+        .trim()
+        .toLowerCase();
+      if (!clean) return undefined;
+      for (const [key, item] of mergedMetaMap.entries()) {
+        const cleanKey = key
+          .replace(/\[[^\]]+\]/g, '')
+          .replace(/"/g, '')
+          .split('/')[0]
+          .trim()
+          .toLowerCase();
+        if (cleanKey === clean || item.descriptor.trim().toLowerCase() === clean) {
+          return item;
+        }
+      }
+      return undefined;
+    };
+
     const descriptors: MeshDescriptorItem[] = [];
     const seenDesc = new Set<string>();
     for (const group of groupsForSummary) {
       for (const descName of group.meshDescriptors) {
         if (seenDesc.has(descName)) continue;
         seenDesc.add(descName);
-        const meta = mergedMetaMap.get(descName);
+        const meta = findInMergedMetaMap(descName);
         if (meta) {
           descriptors.push(meta);
         } else {
           descriptors.push({
             descriptor: descName,
             meshId: 'D-MeSH',
+            allowedSubheadings: [],
             noExp: false,
             isMajor: false
           });
@@ -1087,7 +1125,7 @@ function buildUpdatedMappedBlocksFromAxes(
       !isNotAxis && axis.picoType !== 'C' ? [...(settings.qualifiers || [])] : [];
     const mergedQualifiers = existingBlock?.selectedQualifiers
       ? [...existingBlock.selectedQualifiers]
-      : Array.from(new Set([...explicitQualifiers, ...inferred.impliedSubheadings]));
+      : explicitQualifiers;
 
     const primaryDescriptor =
       descriptors[0]?.descriptor ||
@@ -1174,6 +1212,7 @@ export async function applyIncrementalPatchPipeline(
   const patchResult = applyQueryPatchTransaction(previousAxes, proposal, {
     initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim()),
     articleCount: currentResult.liveResult?.count,
+    disableTruncation: settings.strategy === 'specific' || settings.useTruncation === false,
     ...(pharmaClassesByGroupId.size > 0 ? { pharmaClassesByGroupId } : {})
   });
 
@@ -1354,12 +1393,65 @@ export function computeRefinementStateFingerprint(
   });
 }
 
-function toEmbaseDate(isoOrSlashDate: string): string {
-  const parts = isoOrSlashDate.trim().split(/[/-]/);
-  if (parts.length === 3 && parts[0].length === 4) {
-    return `${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[0]}`;
+function lastDayOfMonthUtc(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function parseFlexiblePubmedDateParts(
+  rawDate: string,
+  bound: 'start' | 'end'
+): { readonly year: number; readonly month: number; readonly day: number } | null {
+  const trimmed = rawDate.trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}$/.test(trimmed)) {
+    const year = Number.parseInt(trimmed, 10);
+    return bound === 'end' ? { year, month: 12, day: 31 } : { year, month: 1, day: 1 };
   }
-  return isoOrSlashDate;
+
+  const ymMatch = /^(\d{4})[/-](\d{1,2})$/.exec(trimmed);
+  if (ymMatch) {
+    const year = Number.parseInt(ymMatch[1], 10);
+    const month = Number.parseInt(ymMatch[2], 10);
+    if (month < 1 || month > 12) return null;
+    const day = bound === 'end' ? lastDayOfMonthUtc(year, month) : 1;
+    return { year, month, day };
+  }
+
+  const ymdMatch = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(trimmed);
+  if (ymdMatch) {
+    const year = Number.parseInt(ymdMatch[1], 10);
+    const month = Number.parseInt(ymdMatch[2], 10);
+    const day = Number.parseInt(ymdMatch[3], 10);
+    if (month < 1 || month > 12) return null;
+    const maxDay = lastDayOfMonthUtc(year, month);
+    if (day < 1 || day > maxDay) return null;
+    return { year, month, day };
+  }
+
+  const dmyMatch = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(trimmed);
+  if (dmyMatch) {
+    const day = Number.parseInt(dmyMatch[1], 10);
+    const month = Number.parseInt(dmyMatch[2], 10);
+    const year = Number.parseInt(dmyMatch[3], 10);
+    if (month < 1 || month > 12) return null;
+    const maxDay = lastDayOfMonthUtc(year, month);
+    if (day < 1 || day > maxDay) return null;
+    return { year, month, day };
+  }
+
+  return null;
+}
+
+export function toEmbaseDate(isoOrSlashDate: string, bound: 'start' | 'end' = 'start'): string {
+  const parsed = parseFlexiblePubmedDateParts(isoOrSlashDate, bound);
+  if (!parsed) {
+    return '';
+  }
+  const dd = String(parsed.day).padStart(2, '0');
+  const mm = String(parsed.month).padStart(2, '0');
+  const yyyy = String(parsed.year).padStart(4, '0');
+  return `${dd}-${mm}-${yyyy}`;
 }
 
 function formatYmdSlash(date: Date): string {
@@ -1370,12 +1462,20 @@ function formatYmdSlash(date: Date): string {
 }
 
 function normalizeStartBoundForSearch(rawStart: string): string {
+  const parsed = parseFlexiblePubmedDateParts(rawStart, 'start');
+  if (parsed) {
+    return `${String(parsed.year).padStart(4, '0')}/${String(parsed.month).padStart(2, '0')}/${String(parsed.day).padStart(2, '0')}`;
+  }
   const clean = rawStart.trim().replace(/-/g, '/');
   if (/^\d{4}$/.test(clean)) return `${clean}/01/01`;
   return clean;
 }
 
 function normalizeEndBoundForSearch(rawEnd: string): string {
+  const parsed = parseFlexiblePubmedDateParts(rawEnd, 'end');
+  if (parsed) {
+    return `${String(parsed.year).padStart(4, '0')}/${String(parsed.month).padStart(2, '0')}/${String(parsed.day).padStart(2, '0')}`;
+  }
   const clean = rawEnd.trim().replace(/-/g, '/');
   if (/^\d{4}$/.test(clean)) return `${clean}/12/31`;
   return clean;
@@ -1426,8 +1526,10 @@ export function resolveEffectiveDateBounds(
       const pubmedEnd = searchEndInput
         ? normalizeEndBoundForSearch(searchEndInput)
         : '3000/12/31';
-      const embaseStart = toEmbaseDate(pubmedStart);
-      const embaseEnd = searchEndInput ? toEmbaseDate(pubmedEnd) : toEmbaseDate(todayYmd);
+      const embaseStart = toEmbaseDate(pubmedStart, 'start');
+      const embaseEnd = searchEndInput
+        ? toEmbaseDate(pubmedEnd, 'end')
+        : toEmbaseDate(todayYmd, 'end');
       const prosperoStartLabel = searchStartInput || 'from inception';
       const prosperoEndLabel = searchEndInput || 'up to date of searching';
 
@@ -2435,13 +2537,13 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
         new Set(validTerms.slice(0, 60).map((t) => sanitizeEmbaseLiteralRust(t)).filter(Boolean))
       );
       const embaseLexParts = [
-        ...embaseValidTerms.map((t) => `'${t}':ti,ab,kw`),
+        ...embaseValidTerms.map((t) => `${quoteEmbaseLiteralRust(t)}:ti,ab,kw`),
         ...cleanTruncs.map((t) => (t.endsWith('*') ? `${t}:ti,ab,kw` : `${t}*:ti,ab,kw`))
       ];
       embaseBlock =
         embaseLexParts.length > 1
           ? `(${embaseLexParts.join(' OR ')})`
-          : embaseLexParts[0] || `'${sanitizeEmbaseLiteralRust(block.descriptor)}':ti,ab,kw`;
+          : embaseLexParts[0] || `${quoteEmbaseLiteralRust(sanitizeEmbaseLiteralRust(block.descriptor))}:ti,ab,kw`;
 
       const cochraneLex = [...validTerms.slice(0, 60).map((t) => `"${t}"`), ...cleanTruncs];
       cochraneBlock =
@@ -2533,13 +2635,13 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     animalExclusion: string,
     singleLine = false
   ): string => {
+    if (positiveParts.length === 0) {
+      return '';
+    }
     const andSep = singleLine ? ' AND ' : '\nAND\n';
     const notSep = singleLine ? ' NOT ' : '\nNOT\n';
     const tailSep = singleLine ? ' ' : '\n';
-    const positives =
-      positiveParts.length > 0
-        ? [...positiveParts, ...filterTail]
-        : [...filterTail];
+    const positives = [...positiveParts, ...filterTail];
     const hasAnyNot = notParts.length > 0 || Boolean(animalExclusion);
     let assembled =
       positives.length > 1 && hasAnyNot

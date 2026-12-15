@@ -160,6 +160,7 @@ function MeSHcraftStudioShell() {
   const isDraftHydratedRef = useRef<boolean>(false);
   const hasUserEditedRef = useRef<boolean>(false);
   const pipelineEpochRef = useRef<number>(0);
+  const reviewContextEpochRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const resultDataRef = useRef<PipelineResultData | null>(null);
 
@@ -195,6 +196,8 @@ function MeSHcraftStudioShell() {
       readonly robEvaluations?: Record<string, Rob2ArticleEvaluation>;
       readonly importBatches?: SourceImportBatch[];
       readonly deduplicationStats?: CorpusDeduplicationStats | undefined;
+      readonly prosperoId?: string;
+      readonly prosperoDraft?: ProsperoDraftRecord | null;
     }) => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
@@ -215,6 +218,10 @@ function MeSHcraftStudioShell() {
       const nextImportBatches = overrides.importBatches ?? importBatches;
       const nextDedup =
         'deduplicationStats' in overrides ? overrides.deduplicationStats : deduplicationStats;
+      const nextProsperoId =
+        'prosperoId' in overrides ? (overrides.prosperoId ?? '') : prosperoId;
+      const nextProsperoDraft =
+        'prosperoDraft' in overrides ? (overrides.prosperoDraft ?? null) : prosperoDraft;
       const now = Date.now();
       const title =
         (nextActiveReviewTitle || '').trim() || buildDefaultReviewTitle(nextPico);
@@ -235,8 +242,8 @@ function MeSHcraftStudioShell() {
         robEvaluations: nextRob,
         ...(nextImportBatches.length > 0 ? { importBatches: [...nextImportBatches] } : {}),
         ...(nextDedup ? { deduplicationStats: nextDedup } : {}),
-        ...(prosperoId.trim() ? { prosperoId: prosperoId.trim() } : {}),
-        ...(prosperoDraft ? { prosperoDraft } : {}),
+        ...(nextProsperoId.trim() ? { prosperoId: nextProsperoId.trim() } : {}),
+        ...(nextProsperoDraft ? { prosperoDraft: nextProsperoDraft } : {}),
         sourceReviewId: nextActiveReviewId
       };
       void persistActiveDraftSafely(payload);
@@ -340,8 +347,11 @@ function MeSHcraftStudioShell() {
       resultDataRef.current = nextResultData;
       setResultData(nextResultData);
       if (shouldResetReviewIdentity) {
+        reviewContextEpochRef.current += 1;
         setActiveReviewId(null);
         setActiveReviewTitle('');
+        setProsperoId('');
+        setProsperoDraft(null);
         setHasUnsavedStep2Edits(false);
         setJustSavedStep2(false);
         setReviewResetKey(prev => prev + 1);
@@ -366,7 +376,8 @@ function MeSHcraftStudioShell() {
         screenedArticles: [],
         robEvaluations: {},
         importBatches: [],
-        deduplicationStats: undefined
+        deduplicationStats: undefined,
+        ...(shouldResetReviewIdentity ? { prosperoId: '', prosperoDraft: null } : {})
       });
       if (result.critiqueReport?.auditError) {
         setErrorBanner(result.critiqueReport.auditError);
@@ -651,30 +662,22 @@ function MeSHcraftStudioShell() {
       hasUserEditedRef.current = true;
       setHasUnsavedStep2Edits(true);
       setJustSavedStep2(false);
+      const currentResult = resultDataRef.current;
+      const pubmedChanged = Boolean(
+        currentResult &&
+          payload.pubmedQuery.trim() !== (currentResult.pubmedQuery || '').trim()
+      );
+      if (pubmedChanged) {
+        setIsAiAuditStale(true);
+      }
       setResultData((prev) => {
         if (!prev) return prev;
-        const { nextResult, pubmedChanged } = applyLocalQueryUpdateToResult(prev, payload);
+        const { nextResult } = applyLocalQueryUpdateToResult(prev, payload);
         resultDataRef.current = nextResult;
-        if (pubmedChanged) {
-          setIsAiAuditStale(true);
-        }
         return nextResult;
       });
-      const nextTrimmed = payload.pubmedQuery.trim();
-      const currentTrimmed = (resultData?.pubmedQuery || '').trim();
-      if (
-        (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== nextTrimmed) ||
-        (screenedArticles.length > 0 && currentTrimmed !== nextTrimmed)
-      ) {
-        setScreenedArticles([]);
-        setRobEvaluations({});
-        setImportBatches([]);
-        setDeduplicationStats(undefined);
-        setHydratedQuery('');
-        setReviewSessionId((prev) => prev + 1);
-      }
     },
-    [hydratedQuery, resultData?.pubmedQuery, screenedArticles.length]
+    []
   );
 
   const handleUpdatePubMedQuery = async (
@@ -713,6 +716,23 @@ function MeSHcraftStudioShell() {
         persistImmediateDraft({ resultData: syncedAlreadyCounted });
       }
       return activeResultData.liveResult;
+    }
+
+    const willInvalidateScreening =
+      screenedArticles.length > 0 &&
+      (lastCounted !== normalizedNewQuery ||
+        (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery));
+    if (
+      willInvalidateScreening &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function'
+    ) {
+      const confirmed = window.confirm(
+        t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
+      );
+      if (!confirmed) {
+        return null;
+      }
     }
 
     const epoch = ++pipelineEpochRef.current;
@@ -872,14 +892,22 @@ function MeSHcraftStudioShell() {
     const initialResultData = resultDataRef.current ?? resultData;
     if (!initialResultData || isBusyStep2 || isPicoStale) return;
 
+    const auditContextEpoch = reviewContextEpochRef.current;
     let recountedLiveResult: PubMedResponse | null = null;
     if (isPubMedCountStaleForResult(initialResultData)) {
       const recounted = await handleUpdatePubMedQuery(initialResultData.pubmedQuery);
+      if (reviewContextEpochRef.current !== auditContextEpoch) {
+        return;
+      }
       if (!recounted) {
         setErrorBanner((prev) => prev || t.step2.pubmedRecountRequiredForAudit);
         return;
       }
       recountedLiveResult = recounted;
+    }
+
+    if (reviewContextEpochRef.current !== auditContextEpoch) {
+      return;
     }
 
     const freshResultData = resultDataRef.current ?? initialResultData;
@@ -1060,6 +1088,10 @@ function MeSHcraftStudioShell() {
 
   const applyRestoredSnapshot = useCallback((snapshot: SavedReviewSnapshot, isNamedReview: boolean) => {
     pipelineEpochRef.current += 1;
+    reviewContextEpochRef.current += 1;
+    if (isNamedReview) {
+      hasUserEditedRef.current = true;
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -1262,6 +1294,7 @@ function MeSHcraftStudioShell() {
   };
 
   const handleImportReviewJson = async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
+    hasUserEditedRef.current = true;
     const parsed = parseAndValidateReviewJson(rawJson);
     if (!parsed.ok) {
       return { ok: false, error: parsed.error };
@@ -1287,7 +1320,8 @@ function MeSHcraftStudioShell() {
 
   const handleStartNewReview = async (): Promise<void> => {
     pipelineEpochRef.current += 1;
-    hasUserEditedRef.current = false;
+    reviewContextEpochRef.current += 1;
+    hasUserEditedRef.current = true;
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -1538,7 +1572,7 @@ function MeSHcraftStudioShell() {
               hydratedForQuery={hydratedQuery}
               onCorpusLoadedForQuery={setHydratedQuery}
               isActive={wizardStep === 3}
-              wizardMode={wizardStep === 3 ? 'step3' : 'step4'}
+              wizardMode={wizardStep === 3 ? 'step3' : wizardStep === 4 ? 'step4' : 'hidden'}
               onBackToStep2={() => { handleSelectWizardStep(2); }}
               onGoToStep4={() => { handleSelectWizardStep(4); }}
               onBackToStep3={() => { handleSelectWizardStep(3); }}

@@ -173,6 +173,7 @@ export interface TranslationDictionary {
     readonly pubmedRecountingBeforeStep3: string;
     readonly pubmedRecountRequiredForStep3: string;
     readonly pubmedRecountRequiredForAudit: string;
+    readonly confirmRecalculateResetScreening: string;
     readonly step3BlockedRecountHint: string;
     readonly refineDefaultChangesSummary: string;
     readonly rerunAiAuditBtn: string;
@@ -507,6 +508,8 @@ export interface TranslationDictionary {
     readonly sec1Title: string;
     readonly sec2Title: string;
     readonly sec3Title: string;
+    readonly sec3RecommendationLabel: string;
+    readonly sec3NeverRefuseNote: string;
     readonly sec4Title: string;
     readonly sec4Body: string;
     readonly sec5Title: string;
@@ -719,6 +722,7 @@ export const frDictionary: TranslationDictionary = {
     pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
     pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
     pubmedRecountRequiredForAudit: 'Le volume PubMed doit être recalculé pour l\'équation modifiée avant de relancer l\'audit IA.',
+    confirmRecalculateResetScreening: 'Le recalcul de l\'équation PubMed modifiée va réinitialiser les {count} notice(s) chargées/dépouillées (Étapes 3–4) ainsi que les évaluations de biais associées. Continuer ?',
     step3BlockedRecountHint: 'Équation PubMed modifiée : recalculez le volume PubMed avant de passer à la sélection des études.',
     refineDefaultChangesSummary: 'Ajustement des paramètres/axes actifs',
     rerunAiAuditBtn: 'Relancer l\'audit IA',
@@ -784,7 +788,7 @@ export const frDictionary: TranslationDictionary = {
       'Intervention / Exposition non conforme',
       'Comparateur non conforme',
       'Critère de jugement absent ou hors périmètre',
-      'Plan d\'étude exclu (revue narrative, éditorial, protocole, cas isolé)',
+      'Plan d\'étude ou type de publication hors protocole',
       'Modèle préclinique (animal ou in vitro)',
       'Autre motif d\'exclusion'
     ],
@@ -1061,6 +1065,8 @@ export const frDictionary: TranslationDictionary = {
     sec1Title: '1. Review title and basic details',
     sec2Title: '2. Eligibility criteria',
     sec3Title: '3. Similar reviews',
+    sec3RecommendationLabel: 'Recommandation :',
+    sec3NeverRefuseNote: 'ne jamais cocher le refus (affiché publiquement).',
     sec4Title: '4. Timeline of the review',
     sec4Body: '[À saisir par l\'équipe] Date de démarrage prévue/réelle et date prévisionnelle de fin de la revue.',
     sec5Title: '5. Availability of full protocol',
@@ -1273,6 +1279,7 @@ export const enDictionary: TranslationDictionary = {
     pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
     pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',
     pubmedRecountRequiredForAudit: 'PubMed volume must be recalculated for the modified query before re-running the AI audit.',
+    confirmRecalculateResetScreening: 'Recalculating the modified PubMed query will reset the {count} loaded/screened record(s) (Steps 3–4) and associated risk-of-bias evaluations. Continue?',
     step3BlockedRecountHint: 'PubMed query modified: recalculate PubMed volume before proceeding to study screening.',
     refineDefaultChangesSummary: 'Adjustment of active axes or search settings',
     rerunAiAuditBtn: 'Re-run AI audit',
@@ -1338,7 +1345,7 @@ export const enDictionary: TranslationDictionary = {
       'Non-eligible intervention / exposure',
       'Non-eligible comparator',
       'Target outcome not reported',
-      'Excluded study design (narrative review, editorial, protocol, case report)',
+      'Study design or publication type outside protocol scope',
       'Preclinical model (animal or in vitro)',
       'Other exclusion reason'
     ],
@@ -1615,6 +1622,8 @@ export const enDictionary: TranslationDictionary = {
     sec1Title: '1. Review title and basic details',
     sec2Title: '2. Eligibility criteria',
     sec3Title: '3. Similar reviews',
+    sec3RecommendationLabel: 'Recommendation:',
+    sec3NeverRefuseNote: 'never tick refusal (publicly displayed on PROSPERO).',
     sec4Title: '4. Timeline of the review',
     sec4Body: '[To be completed by the review team] Actual/planned start date and anticipated completion date.',
     sec5Title: '5. Availability of full protocol',
