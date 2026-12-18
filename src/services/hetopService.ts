@@ -11,8 +11,15 @@ import { redactSecretPatterns } from './openAiClient';
 
 const HETOP_STORAGE_KEY = 'meshcraft_hetop_creds';
 const MAX_HETOP_CACHE_ENTRIES = 5000;
+export const HETOP_SEARCH_TIMEOUT_MS = 4_500;
+const HETOP_COOLDOWN_MS = 60_000;
+const HETOP_CONSECUTIVE_NETWORK_FAILURES_THRESHOLD = 2;
+
 const hetopTermCache = new Map<string, MeshDetails | null>();
+const hetopInFlightRequests = new Map<string, Promise<MeshDetails | null>>();
 let hetopCooldownUntil = 0;
+let consecutiveHetopNetworkFailures = 0;
+let hetopCacheEpoch = 0;
 
 function setBoundedHetopCache(key: string, value: MeshDetails | null): void {
   if (!hetopTermCache.has(key) && hetopTermCache.size >= MAX_HETOP_CACHE_ENTRIES) {
@@ -25,8 +32,11 @@ function setBoundedHetopCache(key: string, value: MeshDetails | null): void {
 }
 
 export function resetHetopCircuitBreaker(): void {
+  hetopCacheEpoch += 1;
   hetopCooldownUntil = 0;
+  consecutiveHetopNetworkFailures = 0;
   hetopTermCache.clear();
+  hetopInFlightRequests.clear();
   notifyHetopCacheInvalidators();
 }
 
@@ -171,59 +181,92 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
     return hetopTermCache.get(cacheKey)!;
   }
 
-  try {
-    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
-    const url = `/api/hetop/searchConcepts/${encodeURIComponent(cleanTerm)}/fr/*`;
+  const existingInFlight = hetopInFlightRequests.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-    const res = await fetch(url, {
-      headers: {
-        'Authorization': authHeader,
-        'Accept': 'application/json'
-      },
-      signal: AbortSignal.timeout(2500)
-    });
+  const requestEpoch = hetopCacheEpoch;
+  const requestPromise: Promise<MeshDetails | null> = (async () => {
+    try {
+      const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
+      const url = `/api/hetop/searchConcepts/${encodeURIComponent(cleanTerm)}/fr/*`;
 
-    if (!res.ok) {
-      if (res.status >= 500) {
-        hetopCooldownUntil = Date.now() + 60_000;
+      const res = await fetch(url, {
+        headers: {
+          'Authorization': authHeader,
+          'Accept': 'application/json'
+        },
+        signal: AbortSignal.timeout(HETOP_SEARCH_TIMEOUT_MS)
+      });
+
+      if (!res.ok) {
+        if (
+          requestEpoch === hetopCacheEpoch &&
+          (res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500)
+        ) {
+          hetopCooldownUntil = Date.now() + HETOP_COOLDOWN_MS;
+          consecutiveHetopNetworkFailures = 0;
+        }
+        return null;
+      }
+
+      if (requestEpoch === hetopCacheEpoch) {
+        consecutiveHetopNetworkFailures = 0;
+      }
+
+      const data = (await res.json()) as HetopSearchResponse;
+
+      if (!data || !data.concepts || !Array.isArray(data.concepts) || data.concepts.length === 0) {
+        if (requestEpoch === hetopCacheEpoch) {
+          setBoundedHetopCache(cacheKey, null);
+        }
+        return null;
+      }
+
+      // Recherche en priorité d'un concept MeSH avec code Dxxxxx
+      const meshConcept = data.concepts.find((c: HetopConceptRaw) =>
+        c.terminology === 'MeSH' ||
+        (c.code && /^D\d+/.test(c.code)) ||
+        (c.conceptType && c.conceptType.includes('MESH'))
+      ) || data.concepts[0];
+
+      const meshCode = meshConcept.code || meshConcept.cismefId?.replace('MSH_', '') || 'D-HETOP';
+
+      const rawLabel = meshConcept.preferredLabelEn || meshConcept.englishLabel || meshConcept.preferredLabel || cleanTerm;
+      const titleCased = rawLabel.length > 2 && rawLabel === rawLabel.toUpperCase()
+        ? rawLabel.replace(/\w\S*/g, (txt: string) => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase())
+        : rawLabel;
+
+      const details: MeshDetails = {
+        descriptor: titleCased,
+        meshId: meshCode,
+        entryTerms: meshConcept.synonyms
+          ? [titleCased.toLowerCase(), ...meshConcept.synonyms.map((s: string) => s.toLowerCase()).slice(0, 5)]
+          : [titleCased.toLowerCase()]
+      };
+
+      if (requestEpoch === hetopCacheEpoch) {
+        setBoundedHetopCache(cacheKey, details);
+      }
+      return details;
+    } catch {
+      // N'arme le coupe-circuit de 60 s qu'après 2 échecs réseau/timeout consécutifs
+      if (requestEpoch === hetopCacheEpoch) {
+        consecutiveHetopNetworkFailures += 1;
+        if (consecutiveHetopNetworkFailures >= HETOP_CONSECUTIVE_NETWORK_FAILURES_THRESHOLD) {
+          hetopCooldownUntil = Date.now() + HETOP_COOLDOWN_MS;
+          consecutiveHetopNetworkFailures = 0;
+        }
       }
       return null;
     }
-    const data = (await res.json()) as HetopSearchResponse;
-
-    if (!data || !data.concepts || !Array.isArray(data.concepts) || data.concepts.length === 0) {
-      setBoundedHetopCache(cacheKey, null);
-      return null;
+  })().finally(() => {
+    if (hetopInFlightRequests.get(cacheKey) === requestPromise) {
+      hetopInFlightRequests.delete(cacheKey);
     }
+  });
 
-    // Recherche en priorité d'un concept MeSH avec code Dxxxxx
-    const meshConcept = data.concepts.find((c: HetopConceptRaw) => 
-      c.terminology === 'MeSH' || 
-      (c.code && /^D\d+/.test(c.code)) ||
-      (c.conceptType && c.conceptType.includes('MESH'))
-    ) || data.concepts[0];
-
-    const meshCode = meshConcept.code || meshConcept.cismefId?.replace('MSH_', '') || 'D-HETOP';
-
-    const rawLabel = meshConcept.preferredLabelEn || meshConcept.englishLabel || meshConcept.preferredLabel || cleanTerm;
-    const titleCased = rawLabel.length > 2 && rawLabel === rawLabel.toUpperCase()
-      ? rawLabel.replace(/\w\S*/g, (txt: string) => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase())
-      : rawLabel;
-
-    const details: MeshDetails = {
-      descriptor: titleCased,
-      meshId: meshCode,
-      entryTerms: meshConcept.synonyms 
-        ? [titleCased.toLowerCase(), ...meshConcept.synonyms.map((s: string) => s.toLowerCase()).slice(0, 5)] 
-        : [titleCased.toLowerCase()]
-    };
-
-    setBoundedHetopCache(cacheKey, details);
-    return details;
-
-  } catch {
-    // Active le coupe-circuit pendant 60s pour éviter de ralentir tous les concepts suivants du pipeline
-    hetopCooldownUntil = Date.now() + 60_000;
-    return null;
-  }
+  hetopInFlightRequests.set(cacheKey, requestPromise);
+  return requestPromise;
 }
