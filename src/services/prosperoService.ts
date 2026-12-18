@@ -26,12 +26,11 @@ import {
   callOpenAiStructured,
   cleanApiKey
 } from './openAiClient';
+import { buildRoleModelCascade, getRoleModelConfig } from './modelRegistry';
 import {
   extractJsonFromLlmResponse,
   getAiConfig,
-  getFallbackModelsForTier,
-  mapErrorToUserMessage,
-  resolveActiveModelForTask
+  mapErrorToUserMessage
 } from './localAiService';
 
 export interface ProsperoReviewProgress {
@@ -878,8 +877,11 @@ ${params.rawClinicalQuestion?.trim() ? `- Original free-text clinical question (
 
 Generate the complete English PROSPERO registration draft JSON.`;
 
-  const primaryFastModel = resolveActiveModelForTask(aiConfig, 'fast');
-  const fastFallbackModels = getFallbackModelsForTier('fast', primaryFastModel);
+  const prosperoRoleConfig = getRoleModelConfig('prospero_draft');
+  const { primary: primaryFastModel, fallbacks: fastFallbackModels } = buildRoleModelCascade(
+    'prospero_draft',
+    aiConfig.fastModel
+  );
 
   let rawResult: Awaited<ReturnType<typeof callOpenAiStructured<ProsperoAiFields>>>;
   try {
@@ -891,9 +893,9 @@ Generate the complete English PROSPERO registration draft JSON.`;
         systemPrompt,
         prompt,
         jsonSchema: PROSPERO_AI_JSON_SCHEMA,
-        reasoningEffort: 'minimal',
-        maxCompletionTokens: 4096,
-        timeoutMs: 60000,
+        reasoningEffort: prosperoRoleConfig.reasoningEffort,
+        maxCompletionTokens: prosperoRoleConfig.maxCompletionTokens,
+        timeoutMs: prosperoRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:prospero:v1',
         abortSignal
       },

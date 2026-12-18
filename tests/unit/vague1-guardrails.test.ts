@@ -18,6 +18,7 @@ import {
   isIupacOrLabCodeTerm
 } from '../../src/services/rustEngineService';
 import {
+  DEFAULT_FAST_MODEL,
   aiExtractClinicalPico,
   canUnlockAllPrerequisites,
   isPassiveComparatorConcept,
@@ -728,7 +729,7 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async () =>
           jsonResponse({
-            model: 'gpt-6.1-terra',
+            model: DEFAULT_FAST_MODEL,
             choices: [
               {
                 message: {
@@ -940,7 +941,7 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async () =>
           jsonResponse({
-            model: 'gpt-6.1-terra',
+            model: DEFAULT_FAST_MODEL,
             choices: [
               {
                 message: {

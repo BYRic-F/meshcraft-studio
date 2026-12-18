@@ -18,6 +18,11 @@ import {
   evaluateDeterministicScreeningPreFilter,
   runAgentScreeningDeep
 } from '../../src/services/agentScreener';
+import {
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
+} from '../../src/services/openAiClient';
+import { getRoleModelConfig } from '../../src/services/modelRegistry';
 import type { StructuredAxis, QueryPatchProposal } from '../../src/types/structuredQuery';
 import type { CritiqueReport } from '../../src/services/rustEngineService';
 
@@ -45,7 +50,7 @@ function createMemoryStorage(): Storage {
   };
 }
 
-function makeOpenAiJsonResponse(contentObj: unknown, model = 'gpt-6.1-terra'): Response {
+function makeOpenAiJsonResponse(contentObj: unknown, model: string = DEFAULT_FAST_MODEL): Response {
   return new Response(
     JSON.stringify({
       model,
@@ -144,8 +149,8 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
     saveAiConfig({
       provider: 'openai',
       apiKey: 'sk-test-lot4-valid-key-123456',
-      fastModel: 'gpt-6.1-terra',
-      reasoningModel: 'gpt-5.4'
+      fastModel: DEFAULT_FAST_MODEL,
+      reasoningModel: DEFAULT_REASONING_MODEL
     });
   });
 
@@ -246,7 +251,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
               rationaleFr: 'Aucune nouvelle opération nécessaire.',
               operations: []
             },
-            'gpt-5.4'
+            DEFAULT_REASONING_MODEL
           );
         })
       );
@@ -256,7 +261,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
         observations: [{ severity: 'warning', text: 'Bruit résiduel mineur.' }],
         recommendations: ['Conserver les groupes verrouillés.'],
         source: 'openai',
-        evaluatorModel: 'gpt-5.4'
+        evaluatorModel: DEFAULT_REASONING_MODEL
       };
 
       await aiProposeQueryPatch(
@@ -317,7 +322,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
               observations: [{ severity: 'ok', text: 'Stratégie cohérente.' }],
               recommendations: []
             },
-            'gpt-5.4'
+            DEFAULT_REASONING_MODEL
           );
         })
       );
@@ -386,7 +391,10 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
   // 3. P1-Lot B.3 : Cache screening indexé par result.modelUsed (pas safeBatchPrimary)
   // =========================================================================
   describe('3. Cache screening indexé par le modèle réellement exécuté', () => {
-    it('ne pollue pas la clé cache du modèle principal lors un fallback vers gpt-6-luna', async () => {
+    it('ne pollue pas la clé cache du modèle principal lors d un fallback vers le modèle de secours batch', async () => {
+      const screenCfg = getRoleModelConfig('screen_batch');
+      const batchPrimary = screenCfg.primary;
+      const batchFallback = screenCfg.fallbacks[0];
       const requestedModels: string[] = [];
       let callCount = 0;
 
@@ -398,16 +406,16 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
           const model = body.model || '';
           requestedModels.push(model);
 
-          // 1re vague : gpt-6.1-terra échoue en 404/400 ou erreur non-retryable -> bascule immédiate sur gpt-6-luna
-          if (callCount === 1 && model === 'gpt-6.1-terra') {
+          // 1re vague : le modèle primary échoue en 404 -> bascule immédiate sur le 1er fallback batch
+          if (callCount === 1 && model === batchPrimary) {
             return new Response(
               JSON.stringify({ error: { message: 'Model overloaded temporarily' } }),
               { status: 404, headers: { 'Content-Type': 'application/json' } }
             );
           }
 
-          // Réponse fallback gpt-6-luna (décision 'maybe')
-          if (model === 'gpt-6-luna') {
+          // Réponse fallback batch (décision 'maybe')
+          if (model === batchFallback) {
             return makeOpenAiJsonResponse(
               {
                 results: [
@@ -419,11 +427,11 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
                   }
                 ]
               },
-              'gpt-6-luna'
+              batchFallback
             );
           }
 
-          // 2e appel : gpt-6.1-terra répond enfin normalement (décision 'included')
+          // 2e appel : le modèle primary répond enfin normalement (décision 'included')
           return makeOpenAiJsonResponse(
             {
               results: [
@@ -431,11 +439,11 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
                   pmid: '1',
                   status: 'included',
                   exclusionCategory: null,
-                  evidenceSnippet: 'Décision issue du modèle principal gpt-6.1-terra.'
+                  evidenceSnippet: `Décision issue du modèle principal ${batchPrimary}.`
                 }
               ]
             },
-            'gpt-6.1-terra'
+            batchPrimary
           );
         })
       );
@@ -450,20 +458,20 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
       };
       const pico = { p: 'Hypertension', i: 'SGLT2 inhibitors', c: '', o: 'Heart failure' };
 
-      // 1er appel : gpt-6.1-terra -> 404 -> fallback gpt-6-luna -> stocké sous ::gpt-6-luna
+      // 1er appel : primary -> 404 -> fallback -> stocké sous ::batchFallback
       const firstRun = await aiScreenBatchArticles([article], pico);
       expect(firstRun[0].status).toBe('maybe');
-      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna']);
+      expect(requestedModels).toEqual([batchPrimary, batchFallback]);
 
-      // 2e appel toujours configuré sur gpt-6.1-terra : NE DOIT PAS recevoir la réponse cachée de gpt-6-luna !
+      // 2e appel toujours configuré sur primary : NE DOIT PAS recevoir la réponse cachée du fallback !
       const secondRun = await aiScreenBatchArticles([article], pico);
       expect(secondRun[0].status).toBe('included');
-      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-terra']);
+      expect(requestedModels).toEqual([batchPrimary, batchFallback, batchPrimary]);
 
-      // 3e appel sur gpt-6.1-terra : maintenant servi depuis le cache ::gpt-6.1-terra (aucun nouvel appel réseau)
+      // 3e appel sur primary : maintenant servi depuis le cache ::batchPrimary (aucun nouvel appel réseau)
       const thirdRun = await aiScreenBatchArticles([article], pico);
       expect(thirdRun[0].status).toBe('included');
-      expect(requestedModels).toEqual(['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.1-terra']);
+      expect(requestedModels).toEqual([batchPrimary, batchFallback, batchPrimary]);
     });
   });
 
@@ -593,7 +601,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
                   recommendedActivePico: { p: true, i: true, c: false, o: true, not: false }
                 }
               },
-              'gpt-5.4'
+              DEFAULT_REASONING_MODEL
             );
           }
           return makeOpenAiJsonResponse(
@@ -612,7 +620,7 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
               o: null,
               not: null
             },
-            'gpt-5.4'
+            DEFAULT_REASONING_MODEL
           );
         })
       );

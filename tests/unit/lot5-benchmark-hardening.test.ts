@@ -6,6 +6,7 @@ import {
   resolveEffectiveProsperoComparatorMode
 } from '../../src/services/prosperoService';
 import {
+  DEFAULT_FAST_MODEL,
   isPassiveComparatorConcept,
   inferStudyDesignFromText
 } from '../../src/services/localAiService';
@@ -264,7 +265,7 @@ describe('LOT 5 — Durcissement post-benchmark (Parité PROSPERO, PICO, AST, Em
       const effectiveEmpty = resolveEffectiveProsperoComparatorMode(deterministic, {
         generatedAt: new Date().toISOString(),
         sourceFingerprint: deterministic.sourceFingerprint,
-        modelUsed: 'gpt-6.1-terra',
+        modelUsed: DEFAULT_FAST_MODEL,
         fields: {
           reviewTitle: 'Hormone replacement therapy in postmenopausal women',
           conditionTags: [],

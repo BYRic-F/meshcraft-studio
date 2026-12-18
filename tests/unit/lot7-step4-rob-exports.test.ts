@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  DEFAULT_FAST_MODEL,
   Rob2ArticleEvaluation,
   aiEvaluateBatchRoB2,
   buildDeterministicNonRob2Evaluation,
@@ -423,7 +424,7 @@ describe('LOT 7 — Durcissement Étape 4 (RoB, Contexte PICO, Omissions partiel
         overall: 'high',
         studyDesign: 'rct',
         justification: 'Analyse post-hoc suspectée sur D5.',
-        evaluatedBy: 'OpenAI · gpt-6.1-terra'
+        evaluatedBy: `OpenAI · ${DEFAULT_FAST_MODEL}`
       }
     };
 

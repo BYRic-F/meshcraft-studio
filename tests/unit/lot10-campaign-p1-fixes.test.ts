@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
   aiAuditAndCritiqueQuery,
   aiEvaluateBatchRoB2,
   aiScreenBatchArticles,
@@ -54,7 +56,7 @@ describe('Lot 10 — Correctifs P1 campagne clinique v2.1.1 (6 points)', () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot10-screen',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       let capturedSystem = '';
@@ -171,7 +173,7 @@ describe('Lot 10 — Correctifs P1 campagne clinique v2.1.1 (6 points)', () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot10-stand',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       const capturedSystems: string[] = [];
@@ -388,7 +390,7 @@ describe('Lot 10 — Correctifs P1 campagne clinique v2.1.1 (6 points)', () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot10-rob',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       let capturedSystem = '';
@@ -447,7 +449,7 @@ describe('Lot 10 — Correctifs P1 campagne clinique v2.1.1 (6 points)', () => {
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot10-audit',
-        model: 'gpt-5.4'
+        model: DEFAULT_REASONING_MODEL
       });
 
       let capturedSystem = '';

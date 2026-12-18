@@ -36,8 +36,11 @@ import {
   canUnlockPrerequisitesModal,
   resolvePrismaExclusionCategory,
   formatPrismaExclusionReason,
-  PRISMA_EXCLUSION_LABELS_FR
+  PRISMA_EXCLUSION_LABELS_FR,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
 } from '../../src/services/localAiService';
+import { getBatchSafeModels, getRoleModelConfig } from '../../src/services/modelRegistry';
 import {
   clearMeshResolutionCaches,
   isNlmPharmacologicalSubstance,
@@ -371,7 +374,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const extracted = await parseClinicalAbstractNLP(sleepApneaQuestion);
         expect(extracted.approach).toBe('pico');
         expect(extracted.source).toBe('openai');
-        expect(extracted.modelUsed).toBe('gpt-5.4');
+        expect(extracted.modelUsed).toBe(getRoleModelConfig('extract_pico').primary);
         expect(extracted.p.toLowerCase()).toContain('apnée obstructive du sommeil');
         expect(extracted.i.toLowerCase()).toContain('orthèses');
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
@@ -411,11 +414,12 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit envoyer response_format json_schema strict sur OpenAI et rejeter un JSON invalide sans repli silencieux', async () => {
+      const altBatchModel = getBatchSafeModels().find((m) => m !== DEFAULT_FAST_MODEL) ?? DEFAULT_FAST_MODEL;
       vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-valid-key-1234567890',
-        reasoningModel: 'gpt-6-luna'
+        reasoningModel: altBatchModel
       });
 
       let capturedBody = '';
@@ -438,7 +442,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
           model?: string;
           response_format?: { type?: string; json_schema?: { strict?: boolean } };
         };
-        expect(payload.model).toBe('gpt-6-luna');
+        expect(payload.model).toBe(altBatchModel);
         expect(payload.response_format?.type).toBe('json_schema');
         expect(payload.response_format?.json_schema?.strict).toBe(true);
       } finally {
@@ -1477,36 +1481,37 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   });
 
   describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
-    it('doit router automatiquement les tâches entre le modèle Reasoning (gpt-5.4) et le modèle Fast/Batch (gpt-6.1-terra)', () => {
+    it('doit router automatiquement les tâches entre le modèle Reasoning par défaut et le modèle Fast/Batch par défaut', () => {
+      const altBatchModel = getBatchSafeModels().find((m) => m !== DEFAULT_FAST_MODEL) ?? DEFAULT_FAST_MODEL;
       const baseConf = getAiConfig();
       expect(baseConf.provider).toBe('openai');
-      expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe('gpt-5.4');
-      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe('gpt-6.1-terra');
-      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe('gpt-6.1-terra');
+      expect(resolveActiveModelForTask(baseConf, 'reasoning')).toBe(DEFAULT_REASONING_MODEL);
+      expect(resolveActiveModelForTask(baseConf, 'fast')).toBe(DEFAULT_FAST_MODEL);
+      expect(resolveActiveModelForTask(baseConf, 'batch')).toBe(DEFAULT_FAST_MODEL);
 
       const customConf = {
         ...baseConf,
-        fastModel: 'gpt-6-luna',
-        reasoningModel: 'gpt-6.1-terra'
+        fastModel: altBatchModel,
+        reasoningModel: DEFAULT_FAST_MODEL
       };
-      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe('gpt-6.1-terra');
-      expect(resolveActiveModelForTask(customConf, 'fast')).toBe('gpt-6-luna');
-      expect(resolveActiveModelForTask(customConf, 'batch')).toBe('gpt-6-luna');
+      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe(DEFAULT_FAST_MODEL);
+      expect(resolveActiveModelForTask(customConf, 'fast')).toBe(altBatchModel);
+      expect(resolveActiveModelForTask(customConf, 'batch')).toBe(altBatchModel);
 
       const legacyConf = {
         ...baseConf,
         fastModel: 'gpt-4.1-mini',
         reasoningModel: 'gpt-4.1'
       };
-      expect(resolveActiveModelForTask(legacyConf, 'reasoning')).toBe('gpt-5.4');
-      expect(resolveActiveModelForTask(legacyConf, 'fast')).toBe('gpt-6.1-terra');
+      expect(resolveActiveModelForTask(legacyConf, 'reasoning')).toBe(DEFAULT_REASONING_MODEL);
+      expect(resolveActiveModelForTask(legacyConf, 'fast')).toBe(DEFAULT_FAST_MODEL);
     });
 
     it('doit migrer automatiquement toute ancienne configuration (ollama / gemini / anthropic) vers OpenAI', () => {
       const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'openai' });
       expect(migrated.provider).toBe('openai');
-      expect(migrated.fastModel).toBe('gpt-6.1-terra');
-      expect(migrated.reasoningModel).toBe('gpt-5.4');
+      expect(migrated.fastModel).toBe(DEFAULT_FAST_MODEL);
+      expect(migrated.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
     });
 
     it('doit compresser les résumés PubMed en supprimant les déclarations de conflits d\'intérêts et droits d\'auteur (FinOps)', () => {
@@ -2353,7 +2358,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   describe('17. Paramètres & API — Test de connexion IA réel (testAiConnectionLive)', () => {
     it('doit retourner online: true avec le modèle et la latence en cas de succès HTTP 200', async () => {
       const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ id: 'gpt-5.4', object: 'model' }), {
+        new Response(JSON.stringify({ id: DEFAULT_REASONING_MODEL, object: 'model' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -2364,12 +2369,12 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const res = await testAiConnectionLive({
           provider: 'openai',
           apiKey: 'sk-test-valid-key-1234567890',
-          reasoningModel: 'gpt-5.4'
+          reasoningModel: DEFAULT_REASONING_MODEL
         });
         expect(res.online).toBe(true);
         expect(res.httpStatus).toBe(200);
         expect(typeof res.latencyMs).toBe('number');
-        expect(res.message).toContain('gpt-5.4');
+        expect(res.message).toContain(DEFAULT_REASONING_MODEL);
         expect(res.message).toContain('ms');
       } finally {
         globalThis.fetch = originalFetch;
@@ -2389,7 +2394,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const res403 = await testAiConnectionLive({
           provider: 'openai',
           apiKey: 'sk-proj-invalid123456',
-          reasoningModel: 'gpt-5.4'
+          reasoningModel: DEFAULT_REASONING_MODEL
         });
         expect(res403.online).toBe(false);
         expect(res403.httpStatus).toBe(403);
@@ -2398,7 +2403,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         const resMissing = await testAiConnectionLive({
           provider: 'openai',
           apiKey: '',
-          reasoningModel: 'gpt-5.4'
+          reasoningModel: DEFAULT_REASONING_MODEL
         });
         expect(resMissing.online).toBe(false);
         expect(resMissing.message).toContain('manquante');
@@ -2418,7 +2423,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
             online: false,
             provider: 'OpenAI',
             models: [],
-            activeModel: 'gpt-5.4',
+            activeModel: DEFAULT_REASONING_MODEL,
             httpStatus: 403,
             message: 'Clé API OpenAI invalide (HTTP 403).'
           }
@@ -2431,10 +2436,10 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
             online: true,
             provider: 'OpenAI',
             models: [],
-            activeModel: 'gpt-5.4',
+            activeModel: DEFAULT_REASONING_MODEL,
             httpStatus: 200,
             latencyMs: 120,
-            message: 'Connecté · gpt-5.4 (120 ms)'
+            message: `Connecté · ${DEFAULT_REASONING_MODEL} (120 ms)`
           }
         })
       ).toBe(true);

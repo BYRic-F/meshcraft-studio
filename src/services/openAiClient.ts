@@ -2,111 +2,54 @@
  * Client OpenAI Cloud officiel pour MeSHcraft Studio
  *
  * Centralise :
- * - la liste blanche des modèles autorisés (`gpt-6.1-terra`, `gpt-5.4`, `gpt-6-luna`, `gpt-6.2-sol`),
- *   les alias rétrocompatibles (`LEGACY_OPENAI_MODEL_ALIASES`) et leur table de capacités ;
+ * - les modèles autorisés, alias rétrocompatibles et capacités dérivés du registre `src/config/models.json` ;
  * - les appels structurés (`response_format: { type: 'json_schema', strict: true }`) ;
  * - la résilience réseau (fail-fast 401/403, remontée explicite 404 model_not_found/deprecated,
  *   backoff + jitter sur 429/5xx, fallback modèles, AbortSignal) ;
  * - le masquage des secrets (`sk-...`) et le suivi d'utilisation (`usage`).
  */
 
-export const OPENAI_ALLOWED_MODELS = [
-  'gpt-6.1-terra',
-  'gpt-5.4',
-  'gpt-6-luna',
-  'gpt-6.2-sol'
-] as const;
-export type OpenAiAllowedModel = (typeof OPENAI_ALLOWED_MODELS)[number];
+import {
+  getAllowedModels,
+  getDefaultFastModel,
+  getDefaultReasoningModel,
+  getLegacyModelAliases,
+  getModelCapabilities,
+  getModelCapabilitiesMap,
+  isReasoningFamilyModel,
+  resolveModelAlias,
+  type OpenAiAllowedModel,
+  type OpenAiModelCapabilities,
+  type OpenAiReasoningEffort
+} from './modelRegistry';
 
-export const DEFAULT_FAST_MODEL: OpenAiAllowedModel = 'gpt-6.1-terra';
-export const DEFAULT_REASONING_MODEL: OpenAiAllowedModel = 'gpt-5.4';
+export type { OpenAiAllowedModel, OpenAiModelCapabilities, OpenAiReasoningEffort };
+
+export const OPENAI_ALLOWED_MODELS: readonly OpenAiAllowedModel[] = getAllowedModels();
+
+export const DEFAULT_FAST_MODEL: OpenAiAllowedModel = getDefaultFastModel();
+export const DEFAULT_REASONING_MODEL: OpenAiAllowedModel = getDefaultReasoningModel();
 
 /**
- * Table de migration transparente des modèles OpenAI dépréciés (11/12/2026)
- * vers leurs remplaçants officiels actifs. `gpt-5.4` reste actif et n'est pas remappé.
+ * Table de migration transparente des modèles OpenAI dépréciés
+ * vers leurs remplaçants officiels actifs (source : `src/config/models.json`).
  */
-export const LEGACY_OPENAI_MODEL_ALIASES: Readonly<Record<string, OpenAiAllowedModel>> = {
-  'gpt-5-mini': 'gpt-6.1-terra',
-  'gpt-5-mini-2025-08-07': 'gpt-6.1-terra',
-  'gpt-5-nano': 'gpt-6-luna',
-  'gpt-5-nano-2025-08-07': 'gpt-6-luna',
-  'gpt-5': 'gpt-6.2-sol',
-  'gpt-5-2025-08-07': 'gpt-6.2-sol',
-  'gpt-5-pro': 'gpt-6.2-sol',
-  o3: 'gpt-6.2-sol',
-  'o3-pro': 'gpt-6.2-sol'
-};
+export const LEGACY_OPENAI_MODEL_ALIASES: Readonly<Record<string, OpenAiAllowedModel>> =
+  getLegacyModelAliases();
 
 export function resolveLegacyOpenAiModelAlias(model: string | undefined): OpenAiAllowedModel | null {
-  const cleaned = (model || '').trim().toLowerCase();
-  if (!cleaned) return null;
-  if (cleaned in LEGACY_OPENAI_MODEL_ALIASES) {
-    return LEGACY_OPENAI_MODEL_ALIASES[cleaned];
-  }
-  if (cleaned.startsWith('gpt-5-mini')) return 'gpt-6.1-terra';
-  if (cleaned.startsWith('gpt-5-nano')) return 'gpt-6-luna';
-  if (
-    cleaned === 'gpt-5' ||
-    cleaned.startsWith('gpt-5-2025-') ||
-    cleaned.startsWith('gpt-5-pro') ||
-    /^o3(?:$|-)/.test(cleaned)
-  ) {
-    return 'gpt-6.2-sol';
-  }
-  return null;
+  return resolveModelAlias(model);
 }
 
-export type OpenAiReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-
-export interface OpenAiModelCapabilities {
-  readonly supportsTemperature: boolean;
-  readonly supportedEfforts: readonly OpenAiReasoningEffort[];
-  readonly minimalEffortToken: 'minimal' | 'none';
-}
-
-const DEFAULT_GPT6_REASONING_CAPABILITIES: OpenAiModelCapabilities = {
-  supportsTemperature: false,
-  supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
-  minimalEffortToken: 'none'
-};
-
-export const OPENAI_MODEL_CAPABILITIES: Readonly<Record<OpenAiAllowedModel, OpenAiModelCapabilities>> = {
-  'gpt-6.1-terra': {
-    supportsTemperature: false,
-    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
-    minimalEffortToken: 'none'
-  },
-  'gpt-6-luna': {
-    supportsTemperature: false,
-    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
-    minimalEffortToken: 'none'
-  },
-  'gpt-5.4': {
-    supportsTemperature: false,
-    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
-    minimalEffortToken: 'none'
-  },
-  'gpt-6.2-sol': {
-    supportsTemperature: false,
-    supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
-    minimalEffortToken: 'none'
-  }
-};
+export const OPENAI_MODEL_CAPABILITIES: Readonly<Record<OpenAiAllowedModel, OpenAiModelCapabilities>> =
+  getModelCapabilitiesMap();
 
 export function isReasoningFamilyOpenAiModel(model: string): boolean {
-  const normalized = (model || '').trim().toLowerCase();
-  return /^(?:gpt-[56](?:$|[.-])|o[134](?:$|-))/.test(normalized);
+  return isReasoningFamilyModel(model);
 }
 
 export function getOpenAiModelCapabilities(model: string): OpenAiModelCapabilities | undefined {
-  const normalized = (model || '').trim();
-  if (normalized in OPENAI_MODEL_CAPABILITIES) {
-    return OPENAI_MODEL_CAPABILITIES[normalized as OpenAiAllowedModel];
-  }
-  if (isReasoningFamilyOpenAiModel(normalized)) {
-    return DEFAULT_GPT6_REASONING_CAPABILITIES;
-  }
-  return undefined;
+  return getModelCapabilities(model);
 }
 
 export function resolveReasoningEffortForModel(
@@ -287,6 +230,16 @@ export class OpenAiAuthError extends Error {
   }
 }
 
+export class OpenAiFatalRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'OpenAiFatalRequestError';
+    this.status = status;
+  }
+}
+
 export class OpenAiParseError extends Error {
   readonly rawText: string;
 
@@ -295,6 +248,59 @@ export class OpenAiParseError extends Error {
     this.name = 'OpenAiParseError';
     this.rawText = rawText;
   }
+}
+
+/**
+ * Identifie une erreur OpenAI indiquant qu'un modèle est introuvable, inexistant ou déprécié
+ * (y compris un HTTP 400 ou 404 portant `model_not_found` / `has been deprecated` / `does not exist`).
+ */
+export function isModelUnavailableOrDeprecatedError(
+  status: number,
+  errCode?: string,
+  errMsg?: string
+): boolean {
+  if (status === 404) return true;
+  const code = (errCode || '').trim().toLowerCase();
+  const msg = (errMsg || '').trim().toLowerCase();
+  if (code === 'model_not_found' || code === 'model_deprecated') {
+    return true;
+  }
+  if (status === 400 || status === 410) {
+    return (
+      msg.includes('model_not_found') ||
+      msg.includes('has been deprecated') ||
+      msg.includes('is deprecated') ||
+      msg.includes('does not exist') ||
+      msg.includes('no longer available') ||
+      /\bmodel\b.*\bnot found\b/i.test(msg)
+    );
+  }
+  return false;
+}
+
+/**
+ * Identifie un épuisement de quota / facturation OpenAI (non récupérable par retry ou bascule de modèle).
+ */
+export function isQuotaExhaustedError(
+  status: number,
+  errCode?: string,
+  errMsg?: string
+): boolean {
+  const code = (errCode || '').trim().toLowerCase();
+  const msg = (errMsg || '').trim().toLowerCase();
+  if (code === 'insufficient_quota' || code === 'billing_hard_limit_reached') {
+    return true;
+  }
+  if (status === 429) {
+    return (
+      msg.includes('insufficient_quota') ||
+      msg.includes('exceeded your current quota') ||
+      msg.includes('quota exceeded') ||
+      msg.includes('billing') ||
+      msg.includes('hard limit')
+    );
+  }
+  return false;
 }
 
 export function cleanApiKey(key?: string): string {
@@ -511,10 +517,16 @@ export async function callOpenAiChatRaw(params: {
         const errMsg = redactSecretPatterns(combinedErrMsg);
         lastErrorMessage = `OpenAI (${res.status}) : ${errMsg}`;
 
-        if (res.status === 404) break;
-
         if (res.status === 401 || res.status === 403) {
           throw new OpenAiAuthError(`Clé API OpenAI invalide ou refusée (HTTP ${res.status}) — ${errMsg}`);
+        }
+
+        if (isModelUnavailableOrDeprecatedError(res.status, rawCode, rawMsg)) {
+          break;
+        }
+
+        if (isQuotaExhaustedError(res.status, rawCode, rawMsg)) {
+          throw new OpenAiFatalRequestError(lastErrorMessage, res.status);
         }
 
         if (res.status === 429 && hasFallback) break;
@@ -532,9 +544,12 @@ export async function callOpenAiChatRaw(params: {
           }
           break;
         }
-        break;
+
+        // Tout autre 400 / 4xx (schéma invalide, contexte dépassé, requête malformée non liée au modèle) :
+        // fail-fast immédiat sans masquer l'erreur par une bascule vers un autre modèle.
+        throw new OpenAiFatalRequestError(lastErrorMessage, res.status);
       } catch (err: unknown) {
-        if (err instanceof OpenAiAuthError) throw err;
+        if (err instanceof OpenAiAuthError || err instanceof OpenAiFatalRequestError) throw err;
         if (isExternalAbortError(err, params.abortSignal)) throw createAbortError();
         const msg = redactSecretPatterns(err instanceof Error ? err.message : String(err));
         lastErrorMessage = msg;

@@ -8,6 +8,7 @@ import {
   shouldDisplayStrategyConverged
 } from '../../src/services/rustEngineService';
 import {
+  DEFAULT_FAST_MODEL,
   aiScreenBatchArticles,
   allowsSecondaryLiterature,
   clearAiScreeningCache,
@@ -190,7 +191,7 @@ describe('Lot 7 — BUG-7 (convergence & audit IA), QUALITÉ-1 (littérature sec
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot7-screening-key',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       const capturedSystems: string[] = [];

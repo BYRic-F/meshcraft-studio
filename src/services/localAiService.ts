@@ -37,6 +37,13 @@ import {
 import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
 import { setNcbiApiKey } from './pubmedApi';
 import {
+  buildRoleModelCascade,
+  getBatchSafeModels,
+  getDefaultFastModel,
+  getDefaultReasoningModel,
+  getRoleModelConfig
+} from './modelRegistry';
+import {
   OPENAI_ALLOWED_MODELS,
   LEGACY_OPENAI_MODEL_ALIASES,
   DEFAULT_FAST_MODEL,
@@ -95,19 +102,12 @@ const DEFAULT_CONFIG: AiConfig = {
 };
 
 const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
-const BATCH_SAFE_FALLBACK_MODELS: readonly string[] = ['gpt-6.1-terra', 'gpt-6-luna'];
-const REASONING_FALLBACK_MODELS: readonly string[] = [
-  'gpt-5.4',
-  'gpt-6.1-terra',
-  'gpt-6-luna',
-  'gpt-6.2-sol'
-];
 
 export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
   if (taskTier === 'batch' || taskTier === 'fast') {
-    return BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== primaryModel);
+    return getBatchSafeModels().filter((m) => m !== primaryModel);
   }
-  return REASONING_FALLBACK_MODELS.filter((m) => m !== primaryModel);
+  return buildRoleModelCascade('extract_pico', primaryModel).fallbacks;
 }
 
 /**
@@ -262,7 +262,8 @@ export function mapErrorToUserMessage(err: unknown): string {
     lower.includes('modèle introuvable') ||
     /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b/i.test(lower)
   ) {
-    return "Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. gpt-6.1-terra, gpt-5.4).";
+    const activeExamples = Array.from(new Set([getDefaultFastModel(), getDefaultReasoningModel()])).join(', ');
+    return `Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. ${activeExamples}).`;
   }
   if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
     return "Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.";
@@ -457,11 +458,17 @@ export async function queryAiModel(
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryModel = resolveActiveModelForTask(config, taskTier);
-  const fallbackModels = getFallbackModelsForTier(taskTier, primaryModel);
-  const reasoningEffort = taskTier === 'reasoning' ? 'low' : 'minimal';
-  const timeoutMs = taskTier === 'reasoning' ? 75000 : 60000;
-  const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? 8192 : 4096);
+  const roleForTier =
+    taskTier === 'reasoning' ? 'extract_pico' : taskTier === 'batch' ? 'screen_batch' : 'prospero_draft';
+  const roleConfig = getRoleModelConfig(roleForTier);
+  const overrideModel = taskTier === 'reasoning' ? config.reasoningModel : config.fastModel;
+  const { primary: primaryModel, fallbacks: fallbackModels } = buildRoleModelCascade(
+    roleForTier,
+    overrideModel
+  );
+  const reasoningEffort = roleConfig.reasoningEffort;
+  const timeoutMs = taskTier === 'reasoning' ? 75000 : roleConfig.timeoutMs;
+  const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? roleConfig.maxCompletionTokens : 4096);
 
   try {
     if (options?.jsonSchema) {
@@ -1353,7 +1360,11 @@ export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPi
     );
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  const extractRoleConfig = getRoleModelConfig('extract_pico');
+  const { primary: primaryModel, fallbacks: extractFallbacks } = buildRoleModelCascade(
+    'extract_pico',
+    config.reasoningModel
+  );
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
 Extrais les axes PICO/PECO d'une question clinique en concepts atomiques fidèles dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, avec sigles développés en toutes lettres).
 Règles strictes :
@@ -1386,13 +1397,13 @@ ${JSON.stringify(rawText)}`;
       {
         apiKey: activeKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        fallbackModels: extractFallbacks,
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_EXTRACTION_JSON_SCHEMA,
-        reasoningEffort: 'low',
-        maxCompletionTokens: 4096,
-        timeoutMs: 45000,
+        reasoningEffort: extractRoleConfig.reasoningEffort,
+        maxCompletionTokens: extractRoleConfig.maxCompletionTokens,
+        timeoutMs: extractRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:extract-pico:v1'
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
@@ -1977,7 +1988,11 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  const auditRoleConfig = getRoleModelConfig('audit_press');
+  const { primary: primaryModel, fallbacks: auditFallbacks } = buildRoleModelCascade(
+    'audit_press',
+    config.reasoningModel
+  );
   let structuredResult: OpenAiStructuredResult<{
     observations?: unknown[];
     recommendations?: unknown[];
@@ -1988,13 +2003,13 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
       {
         apiKey: cleanKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        fallbackModels: auditFallbacks,
         systemPrompt: AUDIT_AGENT_SYSTEM_PROMPT,
         prompt,
         jsonSchema: AUDIT_CRITIQUE_JSON_SCHEMA,
-        reasoningEffort: 'medium',
-        maxCompletionTokens: 8192,
-        timeoutMs: 75000,
+        reasoningEffort: auditRoleConfig.reasoningEffort,
+        maxCompletionTokens: auditRoleConfig.maxCompletionTokens,
+        timeoutMs: auditRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:audit:v1'
       },
       (raw) =>
@@ -2314,7 +2329,11 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  const patchRoleConfig = getRoleModelConfig('patch_ast');
+  const { primary: primaryModel, fallbacks: patchFallbacks } = buildRoleModelCascade(
+    'patch_ast',
+    config.reasoningModel
+  );
   let structuredResult: OpenAiStructuredResult<{
     rationaleFr?: unknown;
     operations?: unknown;
@@ -2325,13 +2344,13 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
       {
         apiKey: cleanKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        fallbackModels: patchFallbacks,
         systemPrompt,
         prompt,
         jsonSchema: QUERY_PATCH_JSON_SCHEMA,
-        reasoningEffort: 'low',
-        maxCompletionTokens: 8192,
-        timeoutMs: 75000,
+        reasoningEffort: patchRoleConfig.reasoningEffort,
+        maxCompletionTokens: patchRoleConfig.maxCompletionTokens,
+        timeoutMs: patchRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:patch:v1'
       },
       (raw) =>
@@ -2967,14 +2986,11 @@ export async function aiScreenBatchArticles(
   if (!articles || articles.length === 0) return [];
 
   const config = getAiConfig();
-  const primaryBatchModel = validateOpenAiModel(
-    resolveActiveModelForTask(config, 'batch'),
-    DEFAULT_FAST_MODEL
+  const screenRoleConfig = getRoleModelConfig('screen_batch');
+  const { primary: safeBatchPrimary, fallbacks: safeBatchFallbacks } = buildRoleModelCascade(
+    'screen_batch',
+    config.fastModel
   );
-  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
-    ? primaryBatchModel
-    : DEFAULT_FAST_MODEL;
-  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
 
   const picoFp = computePicoFingerprint(pico, screeningContext);
   const cachedResults: BatchScreenItemResult[] = [];
@@ -3228,9 +3244,9 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         systemPrompt: system,
         prompt,
         jsonSchema: SCREENING_JSON_SCHEMA,
-        reasoningEffort: 'minimal',
-        maxCompletionTokens: 8192,
-        timeoutMs: 60000,
+        reasoningEffort: screenRoleConfig.reasoningEffort,
+        maxCompletionTokens: screenRoleConfig.maxCompletionTokens,
+        timeoutMs: screenRoleConfig.timeoutMs,
         promptCacheKey: buildPromptCacheKey('meshcraft:screen:v2', picoFp),
         abortSignal
       },
@@ -3405,7 +3421,11 @@ export async function aiNormalizePicoConcepts(
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryModel = resolveActiveModelForTask(config, 'reasoning');
+  const normalizeRoleConfig = getRoleModelConfig('normalize_pico');
+  const { primary: primaryModel, fallbacks: normalizeFallbacks } = buildRoleModelCascade(
+    'normalize_pico',
+    config.reasoningModel
+  );
   const axesBlock = activeAxes
     .map((a) => `- ${a.key.toUpperCase()} : ${JSON.stringify(a.text.trim())}`)
     .join('\n');
@@ -3442,13 +3462,13 @@ ${axesBlock}`;
       {
         apiKey: cleanKey,
         model: primaryModel,
-        fallbackModels: getFallbackModelsForTier('reasoning', primaryModel),
+        fallbackModels: normalizeFallbacks,
         systemPrompt: system,
         prompt,
         jsonSchema: PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA,
-        reasoningEffort: 'low',
-        maxCompletionTokens: 4096,
-        timeoutMs: 45000,
+        reasoningEffort: normalizeRoleConfig.reasoningEffort,
+        maxCompletionTokens: normalizeRoleConfig.maxCompletionTokens,
+        timeoutMs: normalizeRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:normalize-pico:v1'
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
@@ -3941,14 +3961,11 @@ export async function aiEvaluateBatchRoB2(
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
-  const primaryBatchModel = validateOpenAiModel(
-    resolveActiveModelForTask(aiConfig, 'batch'),
-    DEFAULT_FAST_MODEL
+  const robRoleConfig = getRoleModelConfig('rob_batch');
+  const { primary: safeBatchPrimary, fallbacks: safeBatchFallbacks } = buildRoleModelCascade(
+    'rob_batch',
+    aiConfig.fastModel
   );
-  const safeBatchPrimary = BATCH_SAFE_FALLBACK_MODELS.includes(primaryBatchModel)
-    ? primaryBatchModel
-    : DEFAULT_FAST_MODEL;
-  const safeBatchFallbacks = BATCH_SAFE_FALLBACK_MODELS.filter((m) => m !== safeBatchPrimary);
   const evaluatedBy = `OpenAI · ${safeBatchPrimary}`;
 
 const ROB2_STATIC_SYSTEM_PROMPT = `Tu es un médecin méthodologiste expert de la collaboration Cochrane spécialisé dans l'évaluation critique du risque de biais (outils RoB 2 pour les essais contrôlés randomisés, ROBINS-I pour les études non randomisées d'intervention/exposition, AMSTAR 2 pour les revues systématiques).
@@ -4016,7 +4033,7 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
 ${buildUntrustedRecordsBlock(untrustedPayload)}`;
 
   let parsed: unknown;
-  let finalModelUsed = safeBatchPrimary;
+  let finalModelUsed: string = safeBatchPrimary;
   try {
     const structuredResult = await callOpenAiStructured<unknown>(
       {
@@ -4026,9 +4043,9 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         systemPrompt: fullSystemPrompt,
         prompt,
         jsonSchema: ROB2_JSON_SCHEMA,
-        reasoningEffort: 'minimal',
-        maxCompletionTokens: 4096,
-        timeoutMs: 60000,
+        reasoningEffort: robRoleConfig.reasoningEffort,
+        maxCompletionTokens: robRoleConfig.maxCompletionTokens,
+        timeoutMs: robRoleConfig.timeoutMs,
         promptCacheKey: robPromptCacheKey,
         abortSignal
       },
