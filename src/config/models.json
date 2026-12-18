@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "fast": "gpt-6.1-terra",
+    "reasoning": "gpt-5.4"
+  },
+  "models": {
+    "gpt-6.1-terra": {
+      "supportsTemperature": false,
+      "supportedEfforts": ["none", "low", "medium", "high", "xhigh"],
+      "minimalEffortToken": "none",
+      "isReasoningFamily": true,
+      "batchSafe": true
+    },
+    "gpt-5.4": {
+      "supportsTemperature": false,
+      "supportedEfforts": ["none", "low", "medium", "high", "xhigh"],
+      "minimalEffortToken": "none",
+      "isReasoningFamily": true,
+      "batchSafe": false
+    },
+    "gpt-6-luna": {
+      "supportsTemperature": false,
+      "supportedEfforts": ["none", "low", "medium", "high", "xhigh"],
+      "minimalEffortToken": "none",
+      "isReasoningFamily": true,
+      "batchSafe": true
+    },
+    "gpt-6.2-sol": {
+      "supportsTemperature": false,
+      "supportedEfforts": ["none", "low", "medium", "high", "xhigh"],
+      "minimalEffortToken": "none",
+      "isReasoningFamily": true,
+      "batchSafe": false
+    }
+  },
+  "legacyAliases": {
+    "exact": {
+      "gpt-5-mini": "gpt-6.1-terra",
+      "gpt-5-mini-2025-08-07": "gpt-6.1-terra",
+      "gpt-5-nano": "gpt-6-luna",
+      "gpt-5-nano-2025-08-07": "gpt-6-luna",
+      "gpt-5": "gpt-6.2-sol",
+      "gpt-5-2025-08-07": "gpt-6.2-sol",
+      "gpt-5-pro": "gpt-6.2-sol",
+      "o3": "gpt-6.2-sol",
+      "o3-pro": "gpt-6.2-sol"
+    },
+    "prefixes": [
+      { "prefix": "gpt-5-mini", "target": "gpt-6.1-terra" },
+      { "prefix": "gpt-5-nano", "target": "gpt-6-luna" },
+      { "prefix": "gpt-5-2025-", "target": "gpt-6.2-sol" },
+      { "prefix": "gpt-5-pro", "target": "gpt-6.2-sol" },
+      { "prefix": "o3-", "target": "gpt-6.2-sol" }
+    ]
+  },
+  "roles": {
+    "extract_pico": {
+      "tier": "reasoning",
+      "primary": "gpt-5.4",
+      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "reasoningEffort": "low",
+      "maxCompletionTokens": 4096,
+      "timeoutMs": 45000
+    },
+    "normalize_pico": {
+      "tier": "reasoning",
+      "primary": "gpt-5.4",
+      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "reasoningEffort": "low",
+      "maxCompletionTokens": 4096,
+      "timeoutMs": 45000
+    },
+    "audit_press": {
+      "tier": "reasoning",
+      "primary": "gpt-5.4",
+      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "reasoningEffort": "medium",
+      "maxCompletionTokens": 8192,
+      "timeoutMs": 75000
+    },
+    "patch_ast": {
+      "tier": "reasoning",
+      "primary": "gpt-5.4",
+      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "reasoningEffort": "low",
+      "maxCompletionTokens": 8192,
+      "timeoutMs": 75000
+    },
+    "screen_batch": {
+      "tier": "batch",
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6-luna"],
+      "reasoningEffort": "none",
+      "maxCompletionTokens": 8192,
+      "timeoutMs": 60000
+    },
+    "rob_batch": {
+      "tier": "batch",
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6-luna"],
+      "reasoningEffort": "none",
+      "maxCompletionTokens": 4096,
+      "timeoutMs": 60000
+    },
+    "prospero_draft": {
+      "tier": "fast",
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6-luna"],
+      "reasoningEffort": "none",
+      "maxCompletionTokens": 4096,
+      "timeoutMs": 60000
+    }
+  }
+}

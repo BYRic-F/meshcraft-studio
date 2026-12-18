@@ -21,7 +21,7 @@ import {
   saveReview,
   serializeReviewToJson
 } from '../../src/services/reviewStorageService';
-import { saveAiConfig } from '../../src/services/localAiService';
+import { DEFAULT_FAST_MODEL, saveAiConfig } from '../../src/services/localAiService';
 import { applyQueryPatchTransaction } from '../../src/services/queryPatchEngine';
 import type { MappedBlock, PicoInputs, PipelineSettings } from '../../src/services/multiAgentWorkflow';
 import type { StructuredAxis } from '../../src/types/structuredQuery';
@@ -372,7 +372,7 @@ describe('Lot B · Service PROSPERO 2025/2026, WinAnsi PDF, Persistance & PRISMA
     const fullDraft: ProsperoDraftRecord = {
       generatedAt: '2026-12-01T10:00:00.000Z',
       sourceFingerprint: '0123456789abcdef',
-      modelUsed: 'gpt-6.1-terra',
+      modelUsed: DEFAULT_FAST_MODEL,
       fields: {
         reviewTitle: 'Effectiveness of sodium glucose cotransporter two inhibitors in chronic heart failure',
         conditionTags: ['Heart Failure'],

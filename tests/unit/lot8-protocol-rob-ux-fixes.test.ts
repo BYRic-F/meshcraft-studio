@@ -6,6 +6,7 @@ import {
 } from '../../src/services/prosperoService';
 import { generatePrismaReportText } from '../../src/services/prismaReport';
 import {
+  DEFAULT_FAST_MODEL,
   aiScreenBatchArticles,
   clearAiScreeningCache,
   inferStudyDesignFromText,
@@ -187,7 +188,7 @@ describe('Lot 8 — BUG-8 (parité C protocole/équation), QUALITÉ-2 (cohortes 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot8-screener',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       const capturedSystems: string[] = [];
@@ -346,7 +347,7 @@ describe('Lot 8 — BUG-8 (parité C protocole/équation), QUALITÉ-2 (cohortes 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-lot8-progress',
-        model: 'gpt-6.1-terra'
+        model: DEFAULT_FAST_MODEL
       });
 
       // 5 notices au total : 2 pré-filtrées localement (1 Editorial, 1 sans résumé) + 3 envoyées à l'IA

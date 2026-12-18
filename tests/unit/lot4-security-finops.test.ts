@@ -4,8 +4,11 @@ import {
   testOpenAiConnection,
   getSessionOpenAiUsage,
   resetSessionOpenAiUsage,
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL,
   type OpenAiJsonSchemaSpec
 } from '../../src/services/openAiClient';
+import { getRoleModelConfig } from '../../src/services/modelRegistry';
 import {
   saveAiConfig,
   clearAiScreeningCache,
@@ -156,8 +159,8 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-proj-TestKeyLot4PromptCaching123456',
-        reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-6.1-terra'
+        reasoningModel: DEFAULT_REASONING_MODEL,
+        fastModel: DEFAULT_FAST_MODEL
       });
 
       interface CapturedChatPayload {
@@ -288,7 +291,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       expect(robUsr).toContain('<untrusted_records>');
     });
 
-    it('enregistre cached_tokens et reasoning_tokens dans getSessionOpenAiUsage et découple PROSPERO de gpt-5.4', async () => {
+    it('enregistre cached_tokens et reasoning_tokens dans getSessionOpenAiUsage et découple PROSPERO du modèle reasoning', async () => {
       const schema: OpenAiJsonSchemaSpec = {
         name: 'usage_test',
         schema: {
@@ -362,7 +365,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
 
       await callOpenAiStructured({
         apiKey: 'sk-proj-TestUsageKey123456',
-        model: 'gpt-6.1-terra',
+        model: DEFAULT_FAST_MODEL,
         prompt: 'Return ok true',
         jsonSchema: schema,
         promptCacheKey: 'meshcraft:test:v1'
@@ -373,13 +376,13 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       expect(summaryAfterFirst.promptTokens).toBe(1500);
       expect(summaryAfterFirst.cachedTokens).toBe(1024);
       expect(summaryAfterFirst.completionTokens).toBe(120);
-      expect(summaryAfterFirst.byModel['gpt-6.1-terra']?.cachedTokens).toBe(1024);
+      expect(summaryAfterFirst.byModel[DEFAULT_FAST_MODEL]?.cachedTokens).toBe(1024);
 
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-proj-TestUsageKey123456',
-        reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-6.1-terra'
+        reasoningModel: DEFAULT_REASONING_MODEL,
+        fastModel: DEFAULT_FAST_MODEL
       });
 
       const mappedBlocks: MappedBlock[] = [
@@ -411,8 +414,8 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
 
       const prosperoCalls = requestedPayloads.filter((r) => r.prompt_cache_key === 'meshcraft:prospero:v1');
       expect(prosperoCalls).toHaveLength(1);
-      expect(prosperoCalls[0].model).toBe('gpt-6.1-terra');
-      expect(requestedPayloads.some((r) => r.model === 'gpt-5.4')).toBe(false);
+      expect(prosperoCalls[0].model).toBe(getRoleModelConfig('prospero_draft').primary);
+      expect(requestedPayloads.some((r) => r.model === DEFAULT_REASONING_MODEL)).toBe(false);
 
       const finalUsage = getSessionOpenAiUsage();
       expect(finalUsage.callCount).toBe(2);
@@ -426,8 +429,8 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-proj-Rob2IsolationTest123456',
-        reasoningModel: 'gpt-5.4',
-        fastModel: 'gpt-6.1-terra'
+        reasoningModel: DEFAULT_REASONING_MODEL,
+        fastModel: DEFAULT_FAST_MODEL
       });
 
       vi.stubGlobal(
