@@ -13,7 +13,7 @@ import type { Env, PagesFunctionData, UserRole, UserStatus } from '../../_shared
 
 interface AdminUserRow {
   readonly id: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly display_name: string;
   readonly role: UserRole;
   readonly status: UserStatus;
@@ -37,11 +37,11 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
   const result = await env.DB.prepare(
     `SELECT u.id, u.email, u.display_name, u.role, u.status, u.status_note, u.request_note,
             u.approved_at, u.revoked_at, u.created_at, u.updated_at,
-            GROUP_CONCAT(o.provider, ',') AS providers_csv,
+            GROUP_CONCAT(i.provider, ',') AS providers_csv,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at,
             (SELECT COUNT(*) FROM reviews r WHERE r.user_id = u.id AND r.id != '__active_draft__') AS reviews_count
        FROM users u
-       LEFT JOIN oauth_accounts o ON o.user_id = u.id
+       LEFT JOIN user_identities i ON i.user_id = u.id
       GROUP BY u.id
       ORDER BY CASE u.status
                  WHEN 'pending' THEN 0

@@ -1,8 +1,8 @@
 /**
- * Types partagés pour Cloudflare Pages Functions (Auth OAuth2 PKCE, D1, Admin & Préférences).
+ * Types partagés pour Cloudflare Pages Functions (Auth OAuth2 PKCE multi-providers, D1, Admin & Préférences).
  */
 
-export type OAuthProvider = 'google' | 'github';
+export type OAuthProvider = 'google' | 'microsoft' | 'orcid';
 export type UserRole = 'user' | 'admin';
 export type UserStatus = 'pending' | 'approved' | 'rejected' | 'revoked';
 export type LocalePreference = 'fr' | 'en';
@@ -15,13 +15,22 @@ export interface Env {
   readonly VAULT_MASTER_KEY?: string;
   readonly GOOGLE_CLIENT_ID?: string;
   readonly GOOGLE_CLIENT_SECRET?: string;
-  readonly GITHUB_CLIENT_ID?: string;
-  readonly GITHUB_CLIENT_SECRET?: string;
+  readonly MICROSOFT_CLIENT_ID?: string;
+  readonly MICROSOFT_CLIENT_SECRET?: string;
+  readonly ORCID_CLIENT_ID?: string;
+  readonly ORCID_CLIENT_SECRET?: string;
+}
+
+export interface UserIdentityRecord {
+  readonly provider: OAuthProvider;
+  readonly email: string | null;
+  readonly displayName: string | null;
+  readonly createdAt: string;
 }
 
 export interface AuthenticatedUser {
   readonly id: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly displayName: string;
   readonly role: UserRole;
   readonly status: UserStatus;
@@ -39,7 +48,7 @@ export interface PagesFunctionData extends Record<string, unknown> {
 
 export interface UserDbRow {
   readonly id: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly display_name: string;
   readonly role: UserRole;
   readonly status: UserStatus;
@@ -54,6 +63,16 @@ export interface UserDbRow {
   readonly reasoning_model: string | null;
   readonly created_at: number;
   readonly updated_at: number;
+}
+
+export interface UserIdentityDbRow {
+  readonly id: string;
+  readonly user_id: string;
+  readonly provider: OAuthProvider;
+  readonly provider_sub: string;
+  readonly email: string | null;
+  readonly display_name: string | null;
+  readonly created_at: string;
 }
 
 export type AuthErrorCode =

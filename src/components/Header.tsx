@@ -296,7 +296,7 @@ export default function Header({
                 type="button"
                 onClick={() => setIsUserMenuOpen((prev) => !prev)}
                 aria-expanded={isUserMenuOpen}
-                title={user.email}
+                title={user.email || user.displayName}
                 className="w-8 h-8 rounded-full bg-indigo-100 border border-indigo-200 hover:bg-indigo-200/80 text-indigo-800 text-xs font-bold flex items-center justify-center transition-colors cursor-pointer"
               >
                 {computeUserInitials(user.displayName, user.email)}
@@ -315,9 +315,11 @@ export default function Header({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 font-mono truncate">
-                      {user.email}
-                    </div>
+                    {user.email && (
+                      <div className="text-[11px] text-slate-500 font-mono truncate">
+                        {user.email}
+                      </div>
+                    )}
                   </div>
                   {onLogout && (
                     <div className="px-2 pt-1.5">

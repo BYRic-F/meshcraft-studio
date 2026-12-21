@@ -1,12 +1,16 @@
 /**
- * Retour OAuth2 PKCE (`GET /api/auth/callback/:provider`).
+ * Retour OAuth2 PKCE multi-providers (`GET /api/auth/callback/:provider`).
  *
  * Garanties de sécurité :
- * - Validation stricte `state` + `code_verifier` (cookie temporaire consommé immédiatement).
- * - Email vérifié obligatoire (Google `email_verified === true` ; GitHub `/user/emails` `primary && verified`).
- * - Zéro fusion silencieuse multi-providers sur collision d'email (`provider_conflict`).
- * - Bootstrap administrateurs via `env.ADMIN_EMAILS` (jamais côté client).
- * - Création de session serveur D1 (14 jours) + cookie `HttpOnly; SameSite=Lax`.
+ * - Validation HMAC-SHA256 du cookie temporaire PKCE/state + `timingSafeEqual` (consommé immédiatement).
+ * - Mode `login` :
+ *   1. Match direct `(provider, provider_sub)` dans `user_identities` -> connexion du `user_id`.
+ *   2. Sinon, si `email` vérifié (`emailVerified === true`) correspond à un `users.email` existant -> rattachement automatique.
+ *   3. Sinon, création d'un nouvel utilisateur (`status = 'pending'`, sauf `ADMIN_EMAILS` avec email vérifié) + identité.
+ *      (ORCID crée un utilisateur `pending` avec `email = NULL`.)
+ * - Mode `link` (`intent=link`) :
+ *   - Vérifie que la session active correspond exactement à `linkUserId` et `status === 'approved'`.
+ *   - Refuse proprement (`identity_already_linked`) si `(provider, provider_sub)` appartient déjà à un autre compte.
  */
 
 import {
@@ -17,29 +21,31 @@ import {
   generateRandomToken,
   getAvailableOAuthProviders,
   getOAuthCookieName,
+  getOAuthCookieSigningSecret,
   getSessionCookieName,
   isHttpsRequest,
   isRootAdminEmail,
   isValidOAuthProvider,
+  loadSessionFromRequest,
   normalizeEmail,
   parseCookies,
   resolveCanonicalOrigin,
   sha256Hex,
-  timingSafeEqual
+  timingSafeEqual,
+  verifyOAuthStateCookie
 } from '../../../_shared/auth';
 import type { Env, OAuthProvider, PagesFunctionData, UserDbRow } from '../../../_shared/types';
 
-interface OAuthCookiePayload {
-  readonly provider?: string;
-  readonly state?: string;
-  readonly codeVerifier?: string;
-}
-
-interface VerifiedOAuthProfile {
-  readonly providerUserId: string;
-  readonly email: string;
+interface OAuthIdentityProfile {
+  readonly providerSub: string;
+  readonly email: string | null;
+  readonly emailVerified: boolean;
   readonly displayName: string;
 }
+
+type ProfileExchangeOutcome =
+  | { readonly ok: true; readonly profile: OAuthIdentityProfile }
+  | { readonly ok: false; readonly error: string };
 
 function redirectWithClearedOAuthCookie(
   location: string,
@@ -64,13 +70,27 @@ function redirectWithClearedOAuthCookie(
   return new Response(null, { status: 302, headers });
 }
 
+function decodeJwtPayload(jwtToken: string | undefined): Record<string, unknown> | null {
+  if (!jwtToken || typeof jwtToken !== 'string') return null;
+  const parts = jwtToken.split('.');
+  if (parts.length < 2) return null;
+  const decoded = base64UrlDecode(parts[1]);
+  if (!decoded) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(decoded)) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function exchangeGoogleProfile(params: {
   readonly code: string;
   readonly codeVerifier: string;
   readonly redirectUri: string;
   readonly clientId: string;
   readonly clientSecret: string;
-}): Promise<{ readonly ok: true; readonly profile: VerifiedOAuthProfile } | { readonly ok: false; readonly error: string }> {
+}): Promise<ProfileExchangeOutcome> {
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
@@ -120,34 +140,33 @@ async function exchangeGoogleProfile(params: {
   return {
     ok: true,
     profile: {
-      providerUserId: String(userInfo.sub).trim(),
+      providerSub: String(userInfo.sub).trim(),
       email,
+      emailVerified: true,
       displayName
     }
   };
 }
 
-async function exchangeGitHubProfile(params: {
+async function exchangeMicrosoftProfile(params: {
   readonly code: string;
   readonly codeVerifier: string;
   readonly redirectUri: string;
   readonly clientId: string;
   readonly clientSecret: string;
-}): Promise<{ readonly ok: true; readonly profile: VerifiedOAuthProfile } | { readonly ok: false; readonly error: string }> {
-  const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+}): Promise<ProfileExchangeOutcome> {
+  const tokenRes = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'User-Agent': 'MeSHcraft-Studio'
-    },
-    body: JSON.stringify({
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({
       client_id: params.clientId,
       client_secret: params.clientSecret,
       code: params.code,
       code_verifier: params.codeVerifier,
-      redirect_uri: params.redirectUri
-    }),
+      grant_type: 'authorization_code',
+      redirect_uri: params.redirectUri,
+      scope: 'openid profile email'
+    }).toString(),
     signal: AbortSignal.timeout(10000)
   });
 
@@ -155,59 +174,125 @@ async function exchangeGitHubProfile(params: {
     return { ok: false, error: 'token_exchange_failed' };
   }
 
-  const tokenData = (await tokenRes.json().catch(() => null)) as { access_token?: string } | null;
-  if (!tokenData?.access_token) {
+  const tokenData = (await tokenRes.json().catch(() => null)) as {
+    access_token?: string;
+    id_token?: string;
+  } | null;
+  if (!tokenData?.access_token && !tokenData?.id_token) {
     return { ok: false, error: 'token_exchange_failed' };
   }
 
-  const ghHeaders = {
-    Authorization: `Bearer ${tokenData.access_token}`,
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'MeSHcraft-Studio'
-  };
+  const idClaims = decodeJwtPayload(tokenData.id_token);
 
-  const [userRes, emailsRes] = await Promise.all([
-    fetch('https://api.github.com/user', { headers: ghHeaders, signal: AbortSignal.timeout(10000) }),
-    fetch('https://api.github.com/user/emails', { headers: ghHeaders, signal: AbortSignal.timeout(10000) })
-  ]);
+  let userInfo: Record<string, unknown> | null = null;
+  if (tokenData.access_token && (!idClaims?.sub || !idClaims?.email || !idClaims?.name)) {
+    const profileRes = await fetch('https://graph.microsoft.com/oidc/userinfo', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenData.access_token}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    }).catch(() => null);
+    if (profileRes?.ok) {
+      const parsed = (await profileRes.json().catch(() => null)) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        userInfo = parsed as Record<string, unknown>;
+      }
+    }
+  }
 
-  if (!userRes.ok || !emailsRes.ok) {
+  const rawSub =
+    (typeof idClaims?.sub === 'string' && idClaims.sub) ||
+    (typeof userInfo?.sub === 'string' && userInfo.sub) ||
+    (typeof idClaims?.oid === 'string' && idClaims.oid) ||
+    '';
+  const providerSub = rawSub.trim();
+  if (!providerSub) {
     return { ok: false, error: 'profile_fetch_failed' };
   }
 
-  const ghUser = (await userRes.json().catch(() => null)) as {
-    id?: number | string;
-    name?: string | null;
-    login?: string | null;
-  } | null;
-  const ghEmails = (await emailsRes.json().catch(() => null)) as Array<{
-    email?: string;
-    primary?: boolean;
-    verified?: boolean;
-  }> | null;
+  const preferredUsername =
+    typeof idClaims?.preferred_username === 'string' && idClaims.preferred_username.includes('@')
+      ? idClaims.preferred_username
+      : null;
+  const rawEmail =
+    (typeof idClaims?.email === 'string' && idClaims.email.includes('@') && idClaims.email) ||
+    (typeof userInfo?.email === 'string' && userInfo.email.includes('@') && userInfo.email) ||
+    preferredUsername ||
+    null;
 
-  if (!ghUser || ghUser.id === undefined || ghUser.id === null || !Array.isArray(ghEmails)) {
-    return { ok: false, error: 'profile_fetch_failed' };
-  }
-
-  const primaryVerified = ghEmails.find(
-    (entry) => entry && entry.primary === true && entry.verified === true && typeof entry.email === 'string' && entry.email.includes('@')
+  const email = rawEmail ? normalizeEmail(rawEmail) : null;
+  const emailVerified = Boolean(
+    email &&
+      (idClaims?.email_verified === true ||
+        userInfo?.email_verified === true ||
+        idClaims?.xms_edov === true ||
+        idClaims?.xms_edov === 1)
   );
-  if (!primaryVerified?.email) {
-    return { ok: false, error: 'unverified_email' };
-  }
 
-  const email = normalizeEmail(primaryVerified.email);
-  const displayName = (ghUser.name || ghUser.login || email.split('@')[0] || 'Utilisateur')
-    .trim()
-    .slice(0, 100);
+  const rawName =
+    (typeof idClaims?.name === 'string' && idClaims.name) ||
+    (typeof userInfo?.name === 'string' && userInfo.name) ||
+    (email ? email.split('@')[0] : '') ||
+    'Utilisateur Microsoft';
+  const displayName = rawName.trim().slice(0, 100);
 
   return {
     ok: true,
     profile: {
-      providerUserId: String(ghUser.id).trim(),
+      providerSub,
       email,
+      emailVerified,
       displayName
+    }
+  };
+}
+
+async function exchangeOrcidProfile(params: {
+  readonly code: string;
+  readonly codeVerifier: string;
+  readonly redirectUri: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+}): Promise<ProfileExchangeOutcome> {
+  const tokenRes = await fetch('https://orcid.org/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: new URLSearchParams({
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+      code: params.code,
+      code_verifier: params.codeVerifier,
+      grant_type: 'authorization_code',
+      redirect_uri: params.redirectUri
+    }).toString(),
+    signal: AbortSignal.timeout(10000)
+  });
+
+  if (!tokenRes.ok) {
+    return { ok: false, error: 'token_exchange_failed' };
+  }
+
+  const tokenData = (await tokenRes.json().catch(() => null)) as {
+    orcid?: string;
+    name?: string | null;
+  } | null;
+
+  const orcid = typeof tokenData?.orcid === 'string' ? tokenData.orcid.trim() : '';
+  if (!orcid) {
+    return { ok: false, error: 'profile_fetch_failed' };
+  }
+
+  const rawName =
+    typeof tokenData?.name === 'string' && tokenData.name.trim().length > 0
+      ? tokenData.name.trim()
+      : `ORCID ${orcid}`;
+
+  return {
+    ok: true,
+    profile: {
+      providerSub: orcid,
+      email: null,
+      emailVerified: false,
+      displayName: rawName.slice(0, 100)
     }
   };
 }
@@ -227,96 +312,176 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
   }
   const provider: OAuthProvider = rawProvider;
 
+  // Validation cryptographique stricte (HMAC-SHA256) du cookie temporaire PKCE/state
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const rawOAuthCookie = cookies[getOAuthCookieName(isHttps)];
+  const parsedCookie = rawOAuthCookie
+    ? await verifyOAuthStateCookie(rawOAuthCookie, getOAuthCookieSigningSecret(env, provider))
+    : null;
+
+  const isLinkIntent = parsedCookie?.intent === 'link';
+  const buildErrorRedirect = (code: string): string =>
+    isLinkIntent
+      ? `${origin}/?link_error=${encodeURIComponent(code)}&provider=${encodeURIComponent(provider)}`
+      : `${origin}/?auth_error=${encodeURIComponent(code)}`;
+
   const incomingUrl = new URL(request.url);
   if (incomingUrl.searchParams.get('error')) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=oauth_denied`, isHttps);
+    return redirectWithClearedOAuthCookie(buildErrorRedirect('oauth_denied'), isHttps);
   }
 
   const code = incomingUrl.searchParams.get('code')?.trim() || '';
   const state = incomingUrl.searchParams.get('state')?.trim() || '';
-  if (!code || !state) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=invalid_state`, isHttps);
-  }
-
-  // Validation stricte du cookie PKCE/state
-  const cookies = parseCookies(request.headers.get('Cookie'));
-  const rawOAuthCookie = cookies[getOAuthCookieName(isHttps)];
-  if (!rawOAuthCookie) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=invalid_state`, isHttps);
-  }
-
-  const decodedBytes = base64UrlDecode(rawOAuthCookie);
-  if (!decodedBytes) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=invalid_state`, isHttps);
-  }
-
-  let parsedCookie: OAuthCookiePayload | null = null;
-  try {
-    parsedCookie = JSON.parse(new TextDecoder().decode(decodedBytes)) as OAuthCookiePayload;
-  } catch {
-    parsedCookie = null;
-  }
-
   if (
+    !code ||
+    !state ||
     !parsedCookie ||
     parsedCookie.provider !== provider ||
-    typeof parsedCookie.state !== 'string' ||
-    typeof parsedCookie.codeVerifier !== 'string' ||
-    parsedCookie.codeVerifier.length < 16 ||
     !timingSafeEqual(state, parsedCookie.state)
   ) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=invalid_state`, isHttps);
+    return redirectWithClearedOAuthCookie(buildErrorRedirect('invalid_state'), isHttps);
   }
 
   const redirectUri = `${origin}/api/auth/callback/${provider}`;
 
-  let profileOutcome:
-    | { readonly ok: true; readonly profile: VerifiedOAuthProfile }
-    | { readonly ok: false; readonly error: string };
-
+  let profileOutcome: ProfileExchangeOutcome;
   try {
-    profileOutcome =
-      provider === 'google'
-        ? await exchangeGoogleProfile({
-            code,
-            codeVerifier: parsedCookie.codeVerifier,
-            redirectUri,
-            clientId: env.GOOGLE_CLIENT_ID!.trim(),
-            clientSecret: env.GOOGLE_CLIENT_SECRET!.trim()
-          })
-        : await exchangeGitHubProfile({
-            code,
-            codeVerifier: parsedCookie.codeVerifier,
-            redirectUri,
-            clientId: env.GITHUB_CLIENT_ID!.trim(),
-            clientSecret: env.GITHUB_CLIENT_SECRET!.trim()
-          });
+    if (provider === 'google') {
+      profileOutcome = await exchangeGoogleProfile({
+        code,
+        codeVerifier: parsedCookie.codeVerifier,
+        redirectUri,
+        clientId: env.GOOGLE_CLIENT_ID!.trim(),
+        clientSecret: env.GOOGLE_CLIENT_SECRET!.trim()
+      });
+    } else if (provider === 'microsoft') {
+      profileOutcome = await exchangeMicrosoftProfile({
+        code,
+        codeVerifier: parsedCookie.codeVerifier,
+        redirectUri,
+        clientId: env.MICROSOFT_CLIENT_ID!.trim(),
+        clientSecret: env.MICROSOFT_CLIENT_SECRET!.trim()
+      });
+    } else {
+      profileOutcome = await exchangeOrcidProfile({
+        code,
+        codeVerifier: parsedCookie.codeVerifier,
+        redirectUri,
+        clientId: env.ORCID_CLIENT_ID!.trim(),
+        clientSecret: env.ORCID_CLIENT_SECRET!.trim()
+      });
+    }
   } catch {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=oauth_exchange_failed`, isHttps);
+    return redirectWithClearedOAuthCookie(buildErrorRedirect('oauth_exchange_failed'), isHttps);
   }
 
   if (!profileOutcome.ok) {
-    return redirectWithClearedOAuthCookie(`${origin}/?auth_error=${encodeURIComponent(profileOutcome.error)}`, isHttps);
+    return redirectWithClearedOAuthCookie(buildErrorRedirect(profileOutcome.error), isHttps);
   }
 
-  const { providerUserId, email, displayName } = profileOutcome.profile;
+  const { providerSub, email, emailVerified, displayName } = profileOutcome.profile;
   const now = Date.now();
-  const rootAdmin = isRootAdminEmail(email, env);
+  const createdAtIso = new Date(now).toISOString();
 
-  // 1. Recherche directe par compte OAuth déjà lié
-  const existingLink = await env.DB.prepare(
-    `SELECT user_id FROM oauth_accounts WHERE provider = ?1 AND provider_user_id = ?2 LIMIT 1`
+  // =========================================================================
+  // MODE LIAISON (`intent=link`) — rattachement à l'utilisateur courant approuvé
+  // =========================================================================
+  if (parsedCookie.intent === 'link') {
+    const activeSession = await loadSessionFromRequest(env.DB, request);
+    if (
+      !activeSession ||
+      activeSession.user.status !== 'approved' ||
+      activeSession.user.id !== parsedCookie.linkUserId
+    ) {
+      return redirectWithClearedOAuthCookie(
+        `${origin}/?link_error=session_mismatch&provider=${encodeURIComponent(provider)}`,
+        isHttps
+      );
+    }
+
+    const existingIdentity = await env.DB.prepare(
+      `SELECT id, user_id FROM user_identities WHERE provider = ?1 AND provider_sub = ?2 LIMIT 1`
+    )
+      .bind(provider, providerSub)
+      .first<{ readonly id: string; readonly user_id: string }>();
+
+    if (existingIdentity) {
+      if (existingIdentity.user_id !== activeSession.user.id) {
+        return redirectWithClearedOAuthCookie(
+          `${origin}/?link_error=identity_already_linked&provider=${encodeURIComponent(provider)}`,
+          isHttps
+        );
+      }
+      // Identité déjà liée au même compte -> succès idempotent
+      return redirectWithClearedOAuthCookie(
+        `${origin}/?linked=${encodeURIComponent(provider)}`,
+        isHttps
+      );
+    }
+
+    const sameProviderForUser = await env.DB.prepare(
+      `SELECT id FROM user_identities WHERE user_id = ?1 AND provider = ?2 LIMIT 1`
+    )
+      .bind(activeSession.user.id, provider)
+      .first<{ readonly id: string }>();
+
+    if (sameProviderForUser) {
+      return redirectWithClearedOAuthCookie(
+        `${origin}/?link_error=provider_already_linked&provider=${encodeURIComponent(provider)}`,
+        isHttps
+      );
+    }
+
+    const identityId = crypto.randomUUID();
+    await env.DB.prepare(
+      `INSERT INTO user_identities (id, user_id, provider, provider_sub, email, display_name, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+    )
+      .bind(identityId, activeSession.user.id, provider, providerSub, email, displayName, createdAtIso)
+      .run();
+
+    // Si le compte courant n'avait pas d'email (ex. inscrit via ORCID) et que le provider lié
+    // fournit un email vérifié non utilisé ailleurs, on complète proprement users.email.
+    if (activeSession.user.email === null && email && emailVerified) {
+      const emailTaken = await env.DB.prepare(
+        `SELECT id FROM users WHERE email = ?1 LIMIT 1`
+      )
+        .bind(email)
+        .first<{ readonly id: string }>();
+      if (!emailTaken) {
+        await env.DB.prepare(
+          `UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3 AND email IS NULL`
+        )
+          .bind(email, now, activeSession.user.id)
+          .run();
+      }
+    }
+
+    return redirectWithClearedOAuthCookie(
+      `${origin}/?linked=${encodeURIComponent(provider)}`,
+      isHttps
+    );
+  }
+
+  // =========================================================================
+  // MODE CONNEXION (`intent=login`)
+  // =========================================================================
+  const rootAdmin = Boolean(email && emailVerified && isRootAdminEmail(email, env));
+
+  // 1. Recherche directe dans user_identities par (provider, provider_sub)
+  const existingIdentity = await env.DB.prepare(
+    `SELECT user_id FROM user_identities WHERE provider = ?1 AND provider_sub = ?2 LIMIT 1`
   )
-    .bind(provider, providerUserId)
+    .bind(provider, providerSub)
     .first<{ readonly user_id: string }>();
 
   let userId: string;
 
-  if (existingLink?.user_id) {
-    userId = existingLink.user_id;
+  if (existingIdentity?.user_id) {
+    userId = existingIdentity.user_id;
     const existingUser = await env.DB.prepare(
       `SELECT id, email, display_name, role, status, approved_by, approved_at,
-              revoked_by, revoked_at, status_note, locale, fast_model, reasoning_model,
+              revoked_by, revoked_at, status_note, request_note, locale, fast_model, reasoning_model,
               created_at, updated_at
          FROM users WHERE id = ?1 LIMIT 1`
     )
@@ -327,7 +492,6 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
       return redirectWithClearedOAuthCookie(`${origin}/?auth_error=account_not_found`, isHttps);
     }
 
-    // Bootstrap / maintien automatique des administrateurs racines définis dans ADMIN_EMAILS
     if (rootAdmin && (existingUser.role !== 'admin' || existingUser.status !== 'approved')) {
       await env.DB.prepare(
         `UPDATE users
@@ -343,43 +507,68 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
         .run();
     }
   } else {
-    // 2. Vérifier s'il existe déjà un compte avec cet email normalisé sous un autre provider
-    const collidingUser = await env.DB.prepare(
-      `SELECT id FROM users WHERE email = ?1 LIMIT 1`
-    )
-      .bind(email)
-      .first<{ readonly id: string }>();
+    // 2. Si un email est fourni, vérifier l'existence d'un compte avec cet email
+    const matchedUserByEmail = email
+      ? await env.DB.prepare(
+          `SELECT id, email, display_name, role, status, approved_by, approved_at,
+                  revoked_by, revoked_at, status_note, request_note, locale, fast_model, reasoning_model,
+                  created_at, updated_at
+             FROM users WHERE email = ?1 LIMIT 1`
+        )
+          .bind(email)
+          .first<UserDbRow>()
+      : null;
 
-    if (collidingUser?.id) {
-      const existingProviderRow = await env.DB.prepare(
-        `SELECT provider FROM oauth_accounts WHERE user_id = ?1 LIMIT 1`
+    if (matchedUserByEmail) {
+      if (!emailVerified) {
+        // Interdit toute fusion automatique sans email_verified === true
+        return redirectWithClearedOAuthCookie(`${origin}/?auth_error=unverified_email`, isHttps);
+      }
+
+      // Rattachement automatique de la nouvelle identité au compte existant
+      userId = matchedUserByEmail.id;
+      const identityId = crypto.randomUUID();
+      await env.DB.prepare(
+        `INSERT INTO user_identities (id, user_id, provider, provider_sub, email, display_name, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
       )
-        .bind(collidingUser.id)
-        .first<{ readonly provider: string }>();
-      const expected = existingProviderRow?.provider || 'other';
-      return redirectWithClearedOAuthCookie(
-        `${origin}/?auth_error=provider_conflict&expected=${encodeURIComponent(expected)}`,
-        isHttps
-      );
+        .bind(identityId, userId, provider, providerSub, email, displayName, createdAtIso)
+        .run();
+
+      if (rootAdmin && (matchedUserByEmail.role !== 'admin' || matchedUserByEmail.status !== 'approved')) {
+        await env.DB.prepare(
+          `UPDATE users
+              SET role = 'admin',
+                  status = 'approved',
+                  approved_at = COALESCE(approved_at, ?1),
+                  revoked_by = NULL,
+                  revoked_at = NULL,
+                  updated_at = ?1
+            WHERE id = ?2`
+        )
+          .bind(now, userId)
+          .run();
+      }
+    } else {
+      // 3. Création atomique d'un nouvel utilisateur (`pending` par défaut, ORCID email = NULL) + identité
+      userId = crypto.randomUUID();
+      const identityId = crypto.randomUUID();
+      const initialRole = rootAdmin ? 'admin' : 'user';
+      const initialStatus = rootAdmin ? 'approved' : 'pending';
+      const approvedAt = rootAdmin ? now : null;
+
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO users (
+             id, email, display_name, role, status, approved_at, locale, created_at, updated_at
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fr', ?7, ?7)`
+        ).bind(userId, email, displayName, initialRole, initialStatus, approvedAt, now),
+        env.DB.prepare(
+          `INSERT INTO user_identities (id, user_id, provider, provider_sub, email, display_name, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+        ).bind(identityId, userId, provider, providerSub, email, displayName, createdAtIso)
+      ]);
     }
-
-    // 3. Création atomique d'un nouvel utilisateur + lien OAuth
-    userId = crypto.randomUUID();
-    const initialRole = rootAdmin ? 'admin' : 'user';
-    const initialStatus = rootAdmin ? 'approved' : 'pending';
-    const approvedAt = rootAdmin ? now : null;
-
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO users (
-           id, email, display_name, role, status, approved_at, locale, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fr', ?7, ?7)`
-      ).bind(userId, email, displayName, initialRole, initialStatus, approvedAt, now),
-      env.DB.prepare(
-        `INSERT INTO oauth_accounts (provider, provider_user_id, user_id, created_at)
-         VALUES (?1, ?2, ?3, ?4)`
-      ).bind(provider, providerUserId, userId, now)
-    ]);
   }
 
   // 4. Création d'une session D1 (14 jours) + cookie HttpOnly SameSite=Lax

@@ -12,9 +12,13 @@ VAULT_MASTER_KEY=
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
-# Identifiants OAuth2 GitHub (redirect URI: http://127.0.0.1:8788/api/auth/callback/github)
-GITHUB_CLIENT_ID=
-GITHUB_CLIENT_SECRET=
+# Identifiants OAuth2 Microsoft Entra ID (redirect URI: http://127.0.0.1:8788/api/auth/callback/microsoft)
+MICROSOFT_CLIENT_ID=
+MICROSOFT_CLIENT_SECRET=
+
+# Identifiants OAuth2 ORCID Public API (redirect URI: http://127.0.0.1:8788/api/auth/callback/orcid)
+ORCID_CLIENT_ID=
+ORCID_CLIENT_SECRET=
 
 # Origine canonique de l'application (ex. http://127.0.0.1:8788 en dev local, https://meshcraft.pages.dev en prod)
 APP_ORIGIN=http://127.0.0.1:8788

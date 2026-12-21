@@ -9,8 +9,18 @@ import type {
   Env,
   LocalePreference,
   OAuthProvider,
-  UserDbRow
+  UserDbRow,
+  UserIdentityDbRow,
+  UserIdentityRecord
 } from './types';
+
+export interface OAuthStateCookiePayload {
+  readonly provider: OAuthProvider;
+  readonly state: string;
+  readonly codeVerifier: string;
+  readonly intent: 'login' | 'link';
+  readonly linkUserId?: string;
+}
 
 export const AUTH_ERROR_HEADER = 'X-MeSHcraft-Auth-Error';
 export const SESSION_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 jours
@@ -171,7 +181,8 @@ export function parseAdminEmails(raw?: string): Set<string> {
   return set;
 }
 
-export function isRootAdminEmail(email: string, env: Env): boolean {
+export function isRootAdminEmail(email: string | null | undefined, env: Env): boolean {
+  if (!email) return false;
   const admins = parseAdminEmails(env.ADMIN_EMAILS);
   return admins.has(normalizeEmail(email));
 }
@@ -181,14 +192,124 @@ export function getAvailableOAuthProviders(env: Env): OAuthProvider[] {
   if (env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim()) {
     providers.push('google');
   }
-  if (env.GITHUB_CLIENT_ID?.trim() && env.GITHUB_CLIENT_SECRET?.trim()) {
-    providers.push('github');
+  if (env.MICROSOFT_CLIENT_ID?.trim() && env.MICROSOFT_CLIENT_SECRET?.trim()) {
+    providers.push('microsoft');
+  }
+  if (env.ORCID_CLIENT_ID?.trim() && env.ORCID_CLIENT_SECRET?.trim()) {
+    providers.push('orcid');
   }
   return providers;
 }
 
 export function isValidOAuthProvider(value: string | undefined): value is OAuthProvider {
-  return value === 'google' || value === 'github';
+  return value === 'google' || value === 'microsoft' || value === 'orcid';
+}
+
+export function getOAuthCookieSigningSecret(env: Env, provider: OAuthProvider): string {
+  const vaultKey = env.VAULT_MASTER_KEY?.trim();
+  if (vaultKey) return vaultKey;
+  if (provider === 'google' && env.GOOGLE_CLIENT_SECRET?.trim()) {
+    return env.GOOGLE_CLIENT_SECRET.trim();
+  }
+  if (provider === 'microsoft' && env.MICROSOFT_CLIENT_SECRET?.trim()) {
+    return env.MICROSOFT_CLIENT_SECRET.trim();
+  }
+  if (provider === 'orcid' && env.ORCID_CLIENT_SECRET?.trim()) {
+    return env.ORCID_CLIENT_SECRET.trim();
+  }
+  return 'meshcraft-oauth-state-fallback';
+}
+
+async function computeHmacSha256Base64Url(data: string, secret: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
+  return base64UrlEncode(new Uint8Array(sig));
+}
+
+export async function signOAuthStateCookie(
+  payload: OAuthStateCookiePayload,
+  secret: string
+): Promise<string> {
+  const payloadB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const sigB64 = await computeHmacSha256Base64Url(payloadB64, secret);
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyOAuthStateCookie(
+  rawCookie: string,
+  secret: string
+): Promise<OAuthStateCookiePayload | null> {
+  const dotIdx = rawCookie.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === rawCookie.length - 1) {
+    return null;
+  }
+  const payloadB64 = rawCookie.slice(0, dotIdx);
+  const sigB64 = rawCookie.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = await computeHmacSha256Base64Url(payloadB64, secret);
+  if (!timingSafeEqual(sigB64, expectedSig)) {
+    return null;
+  }
+
+  const decodedBytes = base64UrlDecode(payloadB64);
+  if (!decodedBytes) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(decodedBytes)) as Partial<OAuthStateCookiePayload>;
+    if (
+      !isValidOAuthProvider(parsed.provider) ||
+      typeof parsed.state !== 'string' ||
+      typeof parsed.codeVerifier !== 'string' ||
+      parsed.codeVerifier.length < 16 ||
+      (parsed.intent !== 'login' && parsed.intent !== 'link')
+    ) {
+      return null;
+    }
+    if (parsed.intent === 'link' && (typeof parsed.linkUserId !== 'string' || !parsed.linkUserId.trim())) {
+      return null;
+    }
+    return {
+      provider: parsed.provider,
+      state: parsed.state,
+      codeVerifier: parsed.codeVerifier,
+      intent: parsed.intent,
+      ...(parsed.linkUserId ? { linkUserId: parsed.linkUserId } : {})
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function listUserIdentities(
+  db: D1Database,
+  userId: string
+): Promise<UserIdentityRecord[]> {
+  const result = await db
+    .prepare(
+      `SELECT provider, email, display_name, created_at
+         FROM user_identities
+        WHERE user_id = ?1
+        ORDER BY created_at ASC`
+    )
+    .bind(userId)
+    .all<Pick<UserIdentityDbRow, 'provider' | 'email' | 'display_name' | 'created_at'>>();
+
+  const rows = result.results ?? [];
+  return rows
+    .filter((row) => isValidOAuthProvider(row.provider))
+    .map((row) => ({
+      provider: row.provider,
+      email: row.email ?? null,
+      displayName: row.display_name ?? null,
+      createdAt: row.created_at
+    }));
 }
 
 function parseOriginsList(raw?: string): string[] {

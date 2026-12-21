@@ -238,7 +238,9 @@ export default function AdminUsersModal({
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-600 font-mono truncate">{item.email}</div>
+                        <div className="text-xs text-slate-600 font-mono truncate">
+                          {item.email || t.adminModal.noEmailLabel}
+                        </div>
                         <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span>
                             {t.adminModal.createdAtPrefix} {formatDate(item.createdAt)}

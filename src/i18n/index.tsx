@@ -560,7 +560,8 @@ export interface TranslationDictionary {
     readonly loginSubtitle: string;
     readonly restrictedAccessNote: string;
     readonly continueWithGoogle: string;
-    readonly continueWithGithub: string;
+    readonly continueWithMicrosoft: string;
+    readonly continueWithOrcid: string;
     readonly noProvidersConfigured: string;
     readonly loadErrorMessage: string;
     readonly retryBtn: string;
@@ -588,6 +589,25 @@ export interface TranslationDictionary {
     readonly signOutBtn: string;
     readonly roleAdminBadge: string;
     readonly adminAccessBtn: string;
+    readonly linkedAccountsTitle: string;
+    readonly linkedAccountsSubtitle: string;
+    readonly linkedBadge: string;
+    readonly notLinkedBadge: string;
+    readonly notConfiguredBadge: string;
+    readonly linkBtn: string;
+    readonly unlinkBtn: string;
+    readonly unlinkingBtn: string;
+    readonly cannotUnlinkLastHint: string;
+    readonly linkSuccessMsg: string;
+    readonly linkErrorAlreadyLinked: string;
+    readonly linkErrorProviderAlreadyLinked: string;
+    readonly linkErrorSessionMismatch: string;
+    readonly linkErrorAuthRequired: string;
+    readonly linkErrorOauthDenied: string;
+    readonly linkErrorGeneric: string;
+    readonly unlinkSuccessMsg: string;
+    readonly unlinkErrorGeneric: string;
+    readonly noEmailOrcidLabel: string;
   };
   readonly sync: {
     readonly synced: string;
@@ -622,6 +642,7 @@ export interface TranslationDictionary {
     readonly reviewsCountSingular: string;
     readonly reviewsCountPlural: string;
     readonly requestNoteLabel: string;
+    readonly noEmailLabel: string;
     readonly loadError: string;
     readonly closeBtn: string;
   };
@@ -1206,11 +1227,12 @@ export const frDictionary: TranslationDictionary = {
   auth: {
     checkingSession: 'Vérification de votre session…',
     loginTitle: 'Accès réservé aux utilisateurs autorisés',
-    loginSubtitle: 'Connectez-vous avec votre compte Google ou GitHub pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
+    loginSubtitle: 'Connectez-vous avec votre compte Google, Microsoft ou ORCID pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
     restrictedAccessNote: 'Plateforme privée de recherche médicale — aucun accès invité.',
     continueWithGoogle: 'Continuer avec Google',
-    continueWithGithub: 'Continuer avec GitHub',
-    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET ou GITHUB_CLIENT_ID/SECRET.',
+    continueWithMicrosoft: 'Continuer avec Microsoft',
+    continueWithOrcid: 'Continuer avec ORCID',
+    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET ou ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Impossible de contacter le serveur d\'authentification. Vérifiez votre connexion et réessayez.',
     retryBtn: 'Réessayer',
     errorProviderConflict: 'Un compte existe déjà pour cette adresse email via un autre fournisseur ({provider}). Connectez-vous avec celui-ci.',
@@ -1236,7 +1258,26 @@ export const frDictionary: TranslationDictionary = {
     adminNoteLabel: 'Motif indiqué',
     signOutBtn: 'Se déconnecter',
     roleAdminBadge: 'Admin',
-    adminAccessBtn: 'Accès'
+    adminAccessBtn: 'Accès',
+    linkedAccountsTitle: 'Comptes liés',
+    linkedAccountsSubtitle: 'Associez plusieurs fournisseurs (Google, Microsoft, ORCID) pour vous connecter indifféremment sur votre compte.',
+    linkedBadge: 'Lié',
+    notLinkedBadge: 'Non lié',
+    notConfiguredBadge: 'Non configuré',
+    linkBtn: 'Lier',
+    unlinkBtn: 'Délier',
+    unlinkingBtn: 'Déliaison…',
+    cannotUnlinkLastHint: 'Impossible de délier votre dernière méthode de connexion.',
+    linkSuccessMsg: 'Votre compte {provider} a bien été lié.',
+    linkErrorAlreadyLinked: 'Ce compte {provider} est déjà lié à un autre utilisateur MeSHcraft Studio.',
+    linkErrorProviderAlreadyLinked: 'Un compte {provider} est déjà associé à votre profil.',
+    linkErrorSessionMismatch: 'Votre session a expiré pendant la liaison. Veuillez réessayer.',
+    linkErrorAuthRequired: 'Vous devez être connecté avec un compte approuvé pour lier un fournisseur.',
+    linkErrorOauthDenied: 'La liaison avec {provider} a été annulée.',
+    linkErrorGeneric: 'Impossible de lier ce compte pour le moment.',
+    unlinkSuccessMsg: 'Le compte {provider} a été délié.',
+    unlinkErrorGeneric: 'Impossible de délier ce fournisseur.',
+    noEmailOrcidLabel: 'Compte ORCID (sans adresse email)'
   },
   sync: {
     synced: 'Synchronisé',
@@ -1271,6 +1312,7 @@ export const frDictionary: TranslationDictionary = {
     reviewsCountSingular: 'revue',
     reviewsCountPlural: 'revues',
     requestNoteLabel: 'Contexte de demande',
+    noEmailLabel: 'Sans email (ORCID)',
     loadError: 'Impossible de charger la liste des utilisateurs.',
     closeBtn: 'Fermer'
   }
@@ -1855,11 +1897,12 @@ export const enDictionary: TranslationDictionary = {
   auth: {
     checkingSession: 'Checking your session…',
     loginTitle: 'Restricted to authorized users',
-    loginSubtitle: 'Sign in with Google or GitHub to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
+    loginSubtitle: 'Sign in with Google, Microsoft, or ORCID to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
     restrictedAccessNote: 'Private clinical research workspace — guest access is disabled.',
     continueWithGoogle: 'Continue with Google',
-    continueWithGithub: 'Continue with GitHub',
-    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET or GITHUB_CLIENT_ID/SECRET.',
+    continueWithMicrosoft: 'Continue with Microsoft',
+    continueWithOrcid: 'Continue with ORCID',
+    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET, or ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Unable to reach the authentication server. Check your connection and try again.',
     retryBtn: 'Retry',
     errorProviderConflict: 'An account already exists for this email via another provider ({provider}). Please sign in with that provider.',
@@ -1885,7 +1928,26 @@ export const enDictionary: TranslationDictionary = {
     adminNoteLabel: 'Note',
     signOutBtn: 'Sign out',
     roleAdminBadge: 'Admin',
-    adminAccessBtn: 'Access'
+    adminAccessBtn: 'Access',
+    linkedAccountsTitle: 'Linked accounts',
+    linkedAccountsSubtitle: 'Link multiple sign-in providers (Google, Microsoft, ORCID) to access your account interchangeably.',
+    linkedBadge: 'Linked',
+    notLinkedBadge: 'Not linked',
+    notConfiguredBadge: 'Not configured',
+    linkBtn: 'Link',
+    unlinkBtn: 'Unlink',
+    unlinkingBtn: 'Unlinking…',
+    cannotUnlinkLastHint: 'Cannot unlink your last remaining sign-in method.',
+    linkSuccessMsg: 'Your {provider} account has been linked.',
+    linkErrorAlreadyLinked: 'This {provider} account is already linked to another MeSHcraft Studio user.',
+    linkErrorProviderAlreadyLinked: 'A {provider} account is already linked to your profile.',
+    linkErrorSessionMismatch: 'Your session changed or expired during linking. Please try again.',
+    linkErrorAuthRequired: 'You must be signed in with an approved account to link a provider.',
+    linkErrorOauthDenied: 'Linking with {provider} was cancelled.',
+    linkErrorGeneric: 'Unable to link this account right now.',
+    unlinkSuccessMsg: '{provider} account unlinked.',
+    unlinkErrorGeneric: 'Unable to unlink this provider.',
+    noEmailOrcidLabel: 'ORCID account (no email address)'
   },
   sync: {
     synced: 'Synced',
@@ -1920,6 +1982,7 @@ export const enDictionary: TranslationDictionary = {
     reviewsCountSingular: 'review',
     reviewsCountPlural: 'reviews',
     requestNoteLabel: 'Request context',
+    noEmailLabel: 'No email (ORCID)',
     loadError: 'Unable to load the user list.',
     closeBtn: 'Close'
   }

@@ -177,6 +177,7 @@ function MeSHcraftStudioShell() {
     secretsStatus,
     pendingUsersCount,
     setPendingUsersCount,
+    linkCallbackNotice,
     logout,
     updatePreferences,
     refreshAuth
@@ -1083,6 +1084,9 @@ function MeSHcraftStudioShell() {
           batchModel: resolveActiveModelForTask(cfg, 'batch'),
           message: 'OpenAI prêt.'
         });
+        if (linkCallbackNotice) {
+          setIsAiSettingsOpen(true);
+        }
         return;
       }
 
@@ -1109,7 +1113,8 @@ function MeSHcraftStudioShell() {
     serverSecretsLoaded,
     allRequiredSecretsValidated,
     isOpenAiServerValidated,
-    isAiSettingsOpen
+    isAiSettingsOpen,
+    linkCallbackNotice
   ]);
 
   const buildSnapshotPayload = useCallback(

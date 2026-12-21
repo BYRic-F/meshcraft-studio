@@ -5,7 +5,7 @@
  * de session ou une révocation applicative, sans jamais confondre avec un 401 d'API tierce.
  */
 
-export type OAuthProvider = 'google' | 'github';
+export type OAuthProvider = 'google' | 'microsoft' | 'orcid';
 export type UserRole = 'user' | 'admin';
 export type UserStatus = 'pending' | 'approved' | 'rejected' | 'revoked';
 export type LocalePreference = 'fr' | 'en';
@@ -13,9 +13,16 @@ export type AdminUserAction = 'approve' | 'reject' | 'revoke';
 
 export const AUTH_ERROR_HEADER = 'X-MeSHcraft-Auth-Error';
 
+export interface UserIdentity {
+  readonly provider: OAuthProvider;
+  readonly email: string | null;
+  readonly displayName: string | null;
+  readonly createdAt: string;
+}
+
 export interface AuthUser {
   readonly id: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly displayName: string;
   readonly role: UserRole;
   readonly status: UserStatus;
@@ -33,13 +40,14 @@ export interface AuthMeResponse {
   readonly authenticated: boolean;
   readonly availableProviders: readonly OAuthProvider[];
   readonly user?: AuthUser;
+  readonly identities?: readonly UserIdentity[];
   readonly preferences?: UserPreferences;
   readonly pendingUsersCount?: number;
 }
 
 export interface AdminUserListItem {
   readonly id: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly displayName: string;
   readonly role: UserRole;
   readonly status: UserStatus;
@@ -91,11 +99,19 @@ export function inspectResponseForAuthInvalidation(res: Response): string | null
   return null;
 }
 
+export function isOAuthProvider(value: unknown): value is OAuthProvider {
+  return value === 'google' || value === 'microsoft' || value === 'orcid';
+}
+
 export function getOAuthLoginUrl(provider: OAuthProvider): string {
   return `/api/auth/login/${provider}`;
 }
 
-export function computeUserInitials(displayName: string, email: string): string {
+export function getOAuthLinkUrl(provider: OAuthProvider): string {
+  return `/api/auth/login/${provider}?intent=link`;
+}
+
+export function computeUserInitials(displayName: string, email: string | null): string {
   const cleanedName = (displayName || '').trim();
   if (cleanedName) {
     const parts = cleanedName.split(/\s+/).filter(Boolean);
@@ -119,15 +135,26 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
   }
   const data = (await res.json()) as Partial<AuthMeResponse>;
   const availableProviders = Array.isArray(data.availableProviders)
-    ? data.availableProviders.filter((p): p is OAuthProvider => p === 'google' || p === 'github')
+    ? data.availableProviders.filter(isOAuthProvider)
     : [];
   if (!data.authenticated || !data.user) {
     return { authenticated: false, availableProviders };
   }
+  const identities: UserIdentity[] = Array.isArray(data.identities)
+    ? data.identities
+        .filter((item): item is UserIdentity => Boolean(item && isOAuthProvider(item.provider)))
+        .map((item) => ({
+          provider: item.provider,
+          email: typeof item.email === 'string' ? item.email : null,
+          displayName: typeof item.displayName === 'string' ? item.displayName : null,
+          createdAt: typeof item.createdAt === 'string' ? item.createdAt : ''
+        }))
+    : [];
   return {
     authenticated: true,
     availableProviders,
     user: data.user,
+    identities,
     preferences: data.preferences ?? {
       locale: 'fr',
       fastModel: null,
@@ -137,6 +164,33 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
       ? { pendingUsersCount: data.pendingUsersCount }
       : {})
   };
+}
+
+export async function unlinkProviderIdentityRequest(
+  provider: OAuthProvider
+): Promise<readonly UserIdentity[]> {
+  const res = await fetch(`/api/auth/identities/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' }
+  });
+  inspectResponseForAuthInvalidation(res);
+  if (!res.ok) {
+    const errPayload = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(errPayload?.message || `HTTP ${res.status}`);
+  }
+  const data = (await res.json().catch(() => null)) as { identities?: unknown } | null;
+  if (!Array.isArray(data?.identities)) {
+    return [];
+  }
+  return data.identities
+    .filter((item): item is UserIdentity => Boolean(item && isOAuthProvider((item as UserIdentity).provider)))
+    .map((item) => ({
+      provider: item.provider,
+      email: typeof item.email === 'string' ? item.email : null,
+      displayName: typeof item.displayName === 'string' ? item.displayName : null,
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : ''
+    }));
 }
 
 export async function updatePendingRequestNote(note: string): Promise<string | null> {

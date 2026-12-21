@@ -1,9 +1,9 @@
 /**
- * État d'authentification et préférences de l'utilisateur courant (`GET /api/auth/me`).
+ * État d'authentification, identités liées et préférences de l'utilisateur courant (`GET /api/auth/me`).
  * Expose `pendingUsersCount` exclusivement aux administrateurs (`role === 'admin'`).
  */
 
-import { getAvailableOAuthProviders, jsonResponse } from '../../_shared/auth';
+import { getAvailableOAuthProviders, jsonResponse, listUserIdentities } from '../../_shared/auth';
 import type { Env, PagesFunctionData } from '../../_shared/types';
 
 export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async (context) => {
@@ -17,6 +17,8 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
       availableProviders
     });
   }
+
+  const identities = env.DB ? await listUserIdentities(env.DB, user.id) : [];
 
   let pendingUsersCount: number | undefined;
   if (user.role === 'admin' && env.DB) {
@@ -38,6 +40,7 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
       statusNote: user.statusNote,
       requestNote: user.requestNote ?? null
     },
+    identities,
     preferences: {
       locale: user.locale,
       fastModel: user.fastModel,
