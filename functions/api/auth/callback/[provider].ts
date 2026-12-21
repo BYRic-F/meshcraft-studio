@@ -34,6 +34,7 @@ import {
   timingSafeEqual,
   verifyOAuthStateCookie
 } from '../../../_shared/auth';
+import { sendAdminPendingUserAlert } from '../../../_shared/email';
 import type { Env, OAuthProvider, PagesFunctionData, UserDbRow } from '../../../_shared/types';
 
 interface OAuthIdentityProfile {
@@ -568,6 +569,26 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
         ).bind(identityId, userId, provider, providerSub, email, displayName, createdAtIso)
       ]);
+
+      if (initialStatus === 'pending') {
+        const alertPromise = sendAdminPendingUserAlert(
+          env,
+          env.DB,
+          {
+            id: userId,
+            displayName,
+            email,
+            createdAtIso
+          },
+          provider,
+          origin
+        );
+        if (typeof context.waitUntil === 'function') {
+          context.waitUntil(alertPromise);
+        } else {
+          void alertPromise;
+        }
+      }
     }
   }
 

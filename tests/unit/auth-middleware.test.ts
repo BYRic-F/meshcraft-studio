@@ -138,6 +138,14 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: user, results: user ? [user] : [] };
     }
 
+    // SELECT emails of approved admins (alerte Brevo)
+    if (sql.startsWith("SELECT email FROM users WHERE role = 'admin' AND status = 'approved' AND email IS NOT NULL")) {
+      const rows = state.users
+        .filter((u) => u.role === 'admin' && u.status === 'approved' && u.email !== null)
+        .map((u) => ({ email: u.email }));
+      return { first: rows[0] ?? null, results: rows };
+    }
+
     // COUNT active admins
     if (sql.startsWith("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'approved'")) {
       const cnt = state.users.filter((u) => u.role === 'admin' && u.status === 'approved').length;
@@ -1596,6 +1604,338 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       );
       const mePublicJson = (await mePublic.json()) as { availableProviders: string[] };
       expect(mePublicJson.availableProviders).toEqual(['google']);
+    });
+  });
+
+  describe('10. Alertes e-mail Brevo lors de la création initiale pending', () => {
+    it('envoie une alerte Brevo multi-destinataires à la création initiale pending (Google & ORCID sans email) et jamais à la reconnexion ou au bootstrap admin', async () => {
+      const { db, state } = createMockD1();
+      await seedUserWithSession(state, {
+        id: 'admin-db-1',
+        email: 'admin1@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'admin-db-2',
+        email: 'admin2@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+
+      const envWithExplicitList = makeEnv(db, {
+        BREVO_API_KEY: 'xkeysib-test-secret-1234',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.fr',
+        ADMIN_ALERT_EMAIL: '  chef1@chu.fr , chef2@chu.fr  '
+      });
+
+      const brevoCalls: Array<{
+        headers: Headers;
+        body: {
+          sender: { name: string; email: string };
+          to: Array<{ email: string }>;
+          subject: string;
+          htmlContent: string;
+        };
+      }> = [];
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === 'https://api.brevo.com/v3/smtp/email') {
+            brevoCalls.push({
+              headers: new Headers(init?.headers),
+              body: JSON.parse(String(init?.body ?? '{}'))
+            });
+            return new Response(JSON.stringify({ messageId: '<msg-1>' }), { status: 201 });
+          }
+          if (url.includes('oauth2.googleapis.com/token')) {
+            return new Response(JSON.stringify({ access_token: 'g_tok' }), { status: 200 });
+          }
+          if (url.includes('openidconnect.googleapis.com/v1/userinfo')) {
+            return new Response(
+              JSON.stringify({
+                sub: 'g-new-pending-1',
+                email: 'interne@chu-rouen.fr',
+                email_verified: true,
+                name: 'Dr Interne'
+              }),
+              { status: 200 }
+            );
+          }
+          if (url === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({
+                access_token: 'orcid_tok',
+                orcid: '0000-0003-1111-2222',
+                name: 'Dr Chercheur ORCID'
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      // 1. Création initiale Google (pending) -> envoi via waitUntil aux 2 destinataires ADMIN_ALERT_EMAIL
+      const gLogin1 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
+        env: envWithExplicitList,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      const gState1 = new URL(gLogin1.headers.get('Location')!).searchParams.get('state')!;
+      const gCookie1 = extractSetCookiePair(gLogin1.headers.get('Set-Cookie'));
+      const waitUntilTasks1: Promise<unknown>[] = [];
+
+      const gCb1 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/google?code=c-g1&state=${encodeURIComponent(gState1)}`,
+          { method: 'GET', headers: { Cookie: gCookie1 } }
+        ),
+        env: envWithExplicitList,
+        params: { provider: 'google' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => waitUntilTasks1.push(p)
+      } as never);
+
+      expect(gCb1.status).toBe(302);
+      expect(gCb1.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
+      expect(waitUntilTasks1).toHaveLength(1);
+      await Promise.all(waitUntilTasks1);
+
+      expect(brevoCalls).toHaveLength(1);
+      expect(brevoCalls[0].headers.get('api-key')).toBe('xkeysib-test-secret-1234');
+      expect(brevoCalls[0].headers.get('Content-Type')).toBe('application/json');
+      expect(brevoCalls[0].headers.get('Accept')).toBe('application/json');
+      expect(brevoCalls[0].body.sender).toEqual({
+        name: 'MeSHcraft Studio',
+        email: 'noreply@meshcraft.fr'
+      });
+      expect(brevoCalls[0].body.to).toEqual([
+        { email: 'chef1@chu.fr' },
+        { email: 'chef2@chu.fr' }
+      ]);
+      expect(brevoCalls[0].body.subject).toBe("[MeSHcraft Studio] Nouvelle demande d'accès");
+      expect(brevoCalls[0].body.htmlContent).toContain('Dr Interne');
+      expect(brevoCalls[0].body.htmlContent).toContain('google');
+      expect(brevoCalls[0].body.htmlContent).toContain('interne@chu-rouen.fr');
+      expect(brevoCalls[0].body.htmlContent).toContain('https://meshcraft.pages.dev');
+
+      // 2. Reconnexion du MÊME utilisateur toujours en statut pending -> AUCUN nouvel envoi Brevo
+      const gLogin2 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
+        env: envWithExplicitList,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      const gState2 = new URL(gLogin2.headers.get('Location')!).searchParams.get('state')!;
+      const gCookie2 = extractSetCookiePair(gLogin2.headers.get('Set-Cookie'));
+      const waitUntilTasks2: Promise<unknown>[] = [];
+
+      const gCb2 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/google?code=c-g2&state=${encodeURIComponent(gState2)}`,
+          { method: 'GET', headers: { Cookie: gCookie2 } }
+        ),
+        env: envWithExplicitList,
+        params: { provider: 'google' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => waitUntilTasks2.push(p)
+      } as never);
+
+      expect(gCb2.status).toBe(302);
+      expect(waitUntilTasks2).toHaveLength(0);
+      expect(brevoCalls).toHaveLength(1);
+
+      // 3. Création initiale ORCID sans email (fallback D1 sans ADMIN_ALERT_EMAIL -> 2 admins approuvés en D1)
+      const envFallbackD1 = makeEnv(db, {
+        BREVO_API_KEY: 'xkeysib-test-secret-1234',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.fr',
+        ADMIN_ALERT_EMAIL: undefined
+      });
+      const orLogin = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
+        env: envFallbackD1,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const orState = new URL(orLogin.headers.get('Location')!).searchParams.get('state')!;
+      const orCookie = extractSetCookiePair(orLogin.headers.get('Set-Cookie'));
+      const waitUntilTasks3: Promise<unknown>[] = [];
+
+      const orCb = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c-or1&state=${encodeURIComponent(orState)}`,
+          { method: 'GET', headers: { Cookie: orCookie } }
+        ),
+        env: envFallbackD1,
+        params: { provider: 'orcid' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => waitUntilTasks3.push(p)
+      } as never);
+
+      expect(orCb.status).toBe(302);
+      expect(waitUntilTasks3).toHaveLength(1);
+      await Promise.all(waitUntilTasks3);
+
+      expect(brevoCalls).toHaveLength(2);
+      expect(brevoCalls[1].body.to).toEqual([
+        { email: 'admin1@chu.fr' },
+        { email: 'admin2@chu.fr' }
+      ]);
+      expect(brevoCalls[1].body.htmlContent).toContain('Dr Chercheur ORCID');
+      expect(brevoCalls[1].body.htmlContent).toContain('orcid');
+      expect(brevoCalls[1].body.htmlContent).toContain('Aucun email (compte ORCID)');
+    });
+
+    it('n envoie aucun appel Brevo si BREVO_API_KEY ou BREVO_SENDER_EMAIL est absent', async () => {
+      const { db } = createMockD1();
+      const envNoSender = makeEnv(db, {
+        BREVO_API_KEY: 'xkeysib-only-key',
+        BREVO_SENDER_EMAIL: undefined,
+        ADMIN_ALERT_EMAIL: 'admin@chu.fr'
+      });
+
+      const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://orcid.org/oauth/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'tok', orcid: '0000-0001-0000-0001', name: 'Dr NoAlert' }),
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const loginRes = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
+        env: envNoSender,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const stateParam = new URL(loginRes.headers.get('Location')!).searchParams.get('state')!;
+      const oauthCookie = extractSetCookiePair(loginRes.headers.get('Set-Cookie'));
+      const waitUntilTasks: Promise<unknown>[] = [];
+
+      const cbRes = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c1&state=${encodeURIComponent(stateParam)}`,
+          { method: 'GET', headers: { Cookie: oauthCookie } }
+        ),
+        env: envNoSender,
+        params: { provider: 'orcid' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => waitUntilTasks.push(p)
+      } as never);
+
+      expect(cbRes.status).toBe(302);
+      await Promise.all(waitUntilTasks);
+      const brevoInvocations = fetchSpy.mock.calls.filter(
+        ([u]) => String(u) === 'https://api.brevo.com/v3/smtp/email'
+      );
+      expect(brevoInvocations).toHaveLength(0);
+    });
+
+    it('ne bloque jamais la redirection OAuth si Brevo renvoie 500 ou rejette la promesse réseau', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db, {
+        BREVO_API_KEY: 'xkeysib-err-secret',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.fr',
+        ADMIN_ALERT_EMAIL: 'admin@chu.fr'
+      });
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      // Cas 1 : HTTP 500 Brevo
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0001', name: 'Dr FiveHundred' }),
+              { status: 200 }
+            );
+          }
+          if (url === 'https://api.brevo.com/v3/smtp/email') {
+            return new Response('Internal Brevo Error', { status: 500 });
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      const l1 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const s1 = new URL(l1.headers.get('Location')!).searchParams.get('state')!;
+      const c1 = extractSetCookiePair(l1.headers.get('Set-Cookie'));
+      const tasks1: Promise<unknown>[] = [];
+
+      const cb1 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c500&state=${encodeURIComponent(s1)}`,
+          { method: 'GET', headers: { Cookie: c1 } }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => tasks1.push(p)
+      } as never);
+
+      expect(cb1.status).toBe(302);
+      expect(cb1.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
+      await expect(Promise.all(tasks1)).resolves.toBeDefined();
+      expect(state.users).toHaveLength(1);
+      expect(consoleErrorSpy).toHaveBeenCalled();
+
+      // Cas 2 : rejet réseau Brevo
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0002', name: 'Dr NetErr' }),
+              { status: 200 }
+            );
+          }
+          if (url === 'https://api.brevo.com/v3/smtp/email') {
+            throw new Error('Network unreachable');
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      const l2 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const s2 = new URL(l2.headers.get('Location')!).searchParams.get('state')!;
+      const c2 = extractSetCookiePair(l2.headers.get('Set-Cookie'));
+      const tasks2: Promise<unknown>[] = [];
+
+      const cb2 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=cnet&state=${encodeURIComponent(s2)}`,
+          { method: 'GET', headers: { Cookie: c2 } }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {},
+        waitUntil: (p: Promise<unknown>) => tasks2.push(p)
+      } as never);
+
+      expect(cb2.status).toBe(302);
+      expect(cb2.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
+      await expect(Promise.all(tasks2)).resolves.toBeDefined();
+      expect(state.users).toHaveLength(2);
     });
   });
 });

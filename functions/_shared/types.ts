@@ -19,6 +19,9 @@ export interface Env {
   readonly MICROSOFT_CLIENT_SECRET?: string;
   readonly ORCID_CLIENT_ID?: string;
   readonly ORCID_CLIENT_SECRET?: string;
+  readonly BREVO_API_KEY?: string;
+  readonly BREVO_SENDER_EMAIL?: string;
+  readonly ADMIN_ALERT_EMAIL?: string;
 }
 
 export interface UserIdentityRecord {

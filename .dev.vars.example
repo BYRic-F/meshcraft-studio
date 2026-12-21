@@ -22,3 +22,11 @@ ORCID_CLIENT_SECRET=
 
 # Origine canonique de l'application (ex. http://127.0.0.1:8788 en dev local, https://meshcraft.pages.dev en prod)
 APP_ORIGIN=http://127.0.0.1:8788
+
+# Alertes e-mail administrateurs via Brevo (optionnel — désactivé silencieusement si non renseigné)
+# Clé API Brevo (https://app.brevo.com/settings/keys/api)
+# BREVO_API_KEY=
+# Adresse expéditeur vérifiée dans Brevo (ex. noreply@domaine.fr)
+# BREVO_SENDER_EMAIL=
+# Destinataire(s) des alertes séparés par des virgules (optionnel : par défaut, tous les admins approuvés en D1)
+# ADMIN_ALERT_EMAIL=admin1@example.org,admin2@example.org
