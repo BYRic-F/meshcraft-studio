@@ -665,6 +665,31 @@ export async function clearActiveDraft(): Promise<void> {
   await deleteRecord(ACTIVE_DRAFT_ID);
 }
 
+/**
+ * Contrat abstrait de persistance des revues systématiques.
+ * Permet de brancher un adaptateur distant (Cloudflare D1) sur la même surface d'appel
+ * que l'implémentation IndexedDB locale.
+ */
+export interface ReviewStorageAdapter {
+  readonly listReviews: () => Promise<SavedReviewSnapshot[]>;
+  readonly getReview: (id: string) => Promise<SavedReviewSnapshot | null>;
+  readonly saveReview: (snapshot: SavedReviewSnapshot) => Promise<SavedReviewSnapshot>;
+  readonly deleteReview: (id: string) => Promise<void>;
+  readonly saveActiveDraft: (snapshot: Omit<SavedReviewSnapshot, 'id'>) => Promise<SavedReviewSnapshot>;
+  readonly loadActiveDraft: () => Promise<SavedReviewSnapshot | null>;
+  readonly clearActiveDraft: () => Promise<void>;
+}
+
+export const defaultReviewStorageAdapter: ReviewStorageAdapter = {
+  listReviews,
+  getReview: (id: string) => getRecord(id),
+  saveReview,
+  deleteReview,
+  saveActiveDraft,
+  loadActiveDraft,
+  clearActiveDraft
+};
+
 export function serializeReviewToJson(snapshot: SavedReviewSnapshot): string {
   const sanitized = normalizeSnapshotForStorage(snapshot);
   return JSON.stringify(sanitized, null, 2);
