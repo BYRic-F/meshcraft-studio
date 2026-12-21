@@ -28,9 +28,13 @@ import {
   DEFAULT_FAST_MODEL
 } from '../../src/services/openAiClient';
 import {
+  areAllRequiredSecretsValidated,
+  buildMaskedSecretPlaceholder,
   purgeLegacyClientSecrets,
   resetCachedSecretsStatus,
-  setCachedSecretsStatus
+  runInitialSetupValidation,
+  setCachedSecretsStatus,
+  type SecretProvider
 } from '../../src/services/secretsService';
 import {
   resetHetopCircuitBreaker,
@@ -55,6 +59,7 @@ interface MockSecretRow {
   iv_b64: string;
   key_version: number;
   updated_at: number;
+  validated_at: string | null;
 }
 
 interface MockD1State {
@@ -119,9 +124,28 @@ function createVaultMockD1(): { db: D1Database; state: MockD1State } {
               ciphertext_b64,
               iv_b64,
               key_version,
-              updated_at
+              updated_at,
+              validated_at: null
             });
             return { success: true, meta: { changes: 1 } } as D1Result;
+          }
+          if (/UPDATE\s+user_secrets\s+SET\s+validated_at\s*=\s*CURRENT_TIMESTAMP/i.test(sql)) {
+            const [userId, provider] = bound as [string, string];
+            const existing = state.secrets.get(`${userId}::${provider}`);
+            if (existing) {
+              existing.validated_at = new Date().toISOString();
+              return { success: true, meta: { changes: 1 } } as D1Result;
+            }
+            return { success: true, meta: { changes: 0 } } as D1Result;
+          }
+          if (/UPDATE\s+user_secrets\s+SET\s+validated_at\s*=\s*NULL/i.test(sql)) {
+            const [userId, provider] = bound as [string, string];
+            const existing = state.secrets.get(`${userId}::${provider}`);
+            if (existing) {
+              existing.validated_at = null;
+              return { success: true, meta: { changes: 1 } } as D1Result;
+            }
+            return { success: true, meta: { changes: 0 } } as D1Result;
           }
           if (/DELETE\s+FROM\s+user_secrets\s+WHERE\s+user_id\s*=\s*\?1\s+AND\s+provider\s*=\s*\?2/i.test(sql)) {
             const [userId, provider] = bound as [string, string];
@@ -1029,9 +1053,9 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
       );
 
       setCachedSecretsStatus({
-        openai: { configured: true, hint: '••••1234', updatedAt: Date.now() },
-        hetop: { configured: true, hint: '••••', updatedAt: Date.now() },
-        ncbi: { configured: true, hint: '••••5678', updatedAt: Date.now() }
+        openai: { configured: true, isValidated: true, validatedAt: '2026-04-01T00:00:00Z', hint: '••••1234', updatedAt: Date.now() },
+        hetop: { configured: true, isValidated: true, validatedAt: '2026-04-01T00:00:00Z', hint: '••••', updatedAt: Date.now() },
+        ncbi: { configured: true, isValidated: true, validatedAt: '2026-04-01T00:00:00Z', hint: '••••5678', updatedAt: Date.now() }
       });
 
       const chatRes = await callOpenAiStructured<{ ok: boolean }>({
@@ -1073,6 +1097,272 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
         expect(call.authHeader).toBeNull();
         expect(call.credentials).toBe('same-origin');
       }
+    });
+  });
+
+  describe('5. Persistance validated_at en D1, masquage automatique & validation bloquante', () => {
+    it('remet validated_at à NULL sur PUT, le renseigne sur test stocké réussi, le remet à NULL sur échec et ignore les tests temporaires', async () => {
+      const { db, state } = createVaultMockD1();
+      const token = await seedApprovedUser(state, 'user-val', 'val@chu.fr');
+
+      const upstreamSpy = vi.fn();
+      vi.stubGlobal('fetch', upstreamSpy);
+
+      const authMutHeaders = {
+        Origin: 'https://meshcraft.pages.dev',
+        Cookie: `__Host-mc_session=${token}`,
+        'Content-Type': 'application/json'
+      };
+
+      // 1. Sauvegarde des 3 clés -> toutes non validées initialement
+      await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/openai', {
+          method: 'PUT',
+          headers: authMutHeaders,
+          body: JSON.stringify({ apiKey: 'sk-proj-ValidTestKey-1234567890' })
+        })
+      );
+      await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'PUT',
+          headers: authMutHeaders,
+          body: JSON.stringify({ apiKey: 'ncbi_valid_key_12345678' })
+        })
+      );
+      await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/hetop', {
+          method: 'PUT',
+          headers: authMutHeaders,
+          body: JSON.stringify({ username: 'chu_user', password: 'chu_password_123' })
+        })
+      );
+
+      const initialStatus = (await (
+        await dispatchVaultRequest(
+          db,
+          new Request('https://meshcraft.pages.dev/api/secrets', {
+            method: 'GET',
+            headers: { Cookie: `__Host-mc_session=${token}` }
+          })
+        )
+      ).json()) as {
+        openai: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+        ncbi: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+        hetop: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+      };
+
+      expect(initialStatus.openai).toMatchObject({ configured: true, isValidated: false, validatedAt: null });
+      expect(initialStatus.ncbi).toMatchObject({ configured: true, isValidated: false, validatedAt: null });
+      expect(initialStatus.hetop).toMatchObject({ configured: true, isValidated: false, validatedAt: null });
+
+      // 2. Test avec clé temporaire -> ne doit PAS marquer la clé stockée comme validée
+      upstreamSpy.mockResolvedValueOnce(new Response(JSON.stringify({ id: DEFAULT_FAST_MODEL }), { status: 200 }));
+      const tempTestRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/openai/test', {
+          method: 'POST',
+          headers: authMutHeaders,
+          body: JSON.stringify({ apiKey: 'sk-proj-TempOnly-9999999999' })
+        })
+      );
+      expect(tempTestRes.status).toBe(200);
+      expect(state.secrets.get('user-val::openai')?.validated_at).toBeNull();
+
+      // 3. Test des 3 clés stockées -> 200 => validated_at renseigné sur les 3
+      upstreamSpy
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: DEFAULT_FAST_MODEL }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ einforesult: { dblist: ['pubmed'] } }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ totalResults: 1, concepts: [] }), { status: 200 }));
+
+      for (const provider of ['openai', 'ncbi', 'hetop'] as const) {
+        const res = await dispatchVaultRequest(
+          db,
+          new Request(`https://meshcraft.pages.dev/api/secrets/${provider}/test`, {
+            method: 'POST',
+            headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${token}` }
+          })
+        );
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
+      }
+
+      const validatedStatus = (await (
+        await dispatchVaultRequest(
+          db,
+          new Request('https://meshcraft.pages.dev/api/secrets', {
+            method: 'GET',
+            headers: { Cookie: `__Host-mc_session=${token}` }
+          })
+        )
+      ).json()) as {
+        openai: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+        ncbi: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+        hetop: { configured: boolean; isValidated: boolean; validatedAt: string | null };
+      };
+
+      expect(validatedStatus.openai.isValidated).toBe(true);
+      expect(validatedStatus.openai.validatedAt).toBeTruthy();
+      expect(validatedStatus.ncbi.isValidated).toBe(true);
+      expect(validatedStatus.ncbi.validatedAt).toBeTruthy();
+      expect(validatedStatus.hetop.isValidated).toBe(true);
+      expect(validatedStatus.hetop.validatedAt).toBeTruthy();
+
+      // 4. Échec d'un test stocké (401 OpenAI) -> remet validated_at à NULL
+      upstreamSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 401 }));
+      const failOpenAiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/openai/test', {
+          method: 'POST',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${token}` }
+        })
+      );
+      expect(failOpenAiRes.status).toBe(200);
+      expect(((await failOpenAiRes.json()) as { ok: boolean }).ok).toBe(false);
+      expect(state.secrets.get('user-val::openai')?.validated_at).toBeNull();
+
+      // 5. Modification (re-PUT) d'une clé NCBI déjà validée -> remet validated_at à NULL
+      await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'PUT',
+          headers: authMutHeaders,
+          body: JSON.stringify({ apiKey: 'ncbi_rotated_key_87654321' })
+        })
+      );
+      expect(state.secrets.get('user-val::ncbi')?.validated_at).toBeNull();
+      expect(state.secrets.get('user-val::hetop')?.validated_at).toBeTruthy();
+    });
+
+    it('areAllRequiredSecretsValidated masque la Configuration initiale uniquement si les 3 clés sont configurées ET validées', () => {
+      const valid = {
+        configured: true,
+        isValidated: true,
+        validatedAt: '2026-04-01T10:00:00Z',
+        hint: '••••1234',
+        updatedAt: 1700000000000
+      };
+      const unvalidated = {
+        configured: true,
+        isValidated: false,
+        validatedAt: null,
+        hint: '••••1234',
+        updatedAt: 1700000000000
+      };
+      const missing = {
+        configured: false,
+        isValidated: false,
+        validatedAt: null,
+        hint: null,
+        updatedAt: null
+      };
+
+      expect(areAllRequiredSecretsValidated(null)).toBe(false);
+      expect(areAllRequiredSecretsValidated({ openai: valid, ncbi: valid, hetop: valid })).toBe(true);
+      expect(areAllRequiredSecretsValidated({ openai: unvalidated, ncbi: valid, hetop: valid })).toBe(false);
+      expect(areAllRequiredSecretsValidated({ openai: valid, ncbi: unvalidated, hetop: valid })).toBe(false);
+      expect(areAllRequiredSecretsValidated({ openai: valid, ncbi: valid, hetop: missing })).toBe(false);
+    });
+
+    it('runInitialSetupValidation enregistre les clés saisies, teste les 3 providers et bloque si au moins un test échoue', async () => {
+      const savedProviders: SecretProvider[] = [];
+      const testingTrace: Array<{ provider: SecretProvider; testing: boolean }> = [];
+
+      // Cas 1 : 3/3 passent -> allPassed = true
+      const passRes = await runInitialSetupValidation({
+        openaiKeyInput: '  sk-proj-new-openai-12345  ',
+        ncbiKeyInput: '  ncbi-new-12345  ',
+        hetopUserInput: '  doc_user  ',
+        hetopPassInput: '  doc_pass  ',
+        saveOpenAi: async (key) => {
+          expect(key).toBe('sk-proj-new-openai-12345');
+        },
+        saveNcbi: async (key) => {
+          expect(key).toBe('ncbi-new-12345');
+        },
+        saveHetop: async (u, p) => {
+          expect(u).toBe('doc_user');
+          expect(p).toBe('doc_pass');
+        },
+        onSavedProvider: (p) => savedProviders.push(p),
+        onTestingChange: (provider, testing) => testingTrace.push({ provider, testing }),
+        testOpenAi: async () => ({ ok: true, message: 'OpenAI OK' }),
+        testNcbi: async () => ({ ok: true, message: 'NCBI OK' }),
+        testHetop: async () => ({ ok: true, message: 'HeTOP OK' })
+      });
+
+      expect(passRes.allPassed).toBe(true);
+      expect(passRes.failedProviders).toEqual([]);
+      expect(savedProviders).toEqual(['openai', 'ncbi', 'hetop']);
+      expect(testingTrace.filter((e) => e.testing).map((e) => e.provider).sort()).toEqual([
+        'hetop',
+        'ncbi',
+        'openai'
+      ]);
+      expect(testingTrace.filter((e) => !e.testing).map((e) => e.provider).sort()).toEqual([
+        'hetop',
+        'ncbi',
+        'openai'
+      ]);
+
+      // Cas 2 : NCBI échoue (401) + HeTOP lève une erreur -> allPassed = false (entrée bloquée)
+      const failRes = await runInitialSetupValidation({
+        openaiKeyInput: '',
+        ncbiKeyInput: '',
+        hetopUserInput: '',
+        hetopPassInput: '',
+        saveOpenAi: async () => {
+          throw new Error('should not save empty openai');
+        },
+        saveNcbi: async () => {
+          throw new Error('should not save empty ncbi');
+        },
+        saveHetop: async () => {
+          throw new Error('should not save empty hetop');
+        },
+        testOpenAi: async () => ({ ok: true, message: 'OpenAI OK' }),
+        testNcbi: async () => ({ ok: false, message: 'Clé API NCBI invalide (HTTP 400).' }),
+        testHetop: async () => {
+          throw new Error('Identifiants HeTOP refusés (HTTP 401).');
+        }
+      });
+
+      expect(failRes.allPassed).toBe(false);
+      expect(failRes.failedProviders).toEqual(['ncbi', 'hetop']);
+      expect(failRes.openai.ok).toBe(true);
+      expect(failRes.ncbi).toEqual({ ok: false, message: 'Clé API NCBI invalide (HTTP 400).' });
+      expect(failRes.hetop).toEqual({ ok: false, message: 'Identifiants HeTOP refusés (HTTP 401).' });
+    });
+
+    it('buildMaskedSecretPlaceholder génère un masque visuel lisible et Valider n écrase jamais les secrets existants si les champs restent vides', async () => {
+      expect(buildMaskedSecretPlaceholder('••••8409')).toBe('••••••••••••8409');
+      expect(buildMaskedSecretPlaceholder('••••e.fr')).toBe('••••••••••••e.fr');
+      expect(buildMaskedSecretPlaceholder('••••')).toBe('••••••••••••••••');
+      expect(buildMaskedSecretPlaceholder(null)).toBe('••••••••••••••••');
+
+      const saveOpenAiSpy = vi.fn(async () => {});
+      const saveNcbiSpy = vi.fn(async () => {});
+      const saveHetopSpy = vi.fn(async () => {});
+
+      const res = await runInitialSetupValidation({
+        openaiKeyInput: '',
+        ncbiKeyInput: '   ',
+        hetopUserInput: '',
+        hetopPassInput: '',
+        saveOpenAi: saveOpenAiSpy,
+        saveNcbi: saveNcbiSpy,
+        saveHetop: saveHetopSpy,
+        testOpenAi: async () => ({ ok: true, message: 'OpenAI OK' }),
+        testNcbi: async () => ({ ok: true, message: 'NCBI OK' }),
+        testHetop: async () => ({ ok: true, message: 'HeTOP OK' })
+      });
+
+      expect(res.allPassed).toBe(true);
+      expect(saveOpenAiSpy).not.toHaveBeenCalled();
+      expect(saveNcbiSpy).not.toHaveBeenCalled();
+      expect(saveHetopSpy).not.toHaveBeenCalled();
     });
   });
 });

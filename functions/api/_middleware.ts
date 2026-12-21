@@ -62,6 +62,11 @@ export const onRequest: PagesFunction<Env, string, PagesFunctionData> = async (c
     return authErrorResponse(401, 'session_invalid', 'Authentification requise.');
   }
 
+  // Note contextuelle de demande d'accès : authentifiée, réservée aux comptes pending (contrôlé dans le handler)
+  if (method === 'PATCH' && pathname === '/api/auth/me/note') {
+    return next();
+  }
+
   // Exiger une approbation explicite par un administrateur
   if (session.user.status !== 'approved') {
     const statusCode: AuthErrorCode =

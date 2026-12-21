@@ -26,7 +26,7 @@ Application web bilingue (**FR / EN**) d'aide à la conception d'équations bool
      - Syntaxe **Embase.com** assainie : troncatures `*` non guillemetées (`parkinsonis*:ti,ab,kw`), texte libre sur `:ti,ab,kw`, gestion propre des apostrophes possessives et primes chimiques (`5'-nucleotidase`), bornes `/pd` normalisées (`DD-MM-YYYY`).
      - Parenthésage global non ambigu avant `NOT` et double `NOT`, export **Cochrane CENTRAL** mono-ligne sans retour chariot.
      - Protection anti-perte des Étapes 3–4 lors de l'édition manuelle de l'équation (confirmation explicite avant purge au recalcul PubMed).
-   - Interrogation en direct de PubMed (`esearch.fcgi` en `GET` sous 1 800 car. / `POST` au-delà, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`), audit qualitatif stratifié (Tête / Milieu / Queue) découplé à la demande, contrôle des PMIDs repères, moteur de patch incrémental transactionnel avec rejet des *no-ops* silencieux ([`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts)), et panneau **PROSPERO** (rédaction structurée EN incluant le comparateur en Section 1, mode *Overview of reviews* / AMSTAR-2 en `systematic` exclusif, export `.md` 100 % EN et export **PDF** via `jsPDF`).
+   - Interrogation en direct de PubMed via le relais serveur `/api/ncbi/*` (`esearch.fcgi` en `GET` sous 1 800 car. / `POST` au-delà, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`), audit qualitatif stratifié (Tête / Milieu / Queue) découplé à la demande, contrôle des PMIDs repères, moteur de patch incrémental transactionnel avec rejet des *no-ops* silencieux ([`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts)), et panneau **PROSPERO** (rédaction structurée EN incluant le comparateur en Section 1, mode *Overview of reviews* / AMSTAR-2 en `systematic` exclusif, export `.md` 100 % EN et export **PDF** via `jsPDF`).
 
 3. **Sélection des études (titre/résumé), imports multi-bases RIS et pont Rayyan / Zotero**
    - Chargement paginé du corpus PubMed via `efetch` XML par lots de 500 jusqu'à **5 000 notices** (articles classiques et chapitres `<PubmedBookArticle>`, DOI et `<PublicationType>` officiels NLM).
@@ -42,6 +42,44 @@ Application web bilingue (**FR / EN**) d'aide à la conception d'équations bool
      - **RoB 2** pour les ECR, **ROBINS-I / JBI** avec vocabulaire observationnel dédié (sans jargon de randomisation) pour les études non randomisées, et orientation **AMSTAR 2** en mode `systematic` exclusif.
      - Calcul déterministe du jugement global Cochrane, garde-fou local sans résumé (`< 25` car. → `moderate` sans appel IA), priorité aux `<PublicationType>` primaires NLM dans la classification du design, vérification des registres (`NCT`/`ISRCTN`/`EUCTR`/`EudraCT`/`CTIS`/`CRD`) pour le domaine D5, et exclusion hors grille RoB des revues narratives et protocoles sans résultats.
    - Matrice de synthèse avec colonnes D1–D5 + jugement global, exportable en **CSV (Excel UTF-8)** et **Markdown** sécurisés (identifiants `PMID:`, `DOI:`, `NCT:`, `URL:`, `pmid: ""` préservé sur les notices `.ris` sans PMID), ainsi que le chapitre **Matériel & Méthodes** prêt à copier ou télécharger (`.md`).
+
+---
+
+## Authentification Multi-OAuth, coffre-fort serveur & persistance Cloud D1
+
+L'application repose sur **Cloudflare Pages Functions** et **Cloudflare D1 (SQLite)** (migrations [`migrations/0001_init.sql`](./migrations/0001_init.sql) à [`migrations/0005_multi_oauth_identities.sql`](./migrations/0005_multi_oauth_identities.sql)), avec une politique **fail-closed** (zéro accès anonyme).
+
+### 1. Multi-OAuth2 PKCE, approbation administrateur & liaison de comptes
+- **Fournisseurs OAuth2 PKCE (S256)** : **Google**, **Microsoft Entra ID** (`/common/oauth2/v2.0/`, scopes `openid profile email`) et **ORCID** (`https://orcid.org/oauth/*`, scope `/authenticate`, compatible sans adresse email avec `users.email` nullable). Les fournisseurs non configurés côté environnement sont masqués automatiquement via `availableProviders` (`GET /api/auth/me`).
+- **Cookie d'état signé** : `state`, `code_verifier`, `intent` (`login` | `link`) et `linkUserId` sont signés par **HMAC-SHA256** dans un cookie temporaire `HttpOnly; SameSite=Lax` (10 min), et les sessions actives sont stockées côté serveur dans `sessions` (hash SHA-256, 14 jours, révocation instantanée).
+- **Verrouillage par défaut & modération admin** :
+  - Tout nouveau compte est créé en statut `pending` (écran bloquant [`AuthGate.tsx`](./src/components/AuthGate.tsx) avec champ optionnel *« Nom, établissement ou sujet de thèse »* ≤ 300 car. via `PATCH /api/auth/me/note`), sauf les administrateurs racines listés dans `ADMIN_EMAILS`.
+  - **Modale d'administration** ([`AdminUsersModal.tsx`](./src/components/AdminUsersModal.tsx), `GET /api/admin/users`, `POST /api/admin/users/:id/status`) : pastille `pendingUsersCount` temps réel sur le bouton **Accès**, affichage du contexte de demande (`request_note`), de la dernière connexion (`last_login_at`) et du nombre de revues actives (`reviews_count`), approbation / refus / révocation avec purge immédiate des sessions, journal d'audit `admin_audit_log` et garde-fous anti-lockout (impossible de se révoquer soi-même ou de révoquer un admin racine / le dernier admin).
+- **Fusion vérifiée & gestion « Mon compte » ([`AccountModal.tsx`](./src/components/AccountModal.tsx))** :
+  - Accessible depuis le menu de l'avatar utilisateur dans [`Header.tsx`](./src/components/Header.tsx) (*Mon compte & comptes liés*).
+  - À la connexion, un nouveau fournisseur n'est rattaché automatiquement à un compte existant **que si** le fournisseur certifie `email_verified === true` sur une adresse identique ; sinon, la fusion automatique est refusée.
+  - Liaison explicite (`GET /api/auth/login/:provider?intent=link`) pour un compte approuvé, avec refus explicite (`identity_already_linked`) si l'identité appartient déjà à un autre utilisateur, et réouverture automatique de **Mon compte** sur le bandeau de retour (`?linked=...` / `?link_error=...`).
+  - Déliaison (`DELETE /api/auth/identities/:provider`) bloquée sur la dernière identité active (`cannot_unlink_last_identity`).
+
+### 2. Coffre-fort zéro-egress (`AES-256-GCM`) & Configuration initiale bloquante
+- **Chiffrement serveur (`user_secrets`)** : les 3 accès API personnels (**OpenAI**, **NCBI PubMed**, **HeTOP / CISMeF**) sont chiffrés côté Cloudflare Pages Functions ([`functions/_shared/vault.ts`](./functions/_shared/vault.ts)) en **AES-256-GCM** (clé maître 256 bits `VAULT_MASTER_KEY`, IV aléatoire 96 bits par écriture, AAD `user_id:provider`).
+- **Zéro secret côté navigateur** : aucune clé en clair n'est jamais renvoyée au client ni stockée dans `localStorage`, `sessionStorage` ou `IndexedDB` (purge automatique des anciens stockages locaux via `purgeLegacyClientSecrets`). L'API `/api/secrets/*` expose uniquement `{ configured, isValidated, validatedAt, hint, updatedAt }`, et les champs de saisie affichent un masque purement visuel en `placeholder` (`••••••••••••8409`, `••••••••••••e.fr`, `••••••••••••••••`) avec `value` toujours vide pour éviter tout écrasement accidentel.
+- **Validation persistée (`validated_at`) & masquage automatique** :
+  - Toute sauvegarde (`PUT /api/secrets/:provider`) remet `validated_at = NULL` ; tout test réussi sur un secret stocké (`POST /api/secrets/:provider/test`) enregistre `validated_at = CURRENT_TIMESTAMP` (et le remet à `NULL` en cas d'échec).
+  - Sur l'écran **Configuration initiale** ([`PrerequisitesModal.tsx`](./src/components/PrerequisitesModal.tsx)), le clic sur **Valider** enregistre les nouvelles saisies, lance automatiquement les 3 tests de connexion en parallèle avec retour par carte, et bloque l'entrée si au moins un test échoue.
+  - Dès que les 3 accès sont configurés **et** validés (`isValidated === true`), l'écran **Configuration initiale** se masque automatiquement aux connexions suivantes ; les clés et modèles restent accessibles à tout moment via **Paramètres & API** ([`AiSettingsModal.tsx`](./src/components/AiSettingsModal.tsx)).
+
+### 3. Persistance Cloud D1 en delta & sécurité réseau / CSP
+- **Synchronisation cloud en delta** ([`functions/api/reviews/`](./functions/api/reviews/), [`src/services/cloudReviewStorageAdapter.ts`](./src/services/cloudReviewStorageAdapter.ts), [`src/services/reviewSyncTracker.ts`](./src/services/reviewSyncTracker.ts)) :
+  - Stockage découpé (`reviews`, `review_articles`, `review_rob_evaluations`) sous la limite D1 de 2 Mo/ligne, écritures par delta strict (`ON CONFLICT DO UPDATE`, jamais `INSERT OR REPLACE` afin de préserver les clés étrangères `ON DELETE CASCADE`) et isolation par `user_id`.
+  - Cache `IndexedDB` local scopé par utilisateur (jamais ouvert sans compte approuvé, purgé à la déconnexion) + export/import portable `.json` garanti sans secrets.
+- **Middleware fail-closed & relais serveur** ([`functions/api/_middleware.ts`](./functions/api/_middleware.ts)) :
+  - Rejet `503` si D1 indisponible, contrôle CSRF strict sur le header `Origin` pour toute méthode mutante (`POST`/`PUT`/`PATCH`/`DELETE`), validation de session et de statut `approved` sur l'ensemble des routes `/api/*`.
+  - Relais dédiés avec injection des secrets côté serveur et redaction des erreurs : `/api/ai/chat` (OpenAI), `/api/ncbi/[[path]]` (NCBI Entrez allowlisté + anti-SSRF) et `/api/hetop/[[path]]` (HeTOP/CISMeF allowlisté + timeout `8 s`).
+  - Côté client HeTOP ([`src/services/hetopService.ts`](./src/services/hetopService.ts)) : timeout `4,5 s` (`6,5 s` en test), cache RAM borné (`5 000` entrées), déduplication en vol et coupe-circuit `60 s` (immédiat sur `401`/`403`/`429`/`5xx`, après 2 échecs consécutifs sur timeout/réseau).
+- **CSP durcie & sûreté des exports** :
+  - En-têtes configurés dans [`public/_headers`](./public/_headers) : **`connect-src 'self'`** (aucun appel direct du navigateur vers `api.openai.com` ou `eutils.ncbi.nlm.nih.gov`), `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`, `img-src 'self' data: blob:`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+  - Validation stricte `http:` / `https:` des URLs externes (`sanitizeExternalUrl`), échappement anti-formules CSV (`escapeCsvCell`), échappement Markdown et neutralisation CRLF dans les exports `.ris`.
 
 ---
 
@@ -64,50 +102,30 @@ Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.
 
 ---
 
-## Architecture, sécurité et confidentialité (*local-first*)
+## Modèles IA, registre centralisé et maîtrise des coûts (FinOps BYOK)
 
-- **Exécution 100 % côté navigateur** : aucune base de données distante ni compte applicatif.
-- **Persistance locale (`IndexedDB`) et portabilité (`.json`)** :
-  - Auto-sauvegarde immédiate et débouncée de la session active dans `IndexedDB` (reprise transparente après actualisation, gestion des quotas).
-  - Tiroir **« Mes revues »** : sauvegarde, reprise hors-ligne, export et ré-import `.json` validés et rétrocompatibles (toute clé API ou mot de passe est systématiquement exclu des exports).
-- **Cycle de vie éphémère des clés API (`sessionStorage`)** :
-  - Les 3 accès requis (**OpenAI**, **NCBI PubMed**, **HeTOP / CISMeF**, chacun avec son bouton de test dédié) sont conservés **exclusivement en `sessionStorage`** (effacés à la fermeture de l'onglet, jamais stockés dans `localStorage`), avec bouton **« Déconnecter / Effacer mes clés »**, champs secrets protégés (`autoComplete="off"`, `spellCheck={false}`) et montage conditionnel des modales.
-- **Transmission sécurisée & journalisation assainie** :
-  - Appels **OpenAI** authentifiés par `Authorization: Bearer`, liste blanche de modèles (`gpt-6.1-terra`, `gpt-5.4`, `gpt-6-luna`, `gpt-6.2-sol`) et *Structured Outputs* (`json_schema`, `strict: true`).
-  - Appels **NCBI Entrez** cadencés (`pacedNcbiFetch` avec `Retry-After` + jitter, `esearch.fcgi` en `GET` < 1 800 car. / `POST` au-delà, sans fuite de `api_key` en URL GET lorsque la clé est renseignée).
-  - Masquage automatique des secrets (`sk-...`, `key=...`, `Bearer`/`Basic`) via `redactSecretPatterns` avant tout message utilisateur.
-- **Protection XSS, CSP et sûreté des exports** :
-  - En-têtes HTTP configurés dans [`public/_headers`](./public/_headers) pour Cloudflare Pages : `Content-Security-Policy` stricte (`default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`, `connect-src 'self' https://api.openai.com https://eutils.ncbi.nlm.nih.gov`, `object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'self'`, `form-action 'self'`), `X-Content-Type-Options: nosniff` et `Referrer-Policy: no-referrer`.
-  - Validation stricte `http:` / `https:` des URLs externes (`sanitizeExternalUrl`, `rel="noopener noreferrer"`), échappement anti-formules CSV (`escapeCsvCell`), échappement Markdown et neutralisation CRLF dans les exports `.ris`.
-- **Relais léger HeTOP & résilience client** :
-  - En développement local, [`vite.config.js`](./vite.config.js) relaie `/api/hetop/*` et `/ncbi-api/*`.
-  - En production sur Cloudflare Pages, [`functions/api/hetop/[[path]].ts`](./functions/api/hetop/%5B%5Bpath%5D%5D.ts) accepte uniquement `GET`/`OPTIONS` sur `searchConcepts/<terme>/fr/*` (allowlist stricte des query params, anti-*path traversal*, vérification `Authorization: Basic`, CORS restreint à l'origine ou `ALLOWED_ORIGIN`, timeout amont `8 s`, `Content-Security-Policy: default-src 'none'; sandbox`).
-  - Côté client ([`src/services/hetopService.ts`](./src/services/hetopService.ts)) : encodage Basic Auth UTF-8, timeout `4,5 s` (`6,5 s` pour le test de connexion), cache RAM borné (`5 000` entrées), déduplication en vol (*in-flight*) et coupe-circuit `60 s` (immédiat sur `401`/`403`/`429`/`5xx`, ou après 2 échecs réseau/timeout consécutifs avec réinitialisation sur `200`).
-
----
-
-## Modèles IA, résilience réseau et maîtrise des coûts (FinOps BYOK)
-
-- **Modèles OpenAI actifs & table de capacités** ([`src/services/openAiClient.ts`](./src/services/openAiClient.ts)) :
+- **Registre unique des modèles ([`src/config/models.json`](./src/config/models.json) & [`src/services/modelRegistry.ts`](./src/services/modelRegistry.ts))** :
+  - Source unique de vérité (import statique, zéro `fetch` runtime) définissant les modèles autorisés, leurs capacités (`supportsTemperature`, `supportedEfforts`, `minimalEffortToken`, `isReasoningFamily`, `batchSafe`), les alias rétrocompatibles (`legacyAliases`) et la configuration par rôle métier (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `prospero_draft`).
   - **`gpt-5.4`** par défaut sur le tier `reasoning` (structuration clinique Étape 1, audit PRESS et propositions de patch incrémental).
   - **`gpt-6.1-terra`** par défaut sur les tiers `fast` et `batch` (pré-dépouillement titre/résumé, RoB 2 / ROBINS-I, rédaction PROSPERO).
   - **`gpt-6-luna`** en secours léger de fin de cascade `batch`, et **`gpt-6.2-sol`** disponible en sélection manuelle (remplaçant `gpt-5`/`o3`).
   - **Migration rétrocompatible transparente (`LEGACY_OPENAI_MODEL_ALIASES`)** : remappe silencieusement les anciens modèles dépréciés (`gpt-5-mini*` → `gpt-6.1-terra`, `gpt-5-nano*` → `gpt-6-luna`, `gpt-5` / `gpt-5-pro` / `o3*` → `gpt-6.2-sol`) tout en conservant `gpt-5.4`.
-  - Capacités unifiées sur `gpt-6*` et `gpt-5.4` : `max_completion_tokens`, `response_format` strict, `reasoning_effort` normalisé dans `'none' | 'low' | 'medium' | 'high' | 'xhigh'` (toute demande `minimal` convertie en `none`), sans envoi de `temperature`.
-- **Cascades sans escalade coûteuse & coupe-circuits** :
+  - Validation serveur des préférences modèles (`PUT /api/preferences`) directement contre `src/config/models.json`, avec blocage FinOps des modèles non `batchSafe` sur les lots massifs.
+- **Cascades sans escalade coûteuse & coupe-circuits** ([`src/services/openAiClient.ts`](./src/services/openAiClient.ts)) :
   - `fast` / `batch` : `gpt-6.1-terra` → `gpt-6-luna` (zéro escalade vers `gpt-5.4` ou `gpt-6.2-sol`).
   - `reasoning` : `gpt-5.4` → `gpt-6.1-terra` → `gpt-6-luna` → `gpt-6.2-sol`.
-  - *Exponential Backoff + Full Jitter* sur `429`/`5xx`, *fail-fast* immédiat sur `401`/`403`/quota/`404 model_not_found` (`has been deprecated`), isolation par lot (*Batch Fault Isolation*) et *Prompt Caching* OpenAI (`prompt_cache_key`).
+  - *Structured Outputs* (`json_schema`, `strict: true`), `reasoning_effort` normalisé dans `'none' | 'low' | 'medium' | 'high' | 'xhigh'`, *Exponential Backoff + Full Jitter* sur `429`/`5xx`, *fail-fast* immédiat sur `400`/`401`/`403`/`insufficient_quota`, bascule automatique sur `404 model_not_found`, isolation par lot (*Batch Fault Isolation*) et *Prompt Caching* OpenAI (`prompt_cache_key`).
 
 ---
 
 ## Stack technique
 
 - **Interface** : React 19, TypeScript 7 (`strict: true`, zéro `any`), Tailwind CSS v4, Lucide Icons, `jsPDF`, Vite 8
+- **Backend & Base de données** : Cloudflare Pages Functions (`functions/`, `@cloudflare/workers-types`, `tsconfig.functions.json`) et Cloudflare D1 (SQLite, 5 migrations SQL dans `migrations/`)
 - **Moteur booléen et validation syntaxique** : moteur algébrique déterministe pur TypeScript ([`src/services/rustEngineService.ts`](./src/services/rustEngineService.ts), [`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts))
 - **Référentiel pharmacologique & CI** : scripts Python 3.12 stdlib (`scripts/pharma/`), instantané JSON paresseux (`src/data/bdpm-mesh-inn-index.json`), workflows GitHub Actions (`pharma-ci.yml`, `update-bdpm-pharma-index.yml`)
-- **Persistance** : `IndexedDB` (revues) et `sessionStorage` (secrets de session)
-- **Qualité et tests** : Vitest 5 (**37 suites / 366 tests unitaires** couvrant syntaxe multi-bases, moteur AST/PRESS, expansion pharmacologique BDPM/RxNorm, HeTOP, dédoublonnage Bramer/RIS, screening, PRISMA, PROSPERO, RoB 2, sécurité et résilience réseau), **15 tests Python** (`scripts/pharma/tests/`), `tsc --noEmit` et `oxlint`
+- **Persistance** : Cloudflare D1 (comptes, identités OAuth, sessions, coffre chiffré AES-256-GCM, revues en delta) + cache local `IndexedDB` scopé par utilisateur
+- **Qualité et tests** : Vitest 5 (**42 suites / 417 tests unitaires** couvrant syntaxe multi-bases, moteur AST/PRESS, registre modèles, authentification multi-OAuth / liaison / admin, coffre AES-256-GCM / zéro-egress, persistance D1 en delta, expansion pharmacologique BDPM/RxNorm, HeTOP, dédoublonnage Bramer/RIS, screening, PRISMA, PROSPERO, RoB 2, sécurité CSP et résilience réseau), **15 tests Python** (`scripts/pharma/tests/`), `tsc --noEmit && tsc -p tsconfig.functions.json --noEmit` et `oxlint`
 
 ---
 
@@ -116,12 +134,18 @@ Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.
 ### Prérequis
 
 - **Node.js** ≥ 20 et `npm`
+- **Wrangler CLI** (`npx wrangler`) pour le développement local avec Cloudflare Pages Functions et D1
 - **Python** ≥ 3.12 (optionnel, uniquement pour régénérer/auditer l'index pharmacologique ANSM/BDPM ; aucune dépendance `pip`)
-- Les 3 accès API configurables et testables depuis l'écran de connexion ou *Paramètres & API* :
+- **Configuration locale backend (`.dev.vars`)** : copier [`.dev.vars.example`](./.dev.vars.example) vers `.dev.vars` (ignoré par Git) et renseigner :
+  - `ADMIN_EMAILS` (liste d'emails administrateurs racines séparés par des virgules)
+  - `VAULT_MASTER_KEY` (clé maître AES-256-GCM : 32 octets aléatoires encodés en base64, ex. `openssl rand -base64 32`)
+  - Au moins un fournisseur OAuth2 : `GOOGLE_CLIENT_ID`/`SECRET`, `MICROSOFT_CLIENT_ID`/`SECRET` et/ou `ORCID_CLIENT_ID`/`SECRET`
+  - `APP_ORIGIN` (ex. `http://127.0.0.1:8788` en local)
+- **Les 3 accès API utilisateur** (configurés, chiffrés côté serveur et validés depuis *Configuration initiale* ou *Paramètres & API*) :
   - Clé API **OpenAI** (`sk-...`)
   - Clé API **NCBI PubMed** (gratuite sur [ncbi.nlm.nih.gov](https://www.ncbi.nlm.nih.gov/account/settings/))
   - Identifiants **HeTOP / CISMeF** (CHU de Rouen)
-- Pour les suites d'évaluation *live* en ligne de commande uniquement : copier [`.env.example`](./.env.example) vers `.env.local` (variables CLI `OPENAI_API_KEY`, `NCBI_API_KEY`, `HETOP_USER`, `HETOP_PASS`, sans préfixe `VITE_`).
+- Pour les suites d'évaluation *live* en ligne de commande uniquement : copier [`.env.example`](./.env.example) vers `.env.local` (`OPENAI_API_KEY`, `NCBI_API_KEY`, `HETOP_USER`, `HETOP_PASS`, sans préfixe `VITE_`).
 
 ### Commandes
 
@@ -129,16 +153,23 @@ Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.
 # Installer les dépendances
 npm install
 
-# Lancer le serveur de développement local (Vite)
-npm run dev
+# Appliquer les migrations D1 en local (migrations/0001 à 0005)
+npx wrangler d1 migrations apply meshcraft-db --local
 
-# Vérifier le typage TypeScript strict (0 erreur)
+# Lancer les Pages Functions + D1 en local (port 8788) après build
+npm run build
+npx wrangler pages dev dist --port 8788
+
+# Optionnel : lancer Vite avec proxy automatique vers Wrangler (hot-reload front)
+npm run dev:wrangler
+
+# Vérifier le typage TypeScript strict (front + Cloudflare Pages Functions, 0 erreur)
 npm run typecheck
 
 # Exécuter le linter (oxlint)
 npm run lint
 
-# Exécuter la suite unitaire complète (Vitest — 37 suites / 366 tests)
+# Exécuter la suite unitaire complète (Vitest — 42 suites / 417 tests)
 npm test
 
 # Compiler le bundle de production (dist/)
@@ -161,14 +192,21 @@ npm run test:benchmark
 
 ---
 
-## Déploiement statique (Cloudflare Pages)
+## Déploiement (Cloudflare Pages + D1)
 
-Le projet ne nécessite aucun serveur applicatif Node.js en production :
+Le projet se déploie directement sur **Cloudflare Pages** avec [`wrangler.jsonc`](./wrangler.jsonc) :
 
 - **Build command** : `npm run build`
 - **Build output directory** : `dist` (inclut automatiquement [`public/_headers`](./public/_headers) et le chunk paresseux `bdpm-mesh-inn-index-*.js`)
-- **Functions directory** : `functions` (détecté automatiquement par Cloudflare Pages pour le relais `/api/hetop/*`)
-- **Variables d'environnement** : aucune variable `VITE_*` requise ; variable optionnelle `ALLOWED_ORIGIN` côté Pages Function pour fixer l'origine CORS autorisée du relais HeTOP.
+- **Functions directory** : `functions` (routes `/api/auth/*`, `/api/admin/*`, `/api/secrets/*`, `/api/reviews/*`, `/api/preferences`, `/api/ai/chat`, `/api/ncbi/*`, `/api/hetop/*`)
+- **Binding D1** : `DB` → base `meshcraft-db` (`npx wrangler d1 migrations apply meshcraft-db --remote` avant mise en production)
+- **Variables & secrets Cloudflare Pages** (aucune variable `VITE_*` requise) :
+  - `ADMIN_EMAILS`, `VAULT_MASTER_KEY`, `APP_ORIGIN` (et optionnellement `ALLOWED_ORIGIN`)
+  - Fournisseurs OAuth2 actifs : `GOOGLE_CLIENT_ID`/`SECRET`, `MICROSOFT_CLIENT_ID`/`SECRET`, `ORCID_CLIENT_ID`/`SECRET`
+  - URI de redirection à déclarer chez chaque fournisseur :
+    - `https://<votre-domaine>/api/auth/callback/google`
+    - `https://<votre-domaine>/api/auth/callback/microsoft`
+    - `https://<votre-domaine>/api/auth/callback/orcid`
 
 ---
 

@@ -17,12 +17,16 @@ import {
 
 interface SecretMetadataDto {
   readonly configured: boolean;
+  readonly isValidated: boolean;
+  readonly validatedAt: string | null;
   readonly hint: string | null;
   readonly updatedAt: number | null;
 }
 
 const EMPTY_METADATA: SecretMetadataDto = {
   configured: false,
+  isValidated: false,
+  validatedAt: null,
   hint: null,
   updatedAt: null
 };
@@ -66,8 +70,14 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
         ciphertextB64: row.ciphertext_b64,
         ivB64: row.iv_b64
       });
+      const validatedAt =
+        typeof row.validated_at === 'string' && row.validated_at.trim().length > 0
+          ? row.validated_at.trim()
+          : null;
       const meta: SecretMetadataDto = {
         configured: true,
+        isValidated: validatedAt !== null,
+        validatedAt,
         hint: buildProviderSecretHint(row.provider, plaintext),
         updatedAt: Number(row.updated_at)
       };
@@ -83,6 +93,8 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
         // En cas de secret illisible/corrompu, ne jamais exposer de détail cryptographique
         const degraded: SecretMetadataDto = {
           configured: false,
+          isValidated: false,
+          validatedAt: null,
           hint: null,
           updatedAt: null
         };

@@ -9,8 +9,8 @@ import PrerequisitesModal from './components/PrerequisitesModal';
 import AiSettingsModal from './components/AiSettingsModal';
 import AuthGate from './components/AuthGate';
 import AdminUsersModal from './components/AdminUsersModal';
+import AccountModal from './components/AccountModal';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { fetchAdminUsers } from './services/authService';
 import { LanguageProvider, useTranslation } from './i18n';
 
 import {
@@ -39,6 +39,7 @@ import {
 import { generatePrismaSummaryData } from './services/prismaReport';
 import { isHetopConfigured } from './services/hetopService';
 import { hasNcbiApiKey, MAX_PUBMED_IMPORT_LIMIT } from './services/pubmedApi';
+import { areAllRequiredSecretsValidated } from './services/secretsService';
 import {
   checkLocalAiStatus,
   LocalModelStatus,
@@ -172,7 +173,16 @@ function MeSHcraftStudioShell() {
     resultDataRef.current = resultData;
   }, [resultData]);
 
-  const { user, secretsStatus, logout, updatePreferences, refreshAuth } = useAuth();
+  const {
+    user,
+    secretsStatus,
+    pendingUsersCount,
+    setPendingUsersCount,
+    linkCallbackNotice,
+    logout,
+    updatePreferences,
+    refreshAuth
+  } = useAuth();
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>({ status: 'synced' });
   const cloudAdapterRef = useRef<CloudReviewStorageAdapter | null>(null);
   const wasScreeningActiveRef = useRef<boolean>(false);
@@ -285,29 +295,14 @@ function MeSHcraftStudioShell() {
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
-  const [adminPendingCount, setAdminPendingCount] = useState<number>(0);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState<boolean>(false);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
   const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const effectiveIsHetopConnected = Boolean(secretsStatus?.hetop.configured ?? isHetopConnected);
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
-  useEffect(() => {
-    if (user?.role !== 'admin') {
-      return;
-    }
-    let active = true;
-    fetchAdminUsers()
-      .then((res) => {
-        if (active) setAdminPendingCount(res.pendingCount);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [user?.role]);
-
-  const effectiveAdminPendingCount = user?.role === 'admin' ? adminPendingCount : 0;
+  const effectiveAdminPendingCount = user?.role === 'admin' ? pendingUsersCount : 0;
 
   const handleUserPicoChange = useCallback(
     (updater: React.SetStateAction<PicoInputs>) => {
@@ -1067,43 +1062,62 @@ function MeSHcraftStudioShell() {
 
   const isApprovedUser = user?.status === 'approved';
   const serverSecretsLoaded = secretsStatus !== null;
-  const isOpenAiServerConfigured = Boolean(secretsStatus?.openai.configured);
+  const allRequiredSecretsValidated = areAllRequiredSecretsValidated(secretsStatus);
+  const isOpenAiServerValidated = Boolean(
+    secretsStatus?.openai.configured && secretsStatus?.openai.isValidated
+  );
 
   useEffect(() => {
     if (!isApprovedUser || !serverSecretsLoaded) {
       return;
     }
     let active = true;
-    const verifyOpenAi = async () => {
-      if (!isOpenAiServerConfigured) {
-        if (!active) return;
+    const syncInitialSetupGate = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      const cfg = getAiConfig();
+      if (allRequiredSecretsValidated) {
+        setIsPrerequisitesOpen(false);
         setAiStatus({
-          online: false,
+          online: true,
           provider: 'OpenAI',
           models: [],
-          activeModel: getAiConfig().reasoningModel,
-          batchModel: getAiConfig().fastModel,
-          message: 'Clé API OpenAI non configurée.'
+          activeModel: resolveActiveModelForTask(cfg, 'reasoning'),
+          batchModel: resolveActiveModelForTask(cfg, 'batch'),
+          message: 'OpenAI prêt.'
         });
-        setIsPrerequisitesOpen(true);
+        if (linkCallbackNotice) {
+          setIsAccountModalOpen(true);
+        }
         return;
       }
-      try {
-        const st = await checkLocalAiStatus();
-        if (!active) return;
-        setAiStatus(st);
-        if (!st?.online) {
-          setIsPrerequisitesOpen(true);
-        }
-      } catch {
-        if (active) setIsPrerequisitesOpen(true);
+
+      setAiStatus({
+        online: isOpenAiServerValidated,
+        provider: 'OpenAI',
+        models: [],
+        activeModel: resolveActiveModelForTask(cfg, 'reasoning'),
+        batchModel: resolveActiveModelForTask(cfg, 'batch'),
+        message: isOpenAiServerValidated
+          ? 'OpenAI prêt.'
+          : 'Configuration initiale requise.'
+      });
+      if (!isAiSettingsOpen) {
+        setIsPrerequisitesOpen(true);
       }
     };
-    void verifyOpenAi();
+    void syncInitialSetupGate();
     return () => {
       active = false;
     };
-  }, [isApprovedUser, serverSecretsLoaded, isOpenAiServerConfigured]);
+  }, [
+    isApprovedUser,
+    serverSecretsLoaded,
+    allRequiredSecretsValidated,
+    isOpenAiServerValidated,
+    isAiSettingsOpen,
+    linkCallbackNotice
+  ]);
 
   const buildSnapshotPayload = useCallback(
     (id: string, titleOverride?: string, existingCreatedAt?: number): SavedReviewSnapshot => {
@@ -1595,6 +1609,7 @@ function MeSHcraftStudioShell() {
         user={user}
         adminPendingCount={effectiveAdminPendingCount}
         onOpenAdminModal={() => setIsAdminModalOpen(true)}
+        onOpenAccountModal={() => setIsAccountModalOpen(true)}
         onLogout={() => { void logout(); }}
         onLocaleChange={(nextLocale) => { void updatePreferences({ locale: nextLocale }); }}
         syncState={cloudSyncState}
@@ -1771,8 +1786,16 @@ function MeSHcraftStudioShell() {
           isOpen={isPrerequisitesOpen}
           onSuccess={() => {
             setIsPrerequisitesOpen(false);
-            setIsHetopConnected(isHetopConfigured());
-            checkLocalAiStatus().then(st => setAiStatus(st)).catch(() => { });
+            setIsHetopConnected(true);
+            const cfg = getAiConfig();
+            setAiStatus({
+              online: true,
+              provider: 'OpenAI',
+              models: [],
+              activeModel: resolveActiveModelForTask(cfg, 'reasoning'),
+              batchModel: resolveActiveModelForTask(cfg, 'batch'),
+              message: 'OpenAI prêt.'
+            });
           }}
         />
       )}
@@ -1793,7 +1816,14 @@ function MeSHcraftStudioShell() {
         <AdminUsersModal
           isOpen={isAdminModalOpen}
           onClose={() => setIsAdminModalOpen(false)}
-          onPendingCountChange={setAdminPendingCount}
+          onPendingCountChange={setPendingUsersCount}
+        />
+      )}
+
+      {isAccountModalOpen && (
+        <AccountModal
+          isOpen={isAccountModalOpen}
+          onClose={() => setIsAccountModalOpen(false)}
         />
       )}
     </div>

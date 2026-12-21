@@ -126,8 +126,8 @@ export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
     const isConfigured = cleanApiKey(rawKey).length > 0;
     setCachedSecretsStatus({
       openai: isConfigured
-        ? { configured: true, hint: '••••', updatedAt: Date.now() }
-        : { configured: false, hint: null, updatedAt: null }
+        ? { configured: true, isValidated: false, validatedAt: null, hint: '••••', updatedAt: Date.now() }
+        : { configured: false, isValidated: false, validatedAt: null, hint: null, updatedAt: null }
     });
   }
 

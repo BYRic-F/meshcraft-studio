@@ -487,6 +487,16 @@ export interface TranslationDictionary {
     readonly hetopTestBtn: string;
     readonly hetopTestingBtn: string;
     readonly hetopStatusConfigured: string;
+    readonly statusValidatedBadge: string;
+    readonly statusPendingValidationBadge: string;
+    readonly statusMissingBadge: string;
+    readonly statusTestingBadge: string;
+    readonly validateBtn: string;
+    readonly validatingBtn: string;
+    readonly validationFailedSummary: string;
+    readonly providerLabelOpenai: string;
+    readonly providerLabelNcbi: string;
+    readonly providerLabelHetop: string;
     readonly footerHintReady: string;
     readonly footerHintMissingAi: string;
     readonly enterStudioBtn: string;
@@ -550,7 +560,8 @@ export interface TranslationDictionary {
     readonly loginSubtitle: string;
     readonly restrictedAccessNote: string;
     readonly continueWithGoogle: string;
-    readonly continueWithGithub: string;
+    readonly continueWithMicrosoft: string;
+    readonly continueWithOrcid: string;
     readonly noProvidersConfigured: string;
     readonly loadErrorMessage: string;
     readonly retryBtn: string;
@@ -562,6 +573,12 @@ export interface TranslationDictionary {
     readonly pendingTitle: string;
     readonly pendingSubtitle: string;
     readonly pendingAccountLabel: string;
+    readonly pendingNoteLabel: string;
+    readonly pendingNotePlaceholder: string;
+    readonly pendingNoteSaveBtn: string;
+    readonly pendingNoteSavingBtn: string;
+    readonly pendingNoteSaved: string;
+    readonly pendingNoteError: string;
     readonly checkStatusBtn: string;
     readonly checkingStatusBtn: string;
     readonly rejectedTitle: string;
@@ -572,6 +589,28 @@ export interface TranslationDictionary {
     readonly signOutBtn: string;
     readonly roleAdminBadge: string;
     readonly adminAccessBtn: string;
+    readonly accountMenuItem: string;
+    readonly accountModalTitle: string;
+    readonly accountCloseBtn: string;
+    readonly linkedAccountsTitle: string;
+    readonly linkedAccountsSubtitle: string;
+    readonly linkedBadge: string;
+    readonly notLinkedBadge: string;
+    readonly notConfiguredBadge: string;
+    readonly linkBtn: string;
+    readonly unlinkBtn: string;
+    readonly unlinkingBtn: string;
+    readonly cannotUnlinkLastHint: string;
+    readonly linkSuccessMsg: string;
+    readonly linkErrorAlreadyLinked: string;
+    readonly linkErrorProviderAlreadyLinked: string;
+    readonly linkErrorSessionMismatch: string;
+    readonly linkErrorAuthRequired: string;
+    readonly linkErrorOauthDenied: string;
+    readonly linkErrorGeneric: string;
+    readonly unlinkSuccessMsg: string;
+    readonly unlinkErrorGeneric: string;
+    readonly noEmailOrcidLabel: string;
   };
   readonly sync: {
     readonly synced: string;
@@ -601,6 +640,12 @@ export interface TranslationDictionary {
     readonly statusRejected: string;
     readonly statusRevoked: string;
     readonly createdAtPrefix: string;
+    readonly lastLoginPrefix: string;
+    readonly lastLoginNever: string;
+    readonly reviewsCountSingular: string;
+    readonly reviewsCountPlural: string;
+    readonly requestNoteLabel: string;
+    readonly noEmailLabel: string;
     readonly loadError: string;
     readonly closeBtn: string;
   };
@@ -1115,8 +1160,18 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopTestingBtn: 'Test…',
     hetopStatusConfigured: 'Identifiants enregistrés',
-    footerHintReady: 'Les 3 accès requis (OpenAI, NCBI PubMed, HeTOP) sont configurés.',
-    footerHintMissingAi: 'Renseignez les 3 accès requis (OpenAI, NCBI PubMed et HeTOP) pour accéder au studio.',
+    statusValidatedBadge: 'Validée',
+    statusPendingValidationBadge: 'À valider',
+    statusMissingBadge: 'Manquante',
+    statusTestingBadge: 'Test en cours…',
+    validateBtn: 'Valider',
+    validatingBtn: 'Validation des 3 clés…',
+    validationFailedSummary: 'Validation bloquée — corrigez les accès en erreur : {providers}.',
+    providerLabelOpenai: 'OpenAI',
+    providerLabelNcbi: 'NCBI PubMed',
+    providerLabelHetop: 'HeTOP / CISMeF',
+    footerHintReady: 'Cliquez sur « Valider » pour enregistrer et tester automatiquement les 3 accès.',
+    footerHintMissingAi: 'Renseignez les 3 accès requis (OpenAI, NCBI PubMed et HeTOP) puis cliquez sur « Valider ».',
     enterStudioBtn: 'Accéder à MeSHcraft Studio'
   },
   prospero: {
@@ -1175,11 +1230,12 @@ export const frDictionary: TranslationDictionary = {
   auth: {
     checkingSession: 'Vérification de votre session…',
     loginTitle: 'Accès réservé aux utilisateurs autorisés',
-    loginSubtitle: 'Connectez-vous avec votre compte Google ou GitHub pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
+    loginSubtitle: 'Connectez-vous avec votre compte Google, Microsoft ou ORCID pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
     restrictedAccessNote: 'Plateforme privée de recherche médicale — aucun accès invité.',
     continueWithGoogle: 'Continuer avec Google',
-    continueWithGithub: 'Continuer avec GitHub',
-    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET ou GITHUB_CLIENT_ID/SECRET.',
+    continueWithMicrosoft: 'Continuer avec Microsoft',
+    continueWithOrcid: 'Continuer avec ORCID',
+    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET ou ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Impossible de contacter le serveur d\'authentification. Vérifiez votre connexion et réessayez.',
     retryBtn: 'Réessayer',
     errorProviderConflict: 'Un compte existe déjà pour cette adresse email via un autre fournisseur ({provider}). Connectez-vous avec celui-ci.',
@@ -1190,6 +1246,12 @@ export const frDictionary: TranslationDictionary = {
     pendingTitle: 'Demande d\'accès en attente de validation',
     pendingSubtitle: 'Votre compte a bien été enregistré. Un administrateur de la plateforme doit approuver votre accès avant de pouvoir ouvrir MeSHcraft Studio.',
     pendingAccountLabel: 'Compte connecté',
+    pendingNoteLabel: 'Contexte de votre demande (optionnel)',
+    pendingNotePlaceholder: 'Nom, établissement ou sujet de thèse',
+    pendingNoteSaveBtn: 'Enregistrer',
+    pendingNoteSavingBtn: 'Enregistrement…',
+    pendingNoteSaved: 'Contexte enregistré. Les administrateurs pourront le consulter.',
+    pendingNoteError: 'Impossible d\'enregistrer votre note pour le moment.',
     checkStatusBtn: 'Vérifier le statut',
     checkingStatusBtn: 'Vérification…',
     rejectedTitle: 'Demande d\'accès non retenue',
@@ -1199,7 +1261,29 @@ export const frDictionary: TranslationDictionary = {
     adminNoteLabel: 'Motif indiqué',
     signOutBtn: 'Se déconnecter',
     roleAdminBadge: 'Admin',
-    adminAccessBtn: 'Accès'
+    adminAccessBtn: 'Accès',
+    accountMenuItem: 'Mon compte & comptes liés',
+    accountModalTitle: 'Mon compte',
+    accountCloseBtn: 'Fermer',
+    linkedAccountsTitle: 'Comptes liés',
+    linkedAccountsSubtitle: 'Associez plusieurs fournisseurs (Google, Microsoft, ORCID) pour vous connecter indifféremment sur votre compte.',
+    linkedBadge: 'Lié',
+    notLinkedBadge: 'Non lié',
+    notConfiguredBadge: 'Non configuré',
+    linkBtn: 'Lier',
+    unlinkBtn: 'Délier',
+    unlinkingBtn: 'Déliaison…',
+    cannotUnlinkLastHint: 'Impossible de délier votre dernière méthode de connexion.',
+    linkSuccessMsg: 'Votre compte {provider} a bien été lié.',
+    linkErrorAlreadyLinked: 'Ce compte {provider} est déjà lié à un autre utilisateur MeSHcraft Studio.',
+    linkErrorProviderAlreadyLinked: 'Un compte {provider} est déjà associé à votre profil.',
+    linkErrorSessionMismatch: 'Votre session a expiré pendant la liaison. Veuillez réessayer.',
+    linkErrorAuthRequired: 'Vous devez être connecté avec un compte approuvé pour lier un fournisseur.',
+    linkErrorOauthDenied: 'La liaison avec {provider} a été annulée.',
+    linkErrorGeneric: 'Impossible de lier ce compte pour le moment.',
+    unlinkSuccessMsg: 'Le compte {provider} a été délié.',
+    unlinkErrorGeneric: 'Impossible de délier ce fournisseur.',
+    noEmailOrcidLabel: 'Compte ORCID (sans adresse email)'
   },
   sync: {
     synced: 'Synchronisé',
@@ -1229,6 +1313,12 @@ export const frDictionary: TranslationDictionary = {
     statusRejected: 'Refusé',
     statusRevoked: 'Révoqué',
     createdAtPrefix: 'Inscrit le',
+    lastLoginPrefix: 'Dernière connexion :',
+    lastLoginNever: 'Aucune session active',
+    reviewsCountSingular: 'revue',
+    reviewsCountPlural: 'revues',
+    requestNoteLabel: 'Contexte de demande',
+    noEmailLabel: 'Sans email (ORCID)',
     loadError: 'Impossible de charger la liste des utilisateurs.',
     closeBtn: 'Fermer'
   }
@@ -1743,8 +1833,18 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopTestingBtn: 'Testing…',
     hetopStatusConfigured: 'Credentials saved',
-    footerHintReady: 'All 3 required credentials (OpenAI, NCBI PubMed, HeTOP) are configured.',
-    footerHintMissingAi: 'Provide all 3 required credentials (OpenAI, NCBI PubMed, and HeTOP) to unlock the studio.',
+    statusValidatedBadge: 'Validated',
+    statusPendingValidationBadge: 'Needs validation',
+    statusMissingBadge: 'Missing',
+    statusTestingBadge: 'Testing…',
+    validateBtn: 'Validate',
+    validatingBtn: 'Validating all 3 keys…',
+    validationFailedSummary: 'Validation blocked — fix the failing credentials: {providers}.',
+    providerLabelOpenai: 'OpenAI',
+    providerLabelNcbi: 'NCBI PubMed',
+    providerLabelHetop: 'HeTOP / CISMeF',
+    footerHintReady: 'Click "Validate" to save and automatically test all 3 credentials.',
+    footerHintMissingAi: 'Provide all 3 required credentials (OpenAI, NCBI PubMed, and HeTOP), then click "Validate".',
     enterStudioBtn: 'Open MeSHcraft Studio'
   },
   prospero: {
@@ -1803,11 +1903,12 @@ export const enDictionary: TranslationDictionary = {
   auth: {
     checkingSession: 'Checking your session…',
     loginTitle: 'Restricted to authorized users',
-    loginSubtitle: 'Sign in with Google or GitHub to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
+    loginSubtitle: 'Sign in with Google, Microsoft, or ORCID to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
     restrictedAccessNote: 'Private clinical research workspace — guest access is disabled.',
     continueWithGoogle: 'Continue with Google',
-    continueWithGithub: 'Continue with GitHub',
-    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET or GITHUB_CLIENT_ID/SECRET.',
+    continueWithMicrosoft: 'Continue with Microsoft',
+    continueWithOrcid: 'Continue with ORCID',
+    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET, or ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Unable to reach the authentication server. Check your connection and try again.',
     retryBtn: 'Retry',
     errorProviderConflict: 'An account already exists for this email via another provider ({provider}). Please sign in with that provider.',
@@ -1818,6 +1919,12 @@ export const enDictionary: TranslationDictionary = {
     pendingTitle: 'Access request pending approval',
     pendingSubtitle: 'Your account has been registered. An administrator must approve your access before MeSHcraft Studio unlocks.',
     pendingAccountLabel: 'Signed-in account',
+    pendingNoteLabel: 'Request context (optional)',
+    pendingNotePlaceholder: 'Name, institution, or thesis topic',
+    pendingNoteSaveBtn: 'Save',
+    pendingNoteSavingBtn: 'Saving…',
+    pendingNoteSaved: 'Context saved. Administrators will see it when reviewing your request.',
+    pendingNoteError: 'Unable to save your note right now.',
     checkStatusBtn: 'Check status',
     checkingStatusBtn: 'Checking…',
     rejectedTitle: 'Access request declined',
@@ -1827,7 +1934,29 @@ export const enDictionary: TranslationDictionary = {
     adminNoteLabel: 'Note',
     signOutBtn: 'Sign out',
     roleAdminBadge: 'Admin',
-    adminAccessBtn: 'Access'
+    adminAccessBtn: 'Access',
+    accountMenuItem: 'My account & linked providers',
+    accountModalTitle: 'My account',
+    accountCloseBtn: 'Close',
+    linkedAccountsTitle: 'Linked accounts',
+    linkedAccountsSubtitle: 'Link multiple sign-in providers (Google, Microsoft, ORCID) to access your account interchangeably.',
+    linkedBadge: 'Linked',
+    notLinkedBadge: 'Not linked',
+    notConfiguredBadge: 'Not configured',
+    linkBtn: 'Link',
+    unlinkBtn: 'Unlink',
+    unlinkingBtn: 'Unlinking…',
+    cannotUnlinkLastHint: 'Cannot unlink your last remaining sign-in method.',
+    linkSuccessMsg: 'Your {provider} account has been linked.',
+    linkErrorAlreadyLinked: 'This {provider} account is already linked to another MeSHcraft Studio user.',
+    linkErrorProviderAlreadyLinked: 'A {provider} account is already linked to your profile.',
+    linkErrorSessionMismatch: 'Your session changed or expired during linking. Please try again.',
+    linkErrorAuthRequired: 'You must be signed in with an approved account to link a provider.',
+    linkErrorOauthDenied: 'Linking with {provider} was cancelled.',
+    linkErrorGeneric: 'Unable to link this account right now.',
+    unlinkSuccessMsg: '{provider} account unlinked.',
+    unlinkErrorGeneric: 'Unable to unlink this provider.',
+    noEmailOrcidLabel: 'ORCID account (no email address)'
   },
   sync: {
     synced: 'Synced',
@@ -1857,6 +1986,12 @@ export const enDictionary: TranslationDictionary = {
     statusRejected: 'Declined',
     statusRevoked: 'Revoked',
     createdAtPrefix: 'Registered on',
+    lastLoginPrefix: 'Last sign-in:',
+    lastLoginNever: 'No active session',
+    reviewsCountSingular: 'review',
+    reviewsCountPlural: 'reviews',
+    requestNoteLabel: 'Request context',
+    noEmailLabel: 'No email (ORCID)',
     loadError: 'Unable to load the user list.',
     closeBtn: 'Close'
   }

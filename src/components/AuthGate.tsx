@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  CheckCircle2,
   Clock,
   Globe,
-  Lock,
   LogOut,
   RefreshCw,
   ShieldAlert,
-  Stethoscope
+  Stethoscope,
+  XCircle
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../i18n';
@@ -39,7 +40,8 @@ function formatProviderDisplayName(raw: string | null): string {
   if (!raw) return 'OAuth';
   const lower = raw.toLowerCase();
   if (lower === 'google') return 'Google';
-  if (lower === 'github') return 'GitHub';
+  if (lower === 'microsoft') return 'Microsoft';
+  if (lower === 'orcid') return 'ORCID';
   return raw;
 }
 
@@ -52,12 +54,23 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
     availableProviders,
     authLoadError,
     refreshAuth,
+    updatePendingNote,
     logout
   } = useAuth();
   const { locale, setLocale, t } = useTranslation();
   const [callbackError] = useState<CallbackErrorState | null>(() => readAndCleanCallbackErrorFromUrl());
   const [isRechecking, setIsRechecking] = useState<boolean>(false);
+  const [noteDraft, setNoteDraft] = useState<string>(() => user?.requestNote ?? '');
+  const [syncedNoteKey, setSyncedNoteKey] = useState<string>(() => `${user?.id ?? ''}::${user?.requestNote ?? ''}`);
+  const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
+  const [noteFeedback, setNoteFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const lastSyncedLocaleRef = useRef<string | null>(null);
+
+  const currentNoteKey = `${user?.id ?? ''}::${user?.requestNote ?? ''}`;
+  if (currentNoteKey !== syncedNoteKey) {
+    setSyncedNoteKey(currentNoteKey);
+    setNoteDraft(user?.requestNote ?? '');
+  }
 
   // Synchronise la langue UI depuis les préférences D1 au premier chargement authentifié
   useEffect(() => {
@@ -97,6 +110,24 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
     }
   };
 
+  const handleSavePendingNote = async () => {
+    if (isSavingNote) return;
+    setIsSavingNote(true);
+    setNoteFeedback(null);
+    try {
+      const saved = await updatePendingNote(noteDraft);
+      setNoteDraft(saved ?? '');
+      setNoteFeedback({ ok: true, message: t.auth.pendingNoteSaved });
+    } catch (err: unknown) {
+      setNoteFeedback({
+        ok: false,
+        message: err instanceof Error && err.message ? err.message : t.auth.pendingNoteError
+      });
+    } finally {
+      setIsSavingNote(false);
+    }
+  };
+
   const renderLocaleToggle = () => (
     <button
       type="button"
@@ -131,7 +162,8 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
   // 2. Utilisateur non authentifié -> écran de connexion bloquant (aucun mode invité)
   if (!authenticated || !user) {
     const showGoogle = availableProviders.includes('google');
-    const showGithub = availableProviders.includes('github');
+    const showMicrosoft = availableProviders.includes('microsoft');
+    const showOrcid = availableProviders.includes('orcid');
 
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900">
@@ -148,10 +180,6 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
         <main className="flex-1 flex items-center justify-center p-6">
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="px-6 py-6 border-b border-slate-100 bg-slate-50/60 space-y-2">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-semibold">
-                <Lock className="w-3 h-3" />
-                <span>{t.auth.restrictedAccessNote}</span>
-              </div>
               <h1 className="text-xl font-bold text-slate-900 tracking-tight">
                 {t.auth.loginTitle}
               </h1>
@@ -214,15 +242,34 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
                     </a>
                   )}
 
-                  {showGithub && (
+                  {showMicrosoft && (
                     <a
-                      href={getOAuthLoginUrl('github')}
-                      className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-2xs transition-colors"
+                      href={getOAuthLoginUrl('microsoft')}
+                      className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold shadow-2xs transition-colors"
                     >
-                      <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.82.58A12 12 0 0 0 12 .5Z" />
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 21 21" aria-hidden="true">
+                        <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                        <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                        <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                        <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
                       </svg>
-                      <span>{t.auth.continueWithGithub}</span>
+                      <span>{t.auth.continueWithMicrosoft}</span>
+                    </a>
+                  )}
+
+                  {showOrcid && (
+                    <a
+                      href={getOAuthLoginUrl('orcid')}
+                      className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold shadow-2xs transition-colors"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 256 256" aria-hidden="true">
+                        <circle cx="128" cy="128" r="128" fill="#A6CE39" />
+                        <path
+                          fill="#FFFFFF"
+                          d="M86.3 186.2H70.9V79.1h15.4v107.1zM108.9 79.1h41.6c39.6 0 57 28.3 57 53.6 0 27.5-21.5 53.6-56.8 53.6h-41.8V79.1zm15.4 93.3h24.5c34.9 0 42.9-26.5 42.9-39.7C191.7 111.2 178 93 148 93h-23.7v79.4zM78.6 56.8c-5.7 0-10.3 4.6-10.3 10.3s4.6 10.3 10.3 10.3 10.3-4.6 10.3-10.3-4.6-10.3-10.3-10.3z"
+                        />
+                      </svg>
+                      <span>{t.auth.continueWithOrcid}</span>
                     </a>
                   )}
                 </div>
@@ -263,7 +310,62 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
             <div className="px-3.5 py-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
               <div className="text-slate-500">{t.auth.pendingAccountLabel}</div>
               <div className="font-semibold text-slate-900 mt-0.5">{user.displayName}</div>
-              <div className="text-slate-600 font-mono text-[11px]">{user.email}</div>
+              <div className="text-slate-600 font-mono text-[11px]">
+                {user.email || t.auth.noEmailOrcidLabel}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="pending-request-note" className="text-xs font-medium text-slate-700">
+                  {t.auth.pendingNoteLabel}
+                </label>
+                <span
+                  className={`text-[11px] font-mono ${
+                    noteDraft.length > 300 ? 'text-rose-600 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  {noteDraft.length}/300
+                </span>
+              </div>
+              <textarea
+                id="pending-request-note"
+                rows={3}
+                maxLength={300}
+                value={noteDraft}
+                onChange={(e) => {
+                  setNoteFeedback(null);
+                  setNoteDraft(e.target.value);
+                }}
+                placeholder={t.auth.pendingNotePlaceholder}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-600 resize-none"
+              />
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={isSavingNote || noteDraft.trim().length > 300}
+                  onClick={() => void handleSavePendingNote()}
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {isSavingNote ? t.auth.pendingNoteSavingBtn : t.auth.pendingNoteSaveBtn}
+                </button>
+              </div>
+              {noteFeedback && (
+                <div
+                  className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
+                    noteFeedback.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {noteFeedback.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{noteFeedback.message}</span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">
@@ -330,7 +432,7 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
             )}
 
             <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 font-mono">
-              {user.email}
+              {user.email || user.displayName}
             </div>
 
             <button

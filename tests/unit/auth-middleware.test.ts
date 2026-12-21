@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { onRequest as apiMiddleware } from '../../functions/api/_middleware';
 import { onRequestGet as loginGet } from '../../functions/api/auth/login/[provider]';
 import { onRequestGet as callbackGet } from '../../functions/api/auth/callback/[provider]';
 import { onRequestGet as meGet } from '../../functions/api/auth/me';
+import { onRequestPatch as meNotePatch } from '../../functions/api/auth/me/note';
+import { onRequestDelete as identityDelete } from '../../functions/api/auth/identities/[provider]';
 import { onRequestPost as logoutPost } from '../../functions/api/auth/logout';
 import { onRequestPut as preferencesPut } from '../../functions/api/preferences';
 import { onRequestGet as adminUsersGet } from '../../functions/api/admin/users';
@@ -10,26 +14,36 @@ import { onRequestPost as adminStatusPost } from '../../functions/api/admin/user
 import {
   AUTH_ERROR_HEADER,
   SESSION_TTL_SECONDS,
+  base64UrlEncode,
   sha256Hex
 } from '../../functions/_shared/auth';
 import type {
   Env,
+  OAuthProvider,
   PagesFunctionData,
   UserDbRow,
   UserRole,
   UserStatus
 } from '../../functions/_shared/types';
 import {
+  computeUserInitials,
+  getOAuthLinkUrl,
+  getOAuthLoginUrl
+} from '../../src/services/authService';
+import {
   getBatchSafeModels,
   getDefaultFastModel,
   getDefaultReasoningModel
 } from '../../src/services/modelRegistry';
 
-interface OAuthRow {
-  readonly provider: string;
-  readonly provider_user_id: string;
+interface IdentityRow {
+  readonly id: string;
   readonly user_id: string;
-  readonly created_at: number;
+  readonly provider: OAuthProvider;
+  readonly provider_sub: string;
+  readonly email: string | null;
+  readonly display_name: string | null;
+  readonly created_at: string;
 }
 
 interface SessionRow {
@@ -48,19 +62,32 @@ interface AuditLogRow {
   readonly created_at: number;
 }
 
+interface MockReviewRow {
+  readonly id: string;
+  readonly user_id: string;
+}
+
 interface MockD1State {
   users: UserDbRow[];
-  oauthAccounts: OAuthRow[];
+  identities: IdentityRow[];
   sessions: SessionRow[];
   auditLogs: AuditLogRow[];
+  reviews: MockReviewRow[];
+}
+
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const header = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const body = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  return `${header}.${body}.fake_sig`;
 }
 
 function createMockD1(): { readonly db: D1Database; readonly state: MockD1State } {
   const state: MockD1State = {
     users: [],
-    oauthAccounts: [],
+    identities: [],
     sessions: [],
-    auditLogs: []
+    auditLogs: [],
+    reviews: []
   };
 
   const executeStatement = (sqlRaw: string, args: unknown[]) => {
@@ -76,18 +103,26 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: user, results: user ? [user] : [] };
     }
 
-    // SELECT oauth_accounts by provider + provider_user_id
-    if (sql.startsWith('SELECT user_id FROM oauth_accounts WHERE provider = ?1 AND provider_user_id = ?2')) {
-      const link = state.oauthAccounts.find(
-        (o) => o.provider === String(args[0]) && o.provider_user_id === String(args[1])
+    // SELECT user_identities by provider + provider_sub
+    if (sql.startsWith('SELECT') && sql.includes('FROM user_identities WHERE provider = ?1 AND provider_sub = ?2')) {
+      const link = state.identities.find(
+        (o) => o.provider === String(args[0]) && o.provider_sub === String(args[1])
       );
-      return { first: link ? { user_id: link.user_id } : null, results: link ? [{ user_id: link.user_id }] : [] };
+      return { first: link ?? null, results: link ? [link] : [] };
     }
 
-    // SELECT oauth_accounts by user_id
-    if (sql.startsWith('SELECT provider FROM oauth_accounts WHERE user_id = ?1')) {
-      const link = state.oauthAccounts.find((o) => o.user_id === String(args[0]));
-      return { first: link ? { provider: link.provider } : null, results: link ? [{ provider: link.provider }] : [] };
+    // SELECT user_identities by user_id + provider
+    if (sql.startsWith('SELECT') && sql.includes('FROM user_identities WHERE user_id = ?1 AND provider = ?2')) {
+      const link = state.identities.find(
+        (o) => o.user_id === String(args[0]) && o.provider === String(args[1])
+      );
+      return { first: link ?? null, results: link ? [link] : [] };
+    }
+
+    // SELECT user_identities by user_id
+    if (sql.startsWith('SELECT') && sql.includes('FROM user_identities WHERE user_id = ?1')) {
+      const links = state.identities.filter((o) => o.user_id === String(args[0]));
+      return { first: links[0] ?? null, results: links };
     }
 
     // SELECT users by id
@@ -97,10 +132,10 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
     }
 
     // SELECT users by email (COLLATE NOCASE)
-    if (sql.startsWith('SELECT id FROM users WHERE email = ?1')) {
+    if (sql.includes('FROM users WHERE email = ?1')) {
       const target = String(args[0]).toLowerCase();
-      const user = state.users.find((u) => u.email.toLowerCase() === target);
-      return { first: user ? { id: user.id } : null, results: user ? [{ id: user.id }] : [] };
+      const user = state.users.find((u) => u.email !== null && u.email.toLowerCase() === target) ?? null;
+      return { first: user, results: user ? [user] : [] };
     }
 
     // COUNT active admins
@@ -109,27 +144,46 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: { cnt }, results: [{ cnt }] };
     }
 
+    // COUNT pending users (pour badge admin GET /api/auth/me)
+    if (sql.startsWith("SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'")) {
+      const cnt = state.users.filter((u) => u.status === 'pending').length;
+      return { first: { cnt }, results: [{ cnt }] };
+    }
+
     // Admin list users
-    if (sql.includes('FROM users u LEFT JOIN oauth_accounts o')) {
+    if (sql.includes('FROM users u LEFT JOIN user_identities i')) {
       const orderRank = (s: UserStatus) => (s === 'pending' ? 0 : s === 'approved' ? 1 : s === 'rejected' ? 2 : 3);
       const rows = [...state.users]
         .sort((a, b) => orderRank(a.status) - orderRank(b.status) || b.created_at - a.created_at)
-        .map((u) => ({
-          id: u.id,
-          email: u.email,
-          display_name: u.display_name,
-          role: u.role,
-          status: u.status,
-          status_note: u.status_note,
-          approved_at: u.approved_at,
-          revoked_at: u.revoked_at,
-          created_at: u.created_at,
-          updated_at: u.updated_at,
-          providers_csv: state.oauthAccounts
-            .filter((o) => o.user_id === u.id)
-            .map((o) => o.provider)
-            .join(',') || null
-        }));
+        .map((u) => {
+          const userSessions = state.sessions.filter((s) => s.user_id === u.id);
+          const lastLoginAt =
+            userSessions.length > 0
+              ? Math.max(...userSessions.map((s) => s.created_at))
+              : null;
+          const reviewsCount = state.reviews.filter(
+            (r) => r.user_id === u.id && r.id !== '__active_draft__'
+          ).length;
+          return {
+            id: u.id,
+            email: u.email,
+            display_name: u.display_name,
+            role: u.role,
+            status: u.status,
+            status_note: u.status_note,
+            request_note: u.request_note ?? null,
+            approved_at: u.approved_at,
+            revoked_at: u.revoked_at,
+            created_at: u.created_at,
+            updated_at: u.updated_at,
+            providers_csv: state.identities
+              .filter((o) => o.user_id === u.id)
+              .map((o) => o.provider)
+              .join(',') || null,
+            last_login_at: lastLoginAt,
+            reviews_count: reviewsCount
+          };
+        });
       return { first: rows[0] ?? null, results: rows };
     }
 
@@ -138,7 +192,7 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       const [id, email, displayName, role, status, approvedAt, now] = args;
       state.users.push({
         id: String(id),
-        email: String(email).toLowerCase(),
+        email: email === null || email === undefined ? null : String(email).toLowerCase(),
         display_name: String(displayName),
         role: role as UserRole,
         status: status as UserStatus,
@@ -156,15 +210,37 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: null, results: [] };
     }
 
-    // INSERT INTO oauth_accounts
-    if (sql.startsWith('INSERT INTO oauth_accounts')) {
-      const [provider, providerUserId, userId, now] = args;
-      state.oauthAccounts.push({
-        provider: String(provider),
-        provider_user_id: String(providerUserId),
+    // INSERT INTO user_identities
+    if (sql.startsWith('INSERT INTO user_identities')) {
+      const [id, userId, provider, providerSub, email, displayName, createdAt] = args;
+      state.identities.push({
+        id: String(id),
         user_id: String(userId),
-        created_at: Number(now)
+        provider: provider as OAuthProvider,
+        provider_sub: String(providerSub),
+        email: email === null || email === undefined ? null : String(email).toLowerCase(),
+        display_name: displayName === null || displayName === undefined ? null : String(displayName),
+        created_at: String(createdAt)
       });
+      return { first: null, results: [] };
+    }
+
+    // DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2
+    if (sql.startsWith('DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2')) {
+      const uid = String(args[0]);
+      const prov = String(args[1]);
+      state.identities = state.identities.filter((i) => !(i.user_id === uid && i.provider === prov));
+      return { first: null, results: [] };
+    }
+
+    // UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3 AND email IS NULL
+    if (sql.startsWith('UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3 AND email IS NULL')) {
+      const [email, now, uid] = args;
+      state.users = state.users.map((u) =>
+        u.id === String(uid) && u.email === null
+          ? { ...u, email: String(email).toLowerCase(), updated_at: Number(now) }
+          : u
+      );
       return { first: null, results: [] };
     }
 
@@ -268,6 +344,21 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: null, results: [] };
     }
 
+    // UPDATE users request_note (pending only)
+    if (sql.includes('SET request_note = ?1, updated_at = ?2 WHERE id = ?3')) {
+      const [note, now, uid] = args;
+      state.users = state.users.map((u) =>
+        u.id === String(uid) && u.status === 'pending'
+          ? {
+              ...u,
+              request_note: note === null ? null : String(note),
+              updated_at: Number(now)
+            }
+          : u
+      );
+      return { first: null, results: [] };
+    }
+
     // INSERT INTO admin_audit_log
     if (sql.startsWith('INSERT INTO admin_audit_log')) {
       const [id, adminUserId, targetUserId, action, note, createdAt] = args;
@@ -332,8 +423,10 @@ function makeEnv(db?: D1Database, overrides?: Partial<Env>): Env {
     ADMIN_EMAILS: 'owner@chu.fr, supervisor@chu.fr',
     GOOGLE_CLIENT_ID: 'google-client-id',
     GOOGLE_CLIENT_SECRET: 'google-client-secret',
-    GITHUB_CLIENT_ID: 'github-client-id',
-    GITHUB_CLIENT_SECRET: 'github-client-secret',
+    MICROSOFT_CLIENT_ID: 'microsoft-client-id',
+    MICROSOFT_CLIENT_SECRET: 'microsoft-client-secret',
+    ORCID_CLIENT_ID: 'orcid-client-id',
+    ORCID_CLIENT_SECRET: 'orcid-client-secret',
     ...overrides
   };
 }
@@ -342,20 +435,22 @@ async function seedUserWithSession(
   state: MockD1State,
   opts: {
     readonly id: string;
-    readonly email: string;
+    readonly email: string | null;
     readonly role: UserRole;
     readonly status: UserStatus;
-    readonly provider?: 'google' | 'github';
+    readonly provider?: OAuthProvider;
+    readonly providerSub?: string;
     readonly rawToken?: string;
   }
 ): Promise<string> {
   const now = Date.now();
   const token = opts.rawToken ?? `tok_${opts.id}_${'x'.repeat(24)}`;
   const hash = await sha256Hex(token);
+  const displayName = opts.email ? opts.email.split('@')[0] : `ORCID ${opts.id}`;
   state.users.push({
     id: opts.id,
-    email: opts.email.toLowerCase(),
-    display_name: opts.email.split('@')[0],
+    email: opts.email ? opts.email.toLowerCase() : null,
+    display_name: displayName,
     role: opts.role,
     status: opts.status,
     approved_by: opts.status === 'approved' ? 'root' : null,
@@ -369,11 +464,14 @@ async function seedUserWithSession(
     created_at: now,
     updated_at: now
   });
-  state.oauthAccounts.push({
-    provider: opts.provider ?? 'google',
-    provider_user_id: `sub_${opts.id}`,
+  state.identities.push({
+    id: `id_${opts.id}_${opts.provider ?? 'google'}`,
     user_id: opts.id,
-    created_at: now
+    provider: opts.provider ?? 'google',
+    provider_sub: opts.providerSub ?? `sub_${opts.id}`,
+    email: opts.email ? opts.email.toLowerCase() : null,
+    display_name: displayName,
+    created_at: new Date(now).toISOString()
   });
   state.sessions.push({
     id_hash: hash,
@@ -573,7 +671,7 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
     });
   });
 
-  describe('2. Callback OAuth2 PKCE (Google & GitHub) : sécurité, collisions & bootstrap ADMIN_EMAILS', () => {
+  describe('2. Callback OAuth2 PKCE (Google, Microsoft & ORCID) : sécurité, fusion vérifiée & bootstrap ADMIN_EMAILS', () => {
     it('rejette un state/PKCE invalide ou absent et efface le cookie OAuth temporaire', async () => {
       const { db } = createMockD1();
       const env = makeEnv(db);
@@ -593,11 +691,10 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
     });
 
-    it('rejette un email non vérifié (Google email_verified=false et GitHub sans primary+verified)', async () => {
+    it('rejette un email Google non vérifié (email_verified=false) sans créer de compte', async () => {
       const { db, state } = createMockD1();
       const env = makeEnv(db);
 
-      // 1. Démarrage login Google pour obtenir un vrai couple state + cookie PKCE
       const loginRes = await loginGet({
         request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
         env,
@@ -636,54 +733,13 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(cbRes.status).toBe(302);
       expect(cbRes.headers.get('Location')).toBe('https://meshcraft.pages.dev/?auth_error=unverified_email');
       expect(state.users).toHaveLength(0);
-
-      // 2. Même vérification sur GitHub : aucun email { primary: true, verified: true } dans /user/emails
-      const ghLoginRes = await loginGet({
-        request: new Request('https://meshcraft.pages.dev/api/auth/login/github', { method: 'GET' }),
-        env,
-        params: { provider: 'github' },
-        data: {}
-      } as never);
-      const ghState = new URL(ghLoginRes.headers.get('Location')!).searchParams.get('state')!;
-      const ghCookiePair = extractSetCookiePair(ghLoginRes.headers.get('Set-Cookie'));
-
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.includes('github.com/login/oauth/access_token')) {
-            return new Response(JSON.stringify({ access_token: 'gh_tok_unverified' }), { status: 200 });
-          }
-          if (url.endsWith('/user')) {
-            return new Response(JSON.stringify({ id: 4242, login: 'unverified_gh' }), { status: 200 });
-          }
-          return new Response(
-            JSON.stringify([{ email: 'unverified@gh.example', primary: true, verified: false }]),
-            { status: 200 }
-          );
-        })
-      );
-
-      const ghCbRes = await callbackGet({
-        request: new Request(
-          `https://meshcraft.pages.dev/api/auth/callback/github?code=ghcode&state=${encodeURIComponent(ghState)}`,
-          { method: 'GET', headers: { Cookie: ghCookiePair } }
-        ),
-        env,
-        params: { provider: 'github' },
-        data: {}
-      } as never);
-
-      expect(ghCbRes.status).toBe(302);
-      expect(ghCbRes.headers.get('Location')).toBe('https://meshcraft.pages.dev/?auth_error=unverified_email');
-      expect(state.users).toHaveLength(0);
     });
 
-    it('bootstrappe automatiquement ADMIN_EMAILS en admin/approved et bloque toute collision email multi-providers sans fusion', async () => {
+    it('bootstrappe ADMIN_EMAILS en admin/approved, refuse la fusion Microsoft sans email vérifié, puis fusionne sur email_verified=true', async () => {
       const { db, state } = createMockD1();
       const env = makeEnv(db);
 
-      // 1. Connexion Google avec un email de ADMIN_EMAILS (en majuscules pour tester la normalisation)
+      // 1. Connexion Google avec un email de ADMIN_EMAILS
       const gLogin = await loginGet({
         request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
         env,
@@ -693,6 +749,7 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       const gState = new URL(gLogin.headers.get('Location')!).searchParams.get('state')!;
       const gCookie = extractSetCookiePair(gLogin.headers.get('Set-Cookie'));
 
+      let microsoftEmailVerified = false;
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL) => {
@@ -711,15 +768,17 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
               { status: 200 }
             );
           }
-          if (url.includes('github.com/login/oauth/access_token')) {
-            return new Response(JSON.stringify({ access_token: 'gh_tok' }), { status: 200 });
-          }
-          if (url.endsWith('/user')) {
-            return new Response(JSON.stringify({ id: 99901, name: 'Dr Owner GH' }), { status: 200 });
-          }
-          if (url.endsWith('/user/emails')) {
+          if (url.includes('login.microsoftonline.com/common/oauth2/v2.0/token')) {
             return new Response(
-              JSON.stringify([{ email: 'owner@chu.fr', primary: true, verified: true }]),
+              JSON.stringify({
+                access_token: 'ms_tok',
+                id_token: makeFakeJwt({
+                  sub: 'ms-sub-owner-1',
+                  email: 'owner@chu.fr',
+                  name: 'Dr Owner MS',
+                  email_verified: microsoftEmailVerified
+                })
+              }),
               { status: 200 }
             );
           }
@@ -743,35 +802,66 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(state.users[0].email).toBe('owner@chu.fr');
       expect(state.users[0].role).toBe('admin');
       expect(state.users[0].status).toBe('approved');
-      expect(state.sessions).toHaveLength(1);
+      expect(state.identities).toHaveLength(1);
+      expect(state.identities[0].provider).toBe('google');
 
-      // 2. Tentative GitHub avec le MÊME email -> collision bloquée, zéro fusion
-      const ghLogin = await loginGet({
-        request: new Request('https://meshcraft.pages.dev/api/auth/login/github', { method: 'GET' }),
+      // 2. Tentative Microsoft avec le MÊME email mais email_verified=false -> fusion refusée
+      const msLogin1 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/microsoft', { method: 'GET' }),
         env,
-        params: { provider: 'github' },
+        params: { provider: 'microsoft' },
         data: {}
       } as never);
-      const ghState = new URL(ghLogin.headers.get('Location')!).searchParams.get('state')!;
-      const ghCookie = extractSetCookiePair(ghLogin.headers.get('Set-Cookie'));
+      const msAuthUrl1 = new URL(msLogin1.headers.get('Location')!);
+      expect(msAuthUrl1.origin + msAuthUrl1.pathname).toBe(
+        'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
+      );
+      expect(msAuthUrl1.searchParams.get('scope')).toBe('openid profile email');
+      const msState1 = msAuthUrl1.searchParams.get('state')!;
+      const msCookie1 = extractSetCookiePair(msLogin1.headers.get('Set-Cookie'));
 
-      const ghCb = await callbackGet({
+      const msCb1 = await callbackGet({
         request: new Request(
-          `https://meshcraft.pages.dev/api/auth/callback/github?code=c2&state=${encodeURIComponent(ghState)}`,
-          { method: 'GET', headers: { Cookie: ghCookie } }
+          `https://meshcraft.pages.dev/api/auth/callback/microsoft?code=c2&state=${encodeURIComponent(msState1)}`,
+          { method: 'GET', headers: { Cookie: msCookie1 } }
         ),
         env,
-        params: { provider: 'github' },
+        params: { provider: 'microsoft' },
         data: {}
       } as never);
 
-      expect(ghCb.status).toBe(302);
-      expect(ghCb.headers.get('Location')).toBe(
-        'https://meshcraft.pages.dev/?auth_error=provider_conflict&expected=google'
-      );
+      expect(msCb1.status).toBe(302);
+      expect(msCb1.headers.get('Location')).toBe('https://meshcraft.pages.dev/?auth_error=unverified_email');
       expect(state.users).toHaveLength(1);
-      expect(state.oauthAccounts).toHaveLength(1);
-      expect(state.oauthAccounts[0].provider).toBe('google');
+      expect(state.identities).toHaveLength(1);
+
+      // 3. Connexion Microsoft avec email_verified=true -> rattachement automatique au compte existant
+      microsoftEmailVerified = true;
+      const msLogin2 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/microsoft', { method: 'GET' }),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+      const msState2 = new URL(msLogin2.headers.get('Location')!).searchParams.get('state')!;
+      const msCookie2 = extractSetCookiePair(msLogin2.headers.get('Set-Cookie'));
+
+      const msCb2 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/microsoft?code=c3&state=${encodeURIComponent(msState2)}`,
+          { method: 'GET', headers: { Cookie: msCookie2 } }
+        ),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+
+      expect(msCb2.status).toBe(302);
+      expect(msCb2.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
+      expect(state.users).toHaveLength(1);
+      expect(state.identities).toHaveLength(2);
+      expect(state.identities.map((i) => i.provider).sort()).toEqual(['google', 'microsoft']);
+      expect(state.identities.every((i) => i.user_id === state.users[0].id)).toBe(true);
     });
   });
 
@@ -1002,6 +1092,510 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         (ctx) => preferencesPut(ctx as never)
       );
       expect(badLocaleRes.status).toBe(400);
+    });
+  });
+
+  describe('8. Lot 4a — pendingUsersCount, PATCH /api/auth/me/note & enrichissement GET /api/admin/users', () => {
+    it('GET /api/auth/me expose pendingUsersCount uniquement pour role === admin (absent pour user standard)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-me',
+        email: 'admin1@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      const userToken = await seedUserWithSession(state, {
+        id: 'user-me',
+        email: 'user@chu.fr',
+        role: 'user',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'pend-1',
+        email: 'interne1@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'pend-2',
+        email: 'interne2@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+
+      const adminRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${adminToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(adminRes.status).toBe(200);
+      const adminJson = (await adminRes.json()) as { pendingUsersCount?: number };
+      expect(adminJson.pendingUsersCount).toBe(2);
+
+      const userRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${userToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(userRes.status).toBe(200);
+      const userJson = (await userRes.json()) as Record<string, unknown>;
+      expect('pendingUsersCount' in userJson).toBe(false);
+    });
+
+    it('PATCH /api/auth/me/note autorise uniquement les comptes pending, trimme, efface sur chaîne vide et rejette > 300 car.', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const pendingToken = await seedUserWithSession(state, {
+        id: 'u-pend-note',
+        email: 'these@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      const approvedToken = await seedUserWithSession(state, {
+        id: 'u-app-note',
+        email: 'doc@chu.fr',
+        role: 'user',
+        status: 'approved'
+      });
+
+      // 1. Succès sur pending avec trim
+      const okRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: '   Dr. Martin · CHU Rouen · Thèse cardiologie   ' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = (await okRes.json()) as { ok: boolean; requestNote: string | null };
+      expect(okJson.ok).toBe(true);
+      expect(okJson.requestNote).toBe('Dr. Martin · CHU Rouen · Thèse cardiologie');
+
+      // Vérifie que GET /api/auth/me retourne bien requestNote pré-remplie
+      const meAfter = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${pendingToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      const meAfterJson = (await meAfter.json()) as { user: { requestNote: string | null } };
+      expect(meAfterJson.user.requestNote).toBe('Dr. Martin · CHU Rouen · Thèse cardiologie');
+
+      // 2. Rejet > 300 caractères -> 400
+      const tooLongRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: 'A'.repeat(301) })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(tooLongRes.status).toBe(400);
+
+      // 3. Chaîne vide autorisée -> efface la note (null)
+      const clearRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: '   ' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(clearRes.status).toBe(200);
+      expect(((await clearRes.json()) as { requestNote: string | null }).requestNote).toBeNull();
+
+      // 4. Compte non-pending (approved) -> 403
+      const approvedRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${approvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: 'Should be refused' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(approvedRes.status).toBe(403);
+    });
+
+    it('GET /api/admin/users retourne request_note, last_login_at et reviews_count (hors __active_draft__)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-list',
+        email: 'admin1@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-rich',
+        email: 'interne@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      state.users = state.users.map((u) =>
+        u.id === 'u-rich' ? { ...u, request_note: 'Interne DES Médecine Interne · CHU Lille' } : u
+      );
+      state.reviews.push(
+        { id: 'rev-1', user_id: 'admin-list' },
+        { id: 'rev-2', user_id: 'admin-list' },
+        { id: '__active_draft__', user_id: 'admin-list' }
+      );
+
+      const res = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/admin/users', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${adminToken}` }
+        }),
+        env,
+        (ctx) => adminUsersGet(ctx as never)
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        pendingCount: number;
+        users: Array<{
+          id: string;
+          request_note: string | null;
+          last_login_at: number | null;
+          reviews_count: number;
+        }>;
+      };
+      expect(body.pendingCount).toBe(1);
+
+      const pendingUser = body.users.find((u) => u.id === 'u-rich');
+      expect(pendingUser?.request_note).toBe('Interne DES Médecine Interne · CHU Lille');
+      expect(typeof pendingUser?.last_login_at).toBe('number');
+      expect(pendingUser?.reviews_count).toBe(0);
+
+      const adminUser = body.users.find((u) => u.id === 'admin-list');
+      expect(adminUser?.request_note).toBeNull();
+      expect(typeof adminUser?.last_login_at).toBe('number');
+      expect(adminUser?.reviews_count).toBe(2);
+    });
+  });
+
+  describe('9. Lot 4b — Migration 0005, ORCID sans email, intent=link & DELETE /api/auth/identities/:provider', () => {
+    it('vérifie le contrat SQL de migrations/0005_multi_oauth_identities.sql (email nullable, backfill Google -> user_identities, sauvegarde tables enfants)', () => {
+      const sql = readFileSync(
+        resolve(process.cwd(), 'migrations/0005_multi_oauth_identities.sql'),
+        'utf-8'
+      );
+      expect(sql).toContain('CREATE TABLE IF NOT EXISTS user_identities');
+      expect(sql).toContain("CHECK (provider IN ('google', 'microsoft', 'orcid'))");
+      expect(sql).toContain('UNIQUE (provider, provider_sub)');
+      expect(sql).toContain('email TEXT UNIQUE COLLATE NOCASE');
+      expect(sql).not.toMatch(/CREATE TABLE users_new[\s\S]*email TEXT NOT NULL/i);
+      expect(sql).toContain('CREATE TABLE _bak_sessions AS SELECT * FROM sessions');
+      expect(sql).toContain('CREATE TABLE _bak_reviews AS SELECT * FROM reviews');
+      expect(sql).toContain('INSERT OR IGNORE INTO user_identities');
+      expect(sql).toContain('FROM oauth_accounts o');
+
+      expect(getOAuthLoginUrl('orcid')).toBe('/api/auth/login/orcid');
+      expect(getOAuthLinkUrl('microsoft')).toBe('/api/auth/login/microsoft?intent=link');
+      expect(computeUserInitials('Dr Marie Curie', null)).toBe('DC');
+    });
+
+    it('crée un compte pending via ORCID sans email, expose identities dans /api/auth/me et reconnecte sur le même user_id', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const loginRes = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      expect(loginRes.status).toBe(302);
+      const authUrl = new URL(loginRes.headers.get('Location')!);
+      expect(authUrl.origin + authUrl.pathname).toBe('https://orcid.org/oauth/authorize');
+      expect(authUrl.searchParams.get('scope')).toBe('/authenticate');
+      expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+      const stateParam = authUrl.searchParams.get('state')!;
+      const oauthCookie = extractSetCookiePair(loginRes.headers.get('Set-Cookie'));
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({
+                access_token: 'orcid_tok',
+                token_type: 'bearer',
+                orcid: '0000-0002-1825-0097',
+                name: 'Dr Marie Curie'
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      const cbRes = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=or1&state=${encodeURIComponent(stateParam)}`,
+          { method: 'GET', headers: { Cookie: oauthCookie } }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+
+      expect(cbRes.status).toBe(302);
+      expect(cbRes.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
+      expect(state.users).toHaveLength(1);
+      expect(state.users[0].email).toBeNull();
+      expect(state.users[0].status).toBe('pending');
+      expect(state.users[0].role).toBe('user');
+      expect(state.users[0].display_name).toBe('Dr Marie Curie');
+      expect(state.identities).toHaveLength(1);
+      expect(state.identities[0]).toMatchObject({
+        provider: 'orcid',
+        provider_sub: '0000-0002-1825-0097',
+        email: null,
+        display_name: 'Dr Marie Curie'
+      });
+
+      // Vérifie GET /api/auth/me avec la session créée
+      const setCookies = cbRes.headers.getSetCookie ? cbRes.headers.getSetCookie() : [];
+      const sessionCookiePair =
+        setCookies.find((c) => c.startsWith('__Host-mc_session='))?.split(';')[0] || '';
+      expect(sessionCookiePair).toContain('__Host-mc_session=');
+
+      const meRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: sessionCookiePair }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as {
+        authenticated: boolean;
+        availableProviders: string[];
+        user: { email: string | null; status: string };
+        identities: Array<{ provider: string; email: string | null; displayName: string | null }>;
+      };
+      expect(meJson.authenticated).toBe(true);
+      expect(meJson.availableProviders).toEqual(['google', 'microsoft', 'orcid']);
+      expect(meJson.user.email).toBeNull();
+      expect(meJson.user.status).toBe('pending');
+      expect(meJson.identities).toHaveLength(1);
+      expect(meJson.identities[0]).toMatchObject({
+        provider: 'orcid',
+        email: null,
+        displayName: 'Dr Marie Curie'
+      });
+    });
+
+    it('gère intent=link (succès, refus si identité déjà prise par un autre compte, refus si non approuvé) et DELETE /api/auth/identities/:provider (anti-lockout)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const tokenA = await seedUserWithSession(state, {
+        id: 'user-a',
+        email: 'alice@chu.fr',
+        role: 'user',
+        status: 'approved',
+        provider: 'google',
+        providerSub: 'g-alice'
+      });
+      const tokenB = await seedUserWithSession(state, {
+        id: 'user-b',
+        email: 'bob@chu.fr',
+        role: 'user',
+        status: 'approved',
+        provider: 'google',
+        providerSub: 'g-bob'
+      });
+      const tokenPending = await seedUserWithSession(state, {
+        id: 'user-pend',
+        email: 'pend@chu.fr',
+        role: 'user',
+        status: 'pending',
+        provider: 'google',
+        providerSub: 'g-pend'
+      });
+
+      // 1. Compte pending ne peut pas initier intent=link
+      const pendLinkRes = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid?intent=link', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenPending}` }
+        }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      expect(pendLinkRes.status).toBe(302);
+      expect(pendLinkRes.headers.get('Location')).toBe(
+        'https://meshcraft.pages.dev/?link_error=auth_required&provider=orcid'
+      );
+
+      // 2. Utilisateur A approuvé lie son ORCID avec succès
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input) === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({
+                access_token: 'orcid_tok_alice',
+                orcid: '0000-0001-9999-8888',
+                name: 'Dr Alice'
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${String(input)}`);
+        })
+      );
+
+      const linkStartA = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid?intent=link', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const linkStateA = new URL(linkStartA.headers.get('Location')!).searchParams.get('state')!;
+      const linkCookieA = extractSetCookiePair(linkStartA.headers.get('Set-Cookie'));
+
+      const linkCbA = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c-link-a&state=${encodeURIComponent(linkStateA)}`,
+          {
+            method: 'GET',
+            headers: { Cookie: `__Host-mc_session=${tokenA}; ${linkCookieA}` }
+          }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+
+      expect(linkCbA.status).toBe(302);
+      expect(linkCbA.headers.get('Location')).toBe('https://meshcraft.pages.dev/?linked=orcid');
+      expect(state.identities.filter((i) => i.user_id === 'user-a').map((i) => i.provider).sort()).toEqual([
+        'google',
+        'orcid'
+      ]);
+
+      // 3. Utilisateur B tente de lier le MÊME ORCID -> refus propre (zéro fusion silencieuse)
+      const linkStartB = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid?intent=link', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenB}` }
+        }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const linkStateB = new URL(linkStartB.headers.get('Location')!).searchParams.get('state')!;
+      const linkCookieB = extractSetCookiePair(linkStartB.headers.get('Set-Cookie'));
+
+      const linkCbB = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c-link-b&state=${encodeURIComponent(linkStateB)}`,
+          {
+            method: 'GET',
+            headers: { Cookie: `__Host-mc_session=${tokenB}; ${linkCookieB}` }
+          }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+
+      expect(linkCbB.status).toBe(302);
+      expect(linkCbB.headers.get('Location')).toBe(
+        'https://meshcraft.pages.dev/?link_error=identity_already_linked&provider=orcid'
+      );
+      expect(state.identities.filter((i) => i.user_id === 'user-b').map((i) => i.provider)).toEqual(['google']);
+
+      // 4. DELETE /api/auth/identities/orcid par user A (qui a 2 identités) -> 200 OK
+      const unlinkOk = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/identities/orcid', {
+          method: 'DELETE',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        }),
+        env,
+        (ctx) => identityDelete(ctx as never),
+        { provider: 'orcid' }
+      );
+      expect(unlinkOk.status).toBe(200);
+      const unlinkOkJson = (await unlinkOk.json()) as { ok: boolean; identities: Array<{ provider: string }> };
+      expect(unlinkOkJson.ok).toBe(true);
+      expect(unlinkOkJson.identities.map((i) => i.provider)).toEqual(['google']);
+
+      // 5. DELETE /api/auth/identities/google par user A (dernière identité restante) -> 400 cannot_unlink_last_identity
+      const unlinkLast = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/identities/google', {
+          method: 'DELETE',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        }),
+        env,
+        (ctx) => identityDelete(ctx as never),
+        { provider: 'google' }
+      );
+      expect(unlinkLast.status).toBe(400);
+      expect(((await unlinkLast.json()) as { error: string }).error).toBe('cannot_unlink_last_identity');
+      expect(state.identities.filter((i) => i.user_id === 'user-a')).toHaveLength(1);
+
+      // 6. Providers non configurés masqués dans availableProviders
+      const googleOnlyEnv = makeEnv(db, {
+        MICROSOFT_CLIENT_ID: undefined,
+        MICROSOFT_CLIENT_SECRET: undefined,
+        ORCID_CLIENT_ID: undefined,
+        ORCID_CLIENT_SECRET: undefined
+      });
+      const mePublic = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', { method: 'GET' }),
+        googleOnlyEnv,
+        (ctx) => meGet(ctx as never)
+      );
+      const mePublicJson = (await mePublic.json()) as { availableProviders: string[] };
+      expect(mePublicJson.availableProviders).toEqual(['google']);
     });
   });
 });

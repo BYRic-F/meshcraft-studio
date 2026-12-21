@@ -11,9 +11,12 @@ import {
   fetchAuthMe,
   logoutSession,
   registerAuthInvalidationListener,
+  unlinkProviderIdentityRequest,
+  updatePendingRequestNote,
   updateUserPreferences,
   type AuthUser,
   type OAuthProvider,
+  type UserIdentity,
   type UserPreferences
 } from '../services/authService';
 import { clearAllCredentials, getAiConfig, saveAiConfig } from '../services/aiConfigService';
@@ -26,16 +29,52 @@ import {
   type SecretsStatusMap
 } from '../services/secretsService';
 
+export interface LinkCallbackNotice {
+  readonly ok: boolean;
+  readonly provider: string | null;
+  readonly code: string;
+}
+
+function readAndCleanLinkCallbackFromUrl(): LinkCallbackNotice | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const linkedProvider = url.searchParams.get('linked')?.trim() || '';
+    const linkError = url.searchParams.get('link_error')?.trim() || '';
+    const errorProvider = url.searchParams.get('provider')?.trim() || null;
+    if (!linkedProvider && !linkError) return null;
+    url.searchParams.delete('linked');
+    url.searchParams.delete('link_error');
+    url.searchParams.delete('provider');
+    const cleanSearch = url.searchParams.toString();
+    const cleanUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    if (linkedProvider) {
+      return { ok: true, provider: linkedProvider, code: 'linked' };
+    }
+    return { ok: false, provider: errorProvider, code: linkError };
+  } catch {
+    return null;
+  }
+}
+
 export interface AuthContextValue {
   readonly loading: boolean;
   readonly authenticated: boolean;
   readonly user: AuthUser | null;
+  readonly identities: readonly UserIdentity[];
   readonly preferences: UserPreferences | null;
   readonly secretsStatus: SecretsStatusMap | null;
+  readonly pendingUsersCount: number;
   readonly availableProviders: readonly OAuthProvider[];
   readonly authLoadError: boolean;
+  readonly linkCallbackNotice: LinkCallbackNotice | null;
+  readonly clearLinkCallbackNotice: () => void;
   readonly refreshAuth: () => Promise<void>;
   readonly refreshSecretsStatus: () => Promise<SecretsStatusMap | null>;
+  readonly setPendingUsersCount: (count: number) => void;
+  readonly updatePendingNote: (note: string) => Promise<string | null>;
+  readonly unlinkIdentity: (provider: OAuthProvider) => Promise<readonly UserIdentity[]>;
   readonly logout: () => Promise<void>;
   readonly updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences | null>;
 }
@@ -44,12 +83,19 @@ const AuthContext = createContext<AuthContextValue>({
   loading: true,
   authenticated: false,
   user: null,
+  identities: [],
   preferences: null,
   secretsStatus: null,
+  pendingUsersCount: 0,
   availableProviders: [],
   authLoadError: false,
+  linkCallbackNotice: null,
+  clearLinkCallbackNotice: () => {},
   refreshAuth: async () => {},
   refreshSecretsStatus: async () => null,
+  setPendingUsersCount: () => {},
+  updatePendingNote: async () => null,
+  unlinkIdentity: async () => [],
   logout: async () => {},
   updatePreferences: async () => null
 });
@@ -58,11 +104,20 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [authenticated, setAuthenticated] = useState<boolean>(false);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [identities, setIdentities] = useState<readonly UserIdentity[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [secretsStatus, setSecretsStatus] = useState<SecretsStatusMap | null>(null);
+  const [pendingUsersCount, setPendingUsersCount] = useState<number>(0);
   const [availableProviders, setAvailableProviders] = useState<readonly OAuthProvider[]>([]);
   const [authLoadError, setAuthLoadError] = useState<boolean>(false);
+  const [linkCallbackNotice, setLinkCallbackNotice] = useState<LinkCallbackNotice | null>(() =>
+    readAndCleanLinkCallbackFromUrl()
+  );
   const isMountedRef = useRef<boolean>(true);
+
+  const clearLinkCallbackNotice = useCallback(() => {
+    setLinkCallbackNotice(null);
+  }, []);
 
   const refreshSecretsStatus = useCallback(async (): Promise<SecretsStatusMap | null> => {
     try {
@@ -83,6 +138,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (me.authenticated && me.user) {
         setAuthenticated(true);
         setUser(me.user);
+        setIdentities(me.identities ?? []);
+        setPendingUsersCount(
+          me.user.role === 'admin' && typeof me.pendingUsersCount === 'number'
+            ? me.pendingUsersCount
+            : 0
+        );
         const prefs = me.preferences ?? { locale: 'fr', fastModel: null, reasoningModel: null };
         setPreferences(prefs);
         if (me.user.status === 'approved') {
@@ -104,7 +165,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       } else {
         setAuthenticated(false);
         setUser(null);
+        setIdentities([]);
         setPreferences(null);
+        setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         void purgeLocalReviewDatabases();
@@ -124,6 +187,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!isMountedRef.current) return;
       setAuthenticated(false);
       setUser(null);
+      setIdentities([]);
       setPreferences(null);
       resetCachedSecretsStatus();
       setSecretsStatus(null);
@@ -156,7 +220,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (!active || !isMountedRef.current) return;
         setAuthenticated(false);
         setUser(null);
+        setIdentities([]);
         setPreferences(null);
+        setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         setAuthLoadError(true);
@@ -191,10 +257,32 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (isMountedRef.current) {
         setAuthenticated(false);
         setUser(null);
+        setIdentities([]);
         setPreferences(null);
+        setPendingUsersCount(0);
         setSecretsStatus(null);
+        setLinkCallbackNotice(null);
       }
     }
+  }, []);
+
+  const unlinkIdentity = useCallback(
+    async (provider: OAuthProvider): Promise<readonly UserIdentity[]> => {
+      const updated = await unlinkProviderIdentityRequest(provider);
+      if (isMountedRef.current) {
+        setIdentities(updated);
+      }
+      return updated;
+    },
+    []
+  );
+
+  const updatePendingNote = useCallback(async (note: string): Promise<string | null> => {
+    const saved = await updatePendingRequestNote(note);
+    if (isMountedRef.current) {
+      setUser((prev) => (prev ? { ...prev, requestNote: saved } : prev));
+    }
+    return saved;
   }, []);
 
   const updatePreferences = useCallback(
@@ -221,12 +309,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         loading,
         authenticated,
         user,
+        identities,
         preferences,
         secretsStatus,
+        pendingUsersCount,
         availableProviders,
         authLoadError,
+        linkCallbackNotice,
+        clearLinkCallbackNotice,
         refreshAuth,
         refreshSecretsStatus,
+        setPendingUsersCount,
+        updatePendingNote,
+        unlinkIdentity,
         logout,
         updatePreferences
       }}

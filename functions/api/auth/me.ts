@@ -1,8 +1,9 @@
 /**
- * État d'authentification et préférences de l'utilisateur courant (`GET /api/auth/me`).
+ * État d'authentification, identités liées et préférences de l'utilisateur courant (`GET /api/auth/me`).
+ * Expose `pendingUsersCount` exclusivement aux administrateurs (`role === 'admin'`).
  */
 
-import { getAvailableOAuthProviders, jsonResponse } from '../../_shared/auth';
+import { getAvailableOAuthProviders, jsonResponse, listUserIdentities } from '../../_shared/auth';
 import type { Env, PagesFunctionData } from '../../_shared/types';
 
 export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async (context) => {
@@ -17,6 +18,16 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
     });
   }
 
+  const identities = env.DB ? await listUserIdentities(env.DB, user.id) : [];
+
+  let pendingUsersCount: number | undefined;
+  if (user.role === 'admin' && env.DB) {
+    const countRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'`
+    ).first<{ readonly cnt: number }>();
+    pendingUsersCount = Number(countRow?.cnt ?? 0);
+  }
+
   return jsonResponse({
     authenticated: true,
     availableProviders,
@@ -26,12 +37,15 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
       displayName: user.displayName,
       role: user.role,
       status: user.status,
-      statusNote: user.statusNote
+      statusNote: user.statusNote,
+      requestNote: user.requestNote ?? null
     },
+    identities,
     preferences: {
       locale: user.locale,
       fastModel: user.fastModel,
       reasoningModel: user.reasoningModel
-    }
+    },
+    ...(pendingUsersCount !== undefined ? { pendingUsersCount } : {})
   });
 };

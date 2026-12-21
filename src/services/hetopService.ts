@@ -83,8 +83,8 @@ export function setHetopConfiguredStatus(configured: boolean): void {
   resetHetopCircuitBreaker();
   setCachedSecretsStatus({
     hetop: configured
-      ? { configured: true, hint: '••••', updatedAt: Date.now() }
-      : { configured: false, hint: null, updatedAt: null }
+      ? { configured: true, isValidated: false, validatedAt: null, hint: '••••', updatedAt: Date.now() }
+      : { configured: false, isValidated: false, validatedAt: null, hint: null, updatedAt: null }
   });
 }
 
@@ -92,7 +92,7 @@ export function clearHetopCredentials(): void {
   resetHetopCircuitBreaker();
   purgeLegacyClientSecrets();
   setCachedSecretsStatus({
-    hetop: { configured: false, hint: null, updatedAt: null }
+    hetop: { configured: false, isValidated: false, validatedAt: null, hint: null, updatedAt: null }
   });
 }
 
