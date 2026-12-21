@@ -406,6 +406,16 @@ export interface TranslationDictionary {
     readonly hetopTestBtn: string;
     readonly hetopStatusConfigured: string;
     readonly hetopStatusUnconfigured: string;
+    readonly vaultSecurityNote: string;
+    readonly secretStatusConfigured: string;
+    readonly secretStatusUnconfigured: string;
+    readonly secretUpdatedAt: string;
+    readonly secretSaveBtn: string;
+    readonly secretSavingBtn: string;
+    readonly secretDeleteBtn: string;
+    readonly secretSavedSuccess: string;
+    readonly secretDeletedSuccess: string;
+    readonly secretReplacePlaceholderOpenai: string;
     readonly footerLocalNote: string;
     readonly footerSavedFeedback: string;
     readonly footerClearedFeedback: string;
@@ -1023,7 +1033,17 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopStatusConfigured: 'Identifiants enregistrés',
     hetopStatusUnconfigured: 'Non configuré',
-    footerLocalNote: 'Clés conservées uniquement pour cette session (effacées à la fermeture de l\'onglet).',
+    vaultSecurityNote: 'Chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
+    secretStatusConfigured: 'Configurée',
+    secretStatusUnconfigured: 'Non configurée',
+    secretUpdatedAt: 'Mise à jour le {date}',
+    secretSaveBtn: 'Enregistrer',
+    secretSavingBtn: 'Enregistrement…',
+    secretDeleteBtn: 'Supprimer',
+    secretSavedSuccess: 'Secret chiffré enregistré côté serveur.',
+    secretDeletedSuccess: 'Secret supprimé du coffre serveur.',
+    secretReplacePlaceholderOpenai: 'Saisir une nouvelle clé pour remplacer (sk-...)…',
+    footerLocalNote: 'Vos clés OpenAI et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
     footerSavedFeedback: 'Paramètres enregistrés.',
     footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
     clearKeysBtn: 'Déconnecter / Effacer mes clés',
@@ -1064,7 +1084,7 @@ export const frDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
-    subtitle: 'Vos clés API sont conservées uniquement pour cette session navigateur (sessionStorage) et ne transitent par aucun serveur tiers.',
+    subtitle: 'Vos clés OpenAI et HeTOP sont chiffrées côté serveur (AES-256-GCM) et ne sont jamais réexposées au navigateur.',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
     aiBlockTitle: '1. Clé API OpenAI',
@@ -1640,7 +1660,17 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopStatusConfigured: 'Credentials saved',
     hetopStatusUnconfigured: 'Not configured',
-    footerLocalNote: 'Keys are kept for this browser session only (cleared when the tab closes).',
+    vaultSecurityNote: 'Encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
+    secretStatusConfigured: 'Configured',
+    secretStatusUnconfigured: 'Not configured',
+    secretUpdatedAt: 'Updated on {date}',
+    secretSaveBtn: 'Save',
+    secretSavingBtn: 'Saving…',
+    secretDeleteBtn: 'Delete',
+    secretSavedSuccess: 'Encrypted secret saved on server.',
+    secretDeletedSuccess: 'Secret deleted from server vault.',
+    secretReplacePlaceholderOpenai: 'Enter a new key to replace (sk-...)…',
+    footerLocalNote: 'Your OpenAI and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
     footerSavedFeedback: 'Settings saved.',
     footerClearedFeedback: 'All API keys and accounts have been cleared.',
     clearKeysBtn: 'Disconnect / Clear keys',
@@ -1681,7 +1711,7 @@ export const enDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
-    subtitle: 'Your API keys are kept for this browser session only (sessionStorage) and are never routed through any third-party server.',
+    subtitle: 'Your OpenAI and HeTOP keys are encrypted server-side (AES-256-GCM) and are never re-exposed to the browser.',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
     aiBlockTitle: '1. OpenAI API key',

@@ -42,6 +42,7 @@ import {
   shouldOfferPharmaExpansionForClass,
   type PharmaClassLookupResult
 } from './pharmaExpansionService';
+import { isOpenAiSecretConfigured } from './secretsService';
 import {
   aiExtractClinicalPico,
   aiNormalizePicoConcepts,
@@ -53,7 +54,6 @@ import {
   PicoSemanticQualifications,
   NormalizedPicoConceptsMap,
   getAiConfig,
-  cleanApiKey,
   getActiveProviderLabel,
   mapErrorToUserMessage,
   sanitizePicoConcept,
@@ -134,10 +134,7 @@ export async function parseClinicalAbstractNLP(rawText: string): Promise<Clinica
     throw new Error("Veuillez saisir une question clinique ou un résumé avant de lancer l'extraction IA.");
   }
 
-  const config = getAiConfig();
-  const hasActiveKey = Boolean(cleanApiKey(config.apiKey));
-
-  if (!hasActiveKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(
       "Une clé API OpenAI est requise pour la structuration automatique. Ouvrez les Paramètres pour configurer votre clé."
     );

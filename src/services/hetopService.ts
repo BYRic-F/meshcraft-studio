@@ -1,15 +1,23 @@
 import type { MeshDetails } from './rustEngineService';
 import { notifyHetopCacheInvalidators } from './pubmedApi';
-import { redactSecretPatterns } from './openAiClient';
+import { inspectResponseForAuthInvalidation } from './authService';
+import {
+  isHetopSecretConfigured,
+  purgeLegacyClientSecrets,
+  setCachedSecretsStatus,
+  testSecret
+} from './secretsService';
 
 /**
  * Service d'intégration officiel HeTOP (Health Terminology / Ontology Portal)
  * Développé par le Département de Santé Numérique (DéSaN) du CHU de Rouen / CISMeF & Inserm.
- * 
- * Permet l'interrogation en direct du thésaurus MeSH multilingue officiel français-anglais.
+ *
+ * Lot 3 (zéro-egress) :
+ * - Aucune lecture ni écriture d'identifiants HeTOP dans `localStorage` ou `sessionStorage`.
+ * - Les requêtes `/api/hetop/*` et `/api/secrets/hetop/test` n'envoient aucun header `Authorization` ;
+ *   les identifiants Basic Auth sont déchiffrés et injectés exclusivement côté Cloudflare Pages Functions.
  */
 
-const HETOP_STORAGE_KEY = 'meshcraft_hetop_creds';
 const MAX_HETOP_CACHE_ENTRIES = 5000;
 export const HETOP_SEARCH_TIMEOUT_MS = 4_500;
 const HETOP_COOLDOWN_MS = 60_000;
@@ -61,46 +69,40 @@ export interface HetopCredentials {
   password: string;
 }
 
+/**
+ * Aucun identifiant HeTOP n'est stocké côté client.
+ */
 export function getHetopCredentials(): HetopCredentials | null {
-  try {
-    const raw = sessionStorage.getItem(HETOP_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<HetopCredentials>;
-    if (parsed.username && parsed.password) {
-      return { username: parsed.username, password: parsed.password };
-    }
-  } catch {}
   return null;
 }
 
-export function setHetopCredentials(username: string, password: string): void {
+/**
+ * Met à jour uniquement le statut booléen local de disponibilité HeTOP (sans jamais stocker de secret).
+ */
+export function setHetopConfiguredStatus(configured: boolean): void {
   resetHetopCircuitBreaker();
-  try {
-    sessionStorage.setItem(HETOP_STORAGE_KEY, JSON.stringify({ username, password }));
-    // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
-    try {
-      localStorage.removeItem(HETOP_STORAGE_KEY);
-    } catch {}
-  } catch {}
+  setCachedSecretsStatus({
+    hetop: configured
+      ? { configured: true, hint: '••••', updatedAt: Date.now() }
+      : { configured: false, hint: null, updatedAt: null }
+  });
 }
 
 export function clearHetopCredentials(): void {
   resetHetopCircuitBreaker();
-  try {
-    sessionStorage.removeItem(HETOP_STORAGE_KEY);
-  } catch {}
-  try {
-    localStorage.removeItem(HETOP_STORAGE_KEY);
-  } catch {}
+  purgeLegacyClientSecrets();
+  setCachedSecretsStatus({
+    hetop: { configured: false, hint: null, updatedAt: null }
+  });
 }
 
 export function isHetopConfigured(): boolean {
-  return getHetopCredentials() !== null;
+  return isHetopSecretConfigured();
 }
 
 /**
- * Encode des identifiants Basic Auth en UTF-8 avant conversion Base64 (évite `InvalidCharacterError` sur `btoa`
- * si l'identifiant ou le mot de passe contient des caractères accentués ou non Latin-1).
+ * Helper pur d'encodage Basic Auth UTF-8 (conservé pour compatibilité utilitaire/tests ;
+ * jamais utilisé pour émettre un header `Authorization` depuis le navigateur).
  */
 export function encodeBasicAuthUtf8(username: string, password: string): string {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
@@ -112,57 +114,32 @@ export function encodeBasicAuthUtf8(username: string, password: string): string 
 }
 
 /**
- * Teste la validité des identifiants HeTOP auprès du serveur CISMeF
+ * Teste la validité des identifiants HeTOP via le serveur (`POST /api/secrets/hetop/test`).
+ * Si `user` et `pass` sont omis, teste les identifiants chiffrés enregistrés en base D1.
  */
-export async function testHetopConnection(user?: string, pass?: string): Promise<{ success: boolean; message: string }> {
-  const creds = (user && pass) ? { username: user, password: pass } : getHetopCredentials();
-  if (!creds) {
-    return { success: false, message: "Aucun identifiant HeTOP configuré." };
-  }
-
-  try {
-    const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
-    // Recherche de test sur un concept fondamental (asthme)
-    const url = `/api/hetop/searchConcepts/asthme/fr/*`;
-    const res = await fetch(url, {
-      headers: {
-        'Authorization': authHeader,
-        'Accept': 'application/json'
-      },
-      signal: AbortSignal.timeout(6500)
-    });
-
-    if (res.status === 401 || res.status === 403) {
-      return { success: false, message: "Identifiants HeTOP invalides (Erreur 401 Unauthorized)." };
-    }
-
-    if (!res.ok) {
-      return { success: false, message: `Réponse serveur HeTOP : HTTP ${res.status}` };
-    }
-
-    const data = (await res.json()) as HetopSearchResponse;
-    return { 
-      success: true, 
-      message: `Connexion réussie au serveur CISMeF HeTOP (${data?.totalResults || 'Concepts'} indexés).` 
-    };
-  } catch (err: unknown) {
-    const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err)).toLowerCase();
-    const message =
-      raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')
-        ? 'Le serveur HeTOP a mis trop de temps à répondre (délai dépassé).'
-        : 'Impossible de joindre le serveur HeTOP. Vérifiez votre connexion ou vos identifiants.';
-    return { success: false, message };
-  }
+export async function testHetopConnection(
+  user?: string,
+  pass?: string
+): Promise<{ success: boolean; message: string }> {
+  const trimmedUser = user?.trim() || '';
+  const trimmedPass = pass?.trim() || '';
+  const res = await testSecret(
+    'hetop',
+    trimmedUser && trimmedPass ? { username: trimmedUser, password: trimmedPass } : undefined
+  );
+  return {
+    success: res.ok,
+    message: res.message
+  };
 }
 
 /**
- * Recherche un descripteur MeSH via le serveur HeTOP / CISMeF
+ * Recherche un descripteur MeSH via le relais serveur `/api/hetop/*` (injection Basic Auth côté serveur).
  * Ignore automatiquement les phrases complexes (> 4 mots ou contenant des parenthèses/virgules)
- * et active un coupe-circuit (circuit-breaker) temporaire en cas de timeout réseau.
+ * et active un coupe-circuit temporaire en cas de timeout réseau ou d'erreur HTTP.
  */
 export async function searchHetopMesh(term: string): Promise<MeshDetails | null> {
-  const creds = getHetopCredentials();
-  if (!creds || !term || term.trim().length < 2) return null;
+  if (!isHetopConfigured() || !term || term.trim().length < 2) return null;
 
   // Coupe-circuit actif si le serveur HeTOP vient de timeout récemment
   if (Date.now() < hetopCooldownUntil) {
@@ -189,21 +166,27 @@ export async function searchHetopMesh(term: string): Promise<MeshDetails | null>
   const requestEpoch = hetopCacheEpoch;
   const requestPromise: Promise<MeshDetails | null> = (async () => {
     try {
-      const authHeader = encodeBasicAuthUtf8(creds.username, creds.password);
       const url = `/api/hetop/searchConcepts/${encodeURIComponent(cleanTerm)}/fr/*`;
 
       const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'same-origin',
         headers: {
-          'Authorization': authHeader,
-          'Accept': 'application/json'
+          Accept: 'application/json'
         },
         signal: AbortSignal.timeout(HETOP_SEARCH_TIMEOUT_MS)
       });
 
+      inspectResponseForAuthInvalidation(res);
+
       if (!res.ok) {
         if (
           requestEpoch === hetopCacheEpoch &&
-          (res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500)
+          (res.status === 401 ||
+            res.status === 403 ||
+            res.status === 422 ||
+            res.status === 429 ||
+            res.status >= 500)
         ) {
           hetopCooldownUntil = Date.now() + HETOP_COOLDOWN_MS;
           consecutiveHetopNetworkFailures = 0;

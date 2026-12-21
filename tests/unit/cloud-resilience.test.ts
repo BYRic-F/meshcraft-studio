@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { onRequest as hetopPagesProxyOnRequest } from '../../functions/api/hetop/[[path]]';
 import {
+  bytesToBase64,
+  encryptSecret,
+  importVaultMasterKey
+} from '../../functions/_shared/vault';
+import type { AuthenticatedUser } from '../../functions/_shared/types';
+import {
   callOpenAiStructured,
   testOpenAiConnection,
   redactSecretPatterns,
@@ -202,8 +208,8 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       let capturedBody: Record<string, unknown> = {};
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        expect(String(input)).toBe('https://api.openai.com/v1/chat/completions');
-        expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-usage-0001');
+        expect(String(input)).toBe('/api/ai/chat');
+        expect(getHeaderValue(init, 'Authorization')).toBeNull();
         capturedBody = parseBodyJson(init);
         return makeOpenAiOk(
           { ok: true, label: 'validated' },
@@ -252,10 +258,10 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = String(input);
-        if (url !== 'https://api.openai.com/v1/chat/completions') {
+        if (url !== '/api/ai/chat') {
           throw new Error(`URL inattendue : ${url}`);
         }
-        expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-test-openai-reasoning');
+        expect(getHeaderValue(init, 'Authorization')).toBeNull();
 
         const body = parseBodyJson(init);
         expect(body).not.toHaveProperty('temperature');
@@ -490,13 +496,13 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       expect(structuredCalls).toHaveLength(1);
       expect(String(structuredErr)).not.toContain('sk-proj-Forbidden9999');
 
-      // testOpenAiConnection : succès 200 puis erreur 401 masquée
+      // testOpenAiConnection : passe par /api/secrets/openai/test (zéro appel direct api.openai.com ni header Authorization)
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-          expect(String(input)).toBe(`https://api.openai.com/v1/models/${DEFAULT_FAST_MODEL}`);
-          expect(getHeaderValue(init, 'Authorization')).toBe('Bearer sk-proj-ValidTestKey0001');
-          return makeJsonResponse(200, { id: DEFAULT_FAST_MODEL });
+          expect(String(input)).toBe('/api/secrets/openai/test');
+          expect(getHeaderValue(init, 'Authorization')).toBeNull();
+          return makeJsonResponse(200, { ok: true, latencyMs: 18, httpStatus: 200, message: 'OK' });
         })
       );
       const okConn = await testOpenAiConnection('sk-proj-ValidTestKey0001', DEFAULT_FAST_MODEL);
@@ -506,7 +512,12 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       vi.stubGlobal(
         'fetch',
         vi.fn(async (): Promise<Response> =>
-          makeJsonResponse(401, { error: { message: 'Invalid sk-proj-SecretTestKey0002' } })
+          makeJsonResponse(200, {
+            ok: false,
+            code: 'invalid_key',
+            httpStatus: 401,
+            message: 'Invalid sk-proj-SecretTestKey0002'
+          })
         )
       );
       const errConn = await testOpenAiConnection('sk-proj-SecretTestKey0002', DEFAULT_FAST_MODEL);
@@ -1232,7 +1243,40 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
   // BLOC 6 : Relais Cloudflare Pages HeTOP
   // ===========================================================================
   describe('6. Relais Cloudflare Pages HeTOP (functions/api/hetop/[[path]].ts)', () => {
-    it('doit relayer GET vers https://www.hetop.eu/CISMeFhetopservice/REST/... avec query params, Authorization et CORS', async () => {
+    it('doit relayer GET vers https://www.hetop.eu/CISMeFhetopservice/REST/... avec injection Basic Auth serveur, query params et CORS', async () => {
+      const masterKeyB64 = bytesToBase64(new Uint8Array(32).map((_, i) => i + 1));
+      const masterKey = await importVaultMasterKey({ VAULT_MASTER_KEY: masterKeyB64 });
+      const encryptedHetop = await encryptSecret(masterKey, {
+        userId: 'user-hetop-1',
+        provider: 'hetop',
+        plaintext: JSON.stringify({ username: 'user', password: 'pass' })
+      });
+      const mockDb = {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => ({
+              user_id: 'user-hetop-1',
+              provider: 'hetop',
+              ciphertext_b64: encryptedHetop.ciphertextB64,
+              iv_b64: encryptedHetop.ivB64,
+              key_version: 1,
+              updated_at: Date.now()
+            })
+          })
+        })
+      } as unknown as D1Database;
+      const approvedUser: AuthenticatedUser = {
+        id: 'user-hetop-1',
+        email: 'doc@chu.fr',
+        displayName: 'Doc',
+        role: 'user',
+        status: 'approved',
+        statusNote: null,
+        locale: 'fr',
+        fastModel: null,
+        reasoningModel: null
+      };
+
       let capturedUrl = '';
       let capturedAuth = '';
       let capturedAccept = '';
@@ -1252,14 +1296,15 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const req = new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*?max=10', {
         method: 'GET',
         headers: {
-          Authorization: 'Basic dXNlcjpwYXNz',
           Accept: 'application/json'
         }
       });
 
       const res = await hetopPagesProxyOnRequest({
         request: req,
-        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
+        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] },
+        env: { DB: mockDb, VAULT_MASTER_KEY: masterKeyB64 },
+        data: { user: approvedUser }
       });
 
       expect(capturedUrl).toBe('https://www.hetop.eu/CISMeFhetopservice/REST/searchConcepts/asthme/fr/*?max=10');
@@ -1267,7 +1312,6 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       expect(capturedAccept).toBe('application/json');
       expect(res.status).toBe(200);
       expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
-      expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
       expect(res.headers.get('Content-Type')).toBe('application/json; charset=UTF-8');
       expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
@@ -1282,14 +1326,14 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       });
       expect(optRes.status).toBe(204);
       expect(optRes.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
-      expect(optRes.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
 
       const traversalRes = await hetopPagesProxyOnRequest({
         request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/../admin/fr/*', {
-          method: 'GET',
-          headers: { Authorization: 'Basic dXNlcjpwYXNz' }
+          method: 'GET'
         }),
-        params: { path: ['searchConcepts', '..', 'admin', 'fr', '*'] }
+        params: { path: ['searchConcepts', '..', 'admin', 'fr', '*'] },
+        env: { DB: mockDb, VAULT_MASTER_KEY: masterKeyB64 },
+        data: { user: approvedUser }
       });
       expect(traversalRes.status).toBe(400);
 

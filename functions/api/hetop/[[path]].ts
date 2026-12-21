@@ -1,8 +1,24 @@
 /**
  * Cloudflare Pages Function — Relais HTTPS / CORS pour l'API officielle HeTOP (CHU de Rouen / CISMeF).
- * Intercepte `/api/hetop/*` en production sur Cloudflare Pages (en remplacement du `server.proxy` Vite local)
- * et relaie vers `https://www.hetop.eu/CISMeFhetopservice/REST/*`.
+ * Intercepte `/api/hetop/*` et relaie vers `https://www.hetop.eu/CISMeFhetopservice/REST/*`.
+ *
+ * Lot 3 (zéro-egress) :
+ * - Conserve toutes les règles strictes d'origine, chemin et query string anti-SSRF.
+ * - N'accepte plus aucun header `Authorization` en provenance du navigateur.
+ * - Injecte côté serveur les identifiants Basic Auth déchiffrés depuis `user_secrets` (`provider = 'hetop'`)
+ *   pour l'utilisateur authentifié et approuvé (`context.data.user.id`).
  */
+
+import type { Env, PagesFunctionData } from '../../_shared/types';
+import {
+  VaultDecryptError,
+  VaultUnavailableError,
+  encodeBasicAuthUtf8,
+  importVaultMasterKey,
+  loadDecryptedUserSecret,
+  parseHetopSecretPayload,
+  redactSecretFromText
+} from '../../_shared/vault';
 
 const HETOP_UPSTREAM_BASE = 'https://www.hetop.eu/CISMeFhetopservice/REST';
 const ALLOWED_HETOP_PATH_REGEX = /^searchConcepts\/[^/?#]+\/fr\/\*$/;
@@ -37,9 +53,8 @@ export interface CloudflarePagesContext {
   readonly params: {
     readonly path?: string | readonly string[];
   };
-  readonly env?: {
-    readonly ALLOWED_ORIGIN?: string;
-  };
+  readonly env?: Env;
+  readonly data?: PagesFunctionData;
 }
 
 export interface OriginValidationResult {
@@ -108,7 +123,8 @@ function buildSecurityHeaders(allowedOrigin: string, includeJsonContentType = tr
   headers.set('Access-Control-Allow-Origin', allowedOrigin);
   headers.set('Vary', 'Origin');
   headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+  headers.set('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  headers.set('Cache-Control', 'no-store');
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
   if (includeJsonContentType) {
@@ -190,7 +206,7 @@ export function buildHetopUpstreamUrl(
 }
 
 export async function onRequest(context: CloudflarePagesContext): Promise<Response> {
-  const { request, params, env } = context;
+  const { request, params, env, data } = context;
   const method = request.method.toUpperCase();
   const originCheck = validateHetopOrigin(request, env);
 
@@ -234,18 +250,74 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  const authHeader = request.headers.get('Authorization');
-  if (!authHeader || !authHeader.startsWith('Basic ')) {
-    return new Response(JSON.stringify({ error: 'Missing or invalid Basic Authorization header' }), {
+  // Exige utilisateur authentifié/approuvé (déjà garanti par _middleware.ts) + coffre serveur disponible
+  const user = data?.user;
+  if (!user || user.status !== 'approved') {
+    return new Response(JSON.stringify({ error: 'session_invalid' }), {
       status: 401,
       headers: buildSecurityHeaders(allowedOrigin, true)
     });
   }
 
+  if (!env?.DB) {
+    return new Response(JSON.stringify({ error: 'service_unavailable' }), {
+      status: 503,
+      headers: buildSecurityHeaders(allowedOrigin, true)
+    });
+  }
+
+  try {
+    await importVaultMasterKey(env);
+  } catch (err: unknown) {
+    if (err instanceof VaultUnavailableError) {
+      return new Response(JSON.stringify({ error: 'vault_unavailable' }), {
+        status: 503,
+        headers: buildSecurityHeaders(allowedOrigin, true)
+      });
+    }
+    throw err;
+  }
+
+  // Déchiffre les identifiants HeTOP côté serveur (tout header Authorization client est ignoré)
+  let basicHeader = '';
+  let hetopPassword = '';
+  try {
+    const secret = await loadDecryptedUserSecret(env.DB, env, user.id, 'hetop');
+    const parsed = secret ? parseHetopSecretPayload(secret.plaintext) : null;
+    if (!parsed) {
+      return new Response(
+        JSON.stringify({
+          error: 'hetop_key_not_configured',
+          message: 'Identifiants HeTOP non configurés pour votre compte.'
+        }),
+        {
+          status: 422,
+          headers: buildSecurityHeaders(allowedOrigin, true)
+        }
+      );
+    }
+    hetopPassword = parsed.password;
+    basicHeader = encodeBasicAuthUtf8(parsed.username, parsed.password);
+  } catch (err: unknown) {
+    if (err instanceof VaultUnavailableError) {
+      return new Response(JSON.stringify({ error: 'vault_unavailable' }), {
+        status: 503,
+        headers: buildSecurityHeaders(allowedOrigin, true)
+      });
+    }
+    if (err instanceof VaultDecryptError) {
+      return new Response(JSON.stringify({ error: 'vault_decrypt_failed' }), {
+        status: 503,
+        headers: buildSecurityHeaders(allowedOrigin, true)
+      });
+    }
+    throw err;
+  }
+
   const targetUrl = `${HETOP_UPSTREAM_BASE}/${validPath}${validatedSearch.search}`;
 
   const forwardHeaders = new Headers();
-  forwardHeaders.set('Authorization', authHeader);
+  forwardHeaders.set('Authorization', basicHeader);
   forwardHeaders.set('Accept', 'application/json');
 
   try {
@@ -257,7 +329,17 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
 
     const responseHeaders = buildSecurityHeaders(allowedOrigin, true);
 
-    return new Response(upstreamRes.body, {
+    if (upstreamRes.ok) {
+      return new Response(upstreamRes.body, {
+        status: upstreamRes.status,
+        statusText: upstreamRes.statusText,
+        headers: responseHeaders
+      });
+    }
+
+    const rawErrText = await upstreamRes.text().catch(() => '');
+    const safeErrText = redactSecretFromText(rawErrText, [hetopPassword, basicHeader]);
+    return new Response(safeErrText || JSON.stringify({ error: `HeTOP HTTP ${upstreamRes.status}` }), {
       status: upstreamRes.status,
       statusText: upstreamRes.statusText,
       headers: responseHeaders

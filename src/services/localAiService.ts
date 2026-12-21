@@ -78,6 +78,7 @@ import {
   callOpenAiStructured,
   testOpenAiConnection
 } from './openAiClient';
+import { isOpenAiSecretConfigured } from './secretsService';
 
 export {
   OPENAI_ALLOWED_MODELS,
@@ -259,8 +260,7 @@ export async function queryAiModel(
   }
 
   const config = getAiConfig();
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -280,7 +280,6 @@ export async function queryAiModel(
     if (options?.jsonSchema) {
       const result = await callOpenAiStructured<unknown>(
         {
-          apiKey: cleanKey,
           model: primaryModel,
           fallbackModels,
           systemPrompt,
@@ -297,7 +296,6 @@ export async function queryAiModel(
     }
 
     const rawResult = await callOpenAiChatRaw({
-      apiKey: cleanKey,
       model: primaryModel,
       fallbackModels,
       systemPrompt,
@@ -1159,8 +1157,7 @@ const ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES = `Règles terminologiques anglaises 
  */
 export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPicoExtractionResult> {
   const config = getAiConfig();
-  const activeKey = cleanApiKey(config.apiKey);
-  if (!activeKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(
       "Aucune clé API OpenAI n'est configurée. Veuillez renseigner votre clé OpenAI dans les Paramètres pour structurer votre question clinique."
     );
@@ -1201,7 +1198,6 @@ ${JSON.stringify(rawText)}`;
   try {
     structuredResult = await callOpenAiStructured<Record<string, unknown>>(
       {
-        apiKey: activeKey,
         model: primaryModel,
         fallbackModels: extractFallbacks,
         systemPrompt: system,
@@ -1789,8 +1785,7 @@ GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
 Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatures, équilibre syntaxique) sont déjà garantis. Concentre-toi exclusivement sur l'analyse qualitative clinique et méthodologique.`;
 
   const config = getAiConfig();
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -1807,7 +1802,6 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
   try {
     structuredResult = await callOpenAiStructured(
       {
-        apiKey: cleanKey,
         model: primaryModel,
         fallbackModels: auditFallbacks,
         systemPrompt: AUDIT_AGENT_SYSTEM_PROMPT,
@@ -2130,8 +2124,7 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}
 Réponds exclusivement en JSON valide conforme au schéma strict.`;
 
   const config = getAiConfig();
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -2148,7 +2141,6 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
   try {
     structuredResult = await callOpenAiStructured(
       {
-        apiKey: cleanKey,
         model: primaryModel,
         fallbackModels: patchFallbacks,
         systemPrompt,
@@ -2816,8 +2808,7 @@ export async function aiScreenBatchArticles(
     return cachedResults;
   }
 
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -3044,7 +3035,6 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
   try {
     const result = await callOpenAiStructured<unknown>(
       {
-        apiKey: cleanKey,
         model: safeBatchPrimary,
         fallbackModels: safeBatchFallbacks,
         systemPrompt: system,
@@ -3222,8 +3212,7 @@ export async function aiNormalizePicoConcepts(
   if (activeAxes.length === 0) return {};
 
   const config = getAiConfig();
-  const cleanKey = cleanApiKey(config.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -3266,7 +3255,6 @@ ${axesBlock}`;
   try {
     structuredResult = await callOpenAiStructured<Record<string, unknown>>(
       {
-        apiKey: cleanKey,
         model: primaryModel,
         fallbackModels: normalizeFallbacks,
         systemPrompt: system,
@@ -3762,8 +3750,7 @@ export async function aiEvaluateBatchRoB2(
   if (!articles || articles.length === 0) return resultMap;
 
   const aiConfig = getAiConfig();
-  const cleanKey = cleanApiKey(aiConfig.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -3843,7 +3830,6 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
   try {
     const structuredResult = await callOpenAiStructured<unknown>(
       {
-        apiKey: cleanKey,
         model: safeBatchPrimary,
         fallbackModels: safeBatchFallbacks,
         systemPrompt: fullSystemPrompt,

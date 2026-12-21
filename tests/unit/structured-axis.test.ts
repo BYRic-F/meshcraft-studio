@@ -160,7 +160,7 @@ function buildEntrezMockFetch(records: ReadonlyArray<MockEntrezRecord>) {
       );
     }
 
-    if (url.includes('api.openai.com/v1/chat/completions')) {
+    if (url === '/api/ai/chat' || url.includes('api.openai.com/v1/chat/completions')) {
       return new Response(
         JSON.stringify({
           choices: [

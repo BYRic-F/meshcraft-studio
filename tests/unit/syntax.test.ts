@@ -32,6 +32,7 @@ import {
   computePicoFingerprint,
   getAiConfig,
   saveAiConfig,
+  clearAiConfig,
   testAiConnectionLive,
   canUnlockPrerequisitesModal,
   resolvePrismaExclusionCategory,
@@ -41,6 +42,7 @@ import {
   DEFAULT_REASONING_MODEL
 } from '../../src/services/localAiService';
 import { getBatchSafeModels, getRoleModelConfig } from '../../src/services/modelRegistry';
+import { setHetopConfiguredStatus, clearHetopCredentials } from '../../src/services/hetopService';
 import {
   clearMeshResolutionCaches,
   isNlmPharmacologicalSubstance,
@@ -167,16 +169,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
     it('doit résoudre chaque concept atomique via HeTOP puis NCBI Entrez sans arrêt prématuré et basculer en Concept-Libre si non indexé', async () => {
       clearMeshResolutionCaches();
-      const store = new Map<string, string>();
-      store.set('meshcraft_hetop_creds', JSON.stringify({ username: 'doc', password: 'secret' }));
-      vi.stubGlobal('sessionStorage', {
-        get length() { return store.size; },
-        clear() { store.clear(); },
-        getItem(k: string) { return store.get(k) ?? null; },
-        key(i: number) { return Array.from(store.keys())[i] ?? null; },
-        removeItem(k: string) { store.delete(k); },
-        setItem(k: string, v: string) { store.set(k, v); }
-      });
+      setHetopConfiguredStatus(true);
 
       const calledUrls: string[] = [];
       vi.stubGlobal(
@@ -259,6 +252,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         expect(freeOutcome?.meshId).toBe('Concept-Libre');
         expect(freeOutcome?.entryTerms).toContain('womac');
       } finally {
+        clearHetopCredentials();
         clearMeshResolutionCaches();
         vi.unstubAllGlobals();
       }
@@ -380,7 +374,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         expect(extracted.c.toLowerCase()).toContain('pression positive continue');
         expect(extracted.o.toLowerCase()).toContain('pression artérielle');
         expect(extracted.qualifications?.recommendedActivePico?.c).toBe(true);
-        expect(calledUrls.some((u) => u === 'https://api.openai.com/v1/chat/completions')).toBe(true);
+        expect(calledUrls.some((u) => u === '/api/ai/chat')).toBe(true);
         const rf = (capturedPayload as { response_format?: { type?: string; json_schema?: { strict?: boolean } } } | null)?.response_format;
         expect(rf?.type).toBe('json_schema');
         expect(rf?.json_schema?.strict).toBe(true);
@@ -1482,6 +1476,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
 
   describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
     it('doit router automatiquement les tâches entre le modèle Reasoning par défaut et le modèle Fast/Batch par défaut', () => {
+      clearAiConfig();
       const altBatchModel = getBatchSafeModels().find((m) => m !== DEFAULT_FAST_MODEL) ?? DEFAULT_FAST_MODEL;
       const baseConf = getAiConfig();
       expect(baseConf.provider).toBe('openai');
@@ -1508,6 +1503,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit migrer automatiquement toute ancienne configuration (ollama / gemini / anthropic) vers OpenAI', () => {
+      clearAiConfig();
       const migrated = saveAiConfig({ provider: 'ollama' as unknown as 'openai' });
       expect(migrated.provider).toBe('openai');
       expect(migrated.fastModel).toBe(DEFAULT_FAST_MODEL);
@@ -2358,7 +2354,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   describe('17. Paramètres & API — Test de connexion IA réel (testAiConnectionLive)', () => {
     it('doit retourner online: true avec le modèle et la latence en cas de succès HTTP 200', async () => {
       const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ id: DEFAULT_REASONING_MODEL, object: 'model' }), {
+        new Response(JSON.stringify({ ok: true, latencyMs: 14, httpStatus: 200, message: 'OK' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -2382,12 +2378,34 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
     });
 
     it('doit retourner online: false avec erreur explicite en cas de HTTP 401/403 ou clé absente', async () => {
-      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-        new Response(JSON.stringify({ error: { message: 'Incorrect API key provided.' } }), {
-          status: 403,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      );
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              code: 'invalid_key',
+              httpStatus: 403,
+              message: 'Clé API OpenAI invalide ou refusée (HTTP 403).'
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              code: 'not_configured',
+              message: 'Clé API OpenAI manquante.'
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            }
+          )
+        );
       const originalFetch = globalThis.fetch;
       globalThis.fetch = fetchMock;
       try {

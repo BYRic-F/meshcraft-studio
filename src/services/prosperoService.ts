@@ -19,12 +19,12 @@ import {
   type PicoInputs,
   type PipelineSettings
 } from './multiAgentWorkflow';
+import { isOpenAiSecretConfigured } from './secretsService';
 import {
   OpenAiAuthError,
   OpenAiJsonSchemaSpec,
   OpenAiParseError,
-  callOpenAiStructured,
-  cleanApiKey
+  callOpenAiStructured
 } from './openAiClient';
 import { buildRoleModelCascade, getRoleModelConfig } from './modelRegistry';
 import {
@@ -808,8 +808,7 @@ export async function generateProsperoEnglishDraft(
   abortSignal?: AbortSignal
 ): Promise<ProsperoDraftRecord> {
   const aiConfig = getAiConfig();
-  const cleanKey = cleanApiKey(aiConfig.apiKey);
-  if (!cleanKey) {
+  if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
@@ -887,7 +886,6 @@ Generate the complete English PROSPERO registration draft JSON.`;
   try {
     rawResult = await callOpenAiStructured<ProsperoAiFields>(
       {
-        apiKey: cleanKey,
         model: primaryFastModel,
         fallbackModels: fastFallbackModels,
         systemPrompt,

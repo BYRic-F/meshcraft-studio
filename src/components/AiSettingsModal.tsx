@@ -1,11 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2 } from 'lucide-react';
+import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2, ShieldCheck } from 'lucide-react';
 import {
   getAiConfig,
   saveAiConfig,
   clearAllCredentials,
   testAiConnectionLive,
-  canUnlockAllPrerequisites,
   LocalModelStatus,
   AiConfig,
   OPENAI_ALLOWED_MODELS,
@@ -20,12 +19,14 @@ import {
   NcbiConnectionTestResult
 } from '../services/pubmedApi';
 import {
-  getHetopCredentials,
-  setHetopCredentials,
-  clearHetopCredentials,
-  isHetopConfigured,
+  resetHetopCircuitBreaker,
   testHetopConnection
 } from '../services/hetopService';
+import {
+  deleteSecret,
+  saveSecret,
+  type SecretProviderStatus
+} from '../services/secretsService';
 import { useTranslation } from '../i18n';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -35,21 +36,51 @@ interface AiSettingsModalProps {
   readonly onStatusChange?: (status: LocalModelStatus) => void;
 }
 
+function formatSecretDate(timestamp: number | null, locale: string): string | null {
+  if (!timestamp || !Number.isFinite(timestamp)) return null;
+  try {
+    return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'fr-FR', {
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    }).format(new Date(timestamp));
+  } catch {
+    return null;
+  }
+}
+
+function formatConfiguredBadge(
+  status: SecretProviderStatus | undefined,
+  configuredLabel: string,
+  unconfiguredLabel: string
+): string {
+  if (!status?.configured) return unconfiguredLabel;
+  return status.hint ? `${configuredLabel} ${status.hint}` : configuredLabel;
+}
+
 export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiSettingsModalProps) {
-  const { t } = useTranslation();
-  const { updatePreferences } = useAuth();
+  const { t, locale } = useTranslation();
+  const { updatePreferences, secretsStatus, refreshSecretsStatus } = useAuth();
   const [config, setConfig] = useState<AiConfig>(() => getAiConfig());
+  const [openaiKeyInput, setOpenaiKeyInput] = useState<string>('');
+  const [openaiFeedback, setOpenaiFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [isSavingOpenai, setIsSavingOpenai] = useState<boolean>(false);
+  const [isDeletingOpenai, setIsDeletingOpenai] = useState<boolean>(false);
+
   const [ncbiKey, setNcbiKeyInput] = useState<string>(() => getNcbiApiKey() || '');
   const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
   const [isCheckingNcbi, setIsCheckingNcbi] = useState<boolean>(false);
-  const [hetopUser, setHetopUser] = useState<string>(() => getHetopCredentials()?.username || '');
-  const [hetopPass, setHetopPass] = useState<string>(() => getHetopCredentials()?.password || '');
+
+  const [hetopUser, setHetopUser] = useState<string>('');
+  const [hetopPass, setHetopPass] = useState<string>('');
   const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [isCheckingHetop, setIsCheckingHetop] = useState<boolean>(false);
+  const [isSavingHetop, setIsSavingHetop] = useState<boolean>(false);
+  const [isDeletingHetop, setIsDeletingHetop] = useState<boolean>(false);
 
   const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
   const [status, setStatus] = useState<LocalModelStatus | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
+  const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
   const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
   const [clearedSuccess, setClearedSuccess] = useState<boolean>(false);
 
@@ -62,25 +93,81 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     setPrevIsOpen(isOpen);
     if (isOpen) {
       setConfig(getAiConfig());
+      setOpenaiKeyInput('');
+      setOpenaiFeedback(null);
       setNcbiKeyInput(getNcbiApiKey() || '');
       setNcbiStatus(null);
-      const creds = getHetopCredentials();
-      setHetopUser(creds?.username || '');
-      setHetopPass(creds?.password || '');
+      setHetopUser('');
+      setHetopPass('');
       setHetopStatus(null);
       setSavedSuccess(false);
+      setClearedSuccess(false);
     }
   }
 
-  const handleTestConnection = async (confToTest?: AiConfig) => {
+  const handleTestConnection = async (overrideKey?: string, confToTest?: AiConfig) => {
     setIsChecking(true);
-    const activeConf: AiConfig = { ...(confToTest || config), provider: 'openai' };
+    const activeConf: AiConfig = {
+      ...(confToTest || config),
+      provider: 'openai',
+      apiKey: overrideKey !== undefined ? overrideKey : openaiKeyInput.trim()
+    };
     try {
       const res = await testAiConnectionLive(activeConf);
       setStatus(res);
       onStatusChangeRef.current?.(res);
     } finally {
       setIsChecking(false);
+    }
+  };
+
+  const handleSaveOpenaiSecret = async () => {
+    const trimmed = openaiKeyInput.trim();
+    if (!trimmed || isSavingOpenai) return;
+    setIsSavingOpenai(true);
+    setOpenaiFeedback(null);
+    try {
+      await saveSecret('openai', { apiKey: trimmed });
+      setOpenaiKeyInput('');
+      setOpenaiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      await refreshSecretsStatus();
+      await handleTestConnection('');
+    } catch (err: unknown) {
+      setOpenaiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : t.settingsModal.secretStatusUnconfigured
+      });
+    } finally {
+      setIsSavingOpenai(false);
+    }
+  };
+
+  const handleDeleteOpenaiSecret = async () => {
+    if (isDeletingOpenai) return;
+    setIsDeletingOpenai(true);
+    setOpenaiFeedback(null);
+    try {
+      await deleteSecret('openai');
+      setOpenaiKeyInput('');
+      setOpenaiFeedback({ ok: true, message: t.settingsModal.secretDeletedSuccess });
+      await refreshSecretsStatus();
+      const offlineStatus: LocalModelStatus = {
+        online: false,
+        provider: 'OpenAI',
+        models: [],
+        activeModel: config.reasoningModel,
+        batchModel: config.fastModel,
+        message: t.settingsModal.secretDeletedSuccess
+      };
+      setStatus(offlineStatus);
+      onStatusChangeRef.current?.(offlineStatus);
+    } catch (err: unknown) {
+      setOpenaiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de la suppression.'
+      });
+    } finally {
+      setIsDeletingOpenai(false);
     }
   };
 
@@ -97,95 +184,168 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const handleTestHetop = async () => {
     setIsCheckingHetop(true);
     try {
-      const res = await testHetopConnection(hetopUser.trim(), hetopPass.trim());
+      const res =
+        hetopUser.trim() && hetopPass.trim()
+          ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
+          : await testHetopConnection();
       setHetopStatus({ ok: res.success, message: res.message });
     } finally {
       setIsCheckingHetop(false);
     }
   };
 
+  const handleSaveHetopSecret = async () => {
+    const trimmedUser = hetopUser.trim();
+    const trimmedPass = hetopPass.trim();
+    if (!trimmedUser || !trimmedPass || isSavingHetop) return;
+    setIsSavingHetop(true);
+    setHetopStatus(null);
+    try {
+      await saveSecret('hetop', { username: trimmedUser, password: trimmedPass });
+      setHetopUser('');
+      setHetopPass('');
+      resetHetopCircuitBreaker();
+      setHetopStatus({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      await refreshSecretsStatus();
+    } catch (err: unknown) {
+      setHetopStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de l’enregistrement HeTOP.'
+      });
+    } finally {
+      setIsSavingHetop(false);
+    }
+  };
+
+  const handleDeleteHetopSecret = async () => {
+    if (isDeletingHetop) return;
+    setIsDeletingHetop(true);
+    setHetopStatus(null);
+    try {
+      await deleteSecret('hetop');
+      setHetopUser('');
+      setHetopPass('');
+      resetHetopCircuitBreaker();
+      setHetopStatus({ ok: true, message: t.settingsModal.secretDeletedSuccess });
+      await refreshSecretsStatus();
+    } catch (err: unknown) {
+      setHetopStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de la suppression HeTOP.'
+      });
+    } finally {
+      setIsDeletingHetop(false);
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    const current: AiConfig = getAiConfig();
 
-    const runCheck = async () => {
-      setIsChecking(true);
-      try {
-        const res = await testAiConnectionLive(current);
-        if (active) {
-          setStatus(res);
-          onStatusChangeRef.current?.(res);
+    const runInit = async () => {
+      const latestSecrets = await refreshSecretsStatus();
+      if (!active) return;
+      if (latestSecrets?.openai.configured) {
+        setIsChecking(true);
+        try {
+          const res = await testAiConnectionLive(getAiConfig());
+          if (active) {
+            setStatus(res);
+            onStatusChangeRef.current?.(res);
+          }
+        } finally {
+          if (active) setIsChecking(false);
         }
-      } finally {
-        if (active) {
-          setIsChecking(false);
-        }
+      } else {
+        setStatus({
+          online: false,
+          provider: 'OpenAI',
+          models: [...OPENAI_ALLOWED_MODELS],
+          activeModel: getAiConfig().reasoningModel,
+          batchModel: getAiConfig().fastModel,
+          message: t.settingsModal.secretStatusUnconfigured
+        });
       }
     };
 
-    void runCheck();
+    void runInit();
     return () => {
       active = false;
     };
-  }, [isOpen]);
+  }, [isOpen, refreshSecretsStatus, t.settingsModal.secretStatusUnconfigured]);
 
-  const canSaveSettings = canUnlockAllPrerequisites({
-    activeKey: config.apiKey,
-    testedStatus: status
-      ? { ...status, httpStatus: status.online ? 200 : undefined }
-      : null,
-    ncbiKey,
-    ncbiTestedStatus: ncbiStatus,
-    hetopUser,
-    hetopPass,
-    hetopTestedStatus: hetopStatus
-  });
+  const handleSave = async () => {
+    if (isSavingAll) return;
+    setIsSavingAll(true);
+    try {
+      if (openaiKeyInput.trim()) {
+        await saveSecret('openai', { apiKey: openaiKeyInput.trim() });
+        setOpenaiKeyInput('');
+        setOpenaiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      }
+      if (hetopUser.trim() && hetopPass.trim()) {
+        await saveSecret('hetop', { username: hetopUser.trim(), password: hetopPass.trim() });
+        setHetopUser('');
+        setHetopPass('');
+        resetHetopCircuitBreaker();
+        setHetopStatus({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      }
 
-  const handleSave = () => {
-    if (!canSaveSettings) return;
-    const updated = saveAiConfig({
-      ...config,
-      provider: 'openai'
-    });
-    setConfig(updated);
-    void updatePreferences({
-      fastModel: updated.fastModel,
-      reasoningModel: updated.reasoningModel
-    });
-    setNcbiApiKey(ncbiKey.trim());
-    if (hetopUser.trim() && hetopPass.trim()) {
-      setHetopCredentials(hetopUser.trim(), hetopPass.trim());
-    } else {
-      clearHetopCredentials();
+      const updated = saveAiConfig({
+        provider: 'openai',
+        fastModel: config.fastModel,
+        reasoningModel: config.reasoningModel
+      });
+      setConfig(updated);
+      await updatePreferences({
+        fastModel: updated.fastModel,
+        reasoningModel: updated.reasoningModel
+      });
+      setNcbiApiKey(ncbiKey.trim());
+      await refreshSecretsStatus();
+
+      setClearedSuccess(false);
+      setSavedSuccess(true);
+      void handleTestConnection('', updated);
+      setTimeout(() => setSavedSuccess(false), 2500);
+    } catch (err: unknown) {
+      setOpenaiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.'
+      });
+    } finally {
+      setIsSavingAll(false);
     }
-    setClearedSuccess(false);
-    setSavedSuccess(true);
-    void handleTestConnection(updated);
-    setTimeout(() => setSavedSuccess(false), 2500);
   };
 
-  const handleClearAllCredentials = () => {
-    const emptyConfig = clearAllCredentials();
-    setConfig(emptyConfig);
-    setNcbiKeyInput('');
-    setNcbiStatus(null);
-    setHetopUser('');
-    setHetopPass('');
-    setHetopStatus(null);
-    setSavedSuccess(false);
-    setClearedSuccess(true);
-    const offlineStatus: LocalModelStatus = {
-      online: false,
-      provider: 'OpenAI',
-      models: [],
-      activeModel: emptyConfig.reasoningModel,
-      batchModel: emptyConfig.fastModel,
-      message: t.settingsModal.footerClearedFeedback
-    };
-    setStatus(offlineStatus);
-    onStatusChangeRef.current?.(offlineStatus);
-    setTimeout(() => setClearedSuccess(false), 3000);
+  const handleClearAllCredentials = async () => {
+    try {
+      await Promise.allSettled([deleteSecret('openai'), deleteSecret('hetop')]);
+    } finally {
+      const emptyConfig = clearAllCredentials();
+      setConfig(emptyConfig);
+      setOpenaiKeyInput('');
+      setOpenaiFeedback(null);
+      setNcbiKeyInput('');
+      setNcbiStatus(null);
+      setHetopUser('');
+      setHetopPass('');
+      setHetopStatus(null);
+      setSavedSuccess(false);
+      setClearedSuccess(true);
+      await refreshSecretsStatus();
+      const offlineStatus: LocalModelStatus = {
+        online: false,
+        provider: 'OpenAI',
+        models: [],
+        activeModel: emptyConfig.reasoningModel,
+        batchModel: emptyConfig.fastModel,
+        message: t.settingsModal.footerClearedFeedback
+      };
+      setStatus(offlineStatus);
+      onStatusChangeRef.current?.(offlineStatus);
+      setTimeout(() => setClearedSuccess(false), 3000);
+    }
   };
 
   if (!isOpen) return null;
@@ -198,7 +358,10 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
 
   const isStatusOnline = Boolean(!isChecking && status?.online);
   const isStatusError = Boolean(!isChecking && status && !status.online);
-  const hetopConfigured = Boolean((hetopUser.trim() && hetopPass.trim()) || isHetopConfigured());
+  const openaiConfigured = Boolean(secretsStatus?.openai.configured);
+  const hetopConfigured = Boolean(secretsStatus?.hetop.configured);
+  const openaiUpdatedLabel = formatSecretDate(secretsStatus?.openai.updatedAt ?? null, locale);
+  const hetopUpdatedLabel = formatSecretDate(secretsStatus?.hetop.updatedAt ?? null, locale);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
@@ -228,8 +391,14 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         </div>
 
         {/* Corps de la modale */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1 text-sm text-slate-700">
-          {/* Bandeau d'état discret avec test réel sur les valeurs courantes du formulaire */}
+        <div className="p-6 overflow-y-auto space-y-5 flex-1 text-sm text-slate-700">
+          {/* Note discrète sur le chiffrement serveur AES-256-GCM */}
+          <div className="px-3.5 py-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200/80 flex items-center gap-2.5 text-xs text-indigo-900">
+            <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>{t.settingsModal.vaultSecurityNote}</span>
+          </div>
+
+          {/* Bandeau d'état discret */}
           <div
             className={`px-4 py-3 rounded-xl border flex items-center justify-between gap-3 ${
               isStatusOnline
@@ -266,7 +435,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             <button
               type="button"
               onClick={() => void handleTestConnection()}
-              disabled={isChecking}
+              disabled={isChecking || (!openaiConfigured && !openaiKeyInput.trim())}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
@@ -276,41 +445,117 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </button>
           </div>
 
-          {/* Section 1 : Clé API OpenAI et modèles */}
+          {/* Section 1 : Clé API OpenAI (coffre serveur) et modèles */}
           <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-4">
-            <div className="text-xs font-semibold text-slate-800">
-              {t.settingsModal.sectionApiAndModels}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-slate-800">
+                  {t.settingsModal.sectionApiAndModels}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold font-mono ${
+                    openaiConfigured
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      openaiConfigured ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>
+                    {formatConfiguredBadge(
+                      secretsStatus?.openai,
+                      t.settingsModal.secretStatusConfigured,
+                      t.settingsModal.secretStatusUnconfigured
+                    )}
+                  </span>
+                </span>
+              </div>
+              <a
+                href="https://platform.openai.com/api-keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+              >
+                <Key className="w-3 h-3" />
+                <span>{t.settingsModal.getApiKeyLink}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-slate-700">
-                  {t.settingsModal.apiKeyLabelOpenai}
-                </label>
-                <a
-                  href="https://platform.openai.com/api-keys"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
-                >
-                  <Key className="w-3 h-3" />
-                  <span>{t.settingsModal.getApiKeyLink}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
+            {openaiUpdatedLabel && (
+              <p className="text-[11px] text-slate-500">
+                {t.settingsModal.secretUpdatedAt.replace('{date}', openaiUpdatedLabel)}
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-700">
+                {t.settingsModal.apiKeyLabelOpenai}
+              </label>
               <input
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
                 aria-label={t.settingsModal.apiKeyLabelOpenai}
-                value={config.apiKey}
-                onChange={(e) => setConfig({ ...config, apiKey: e.target.value.trim() })}
+                value={openaiKeyInput}
+                onChange={(e) => {
+                  setOpenaiFeedback(null);
+                  setOpenaiKeyInput(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                placeholder={t.settingsModal.apiKeyPlaceholderOpenai}
+                placeholder={
+                  openaiConfigured
+                    ? t.settingsModal.secretReplacePlaceholderOpenai
+                    : t.settingsModal.apiKeyPlaceholderOpenai
+                }
               />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingOpenai || !openaiKeyInput.trim()}
+                  onClick={() => void handleSaveOpenaiSecret()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <span>
+                    {isSavingOpenai ? t.settingsModal.secretSavingBtn : t.settingsModal.secretSaveBtn}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isChecking || (!openaiConfigured && !openaiKeyInput.trim())}
+                  onClick={() => void handleTestConnection()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isChecking ? 'animate-spin' : ''}`} />
+                  <span>{t.settingsModal.testConnectionBtn}</span>
+                </button>
+                {openaiConfigured && (
+                  <button
+                    type="button"
+                    disabled={isDeletingOpenai}
+                    onClick={() => void handleDeleteOpenaiSecret()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t.settingsModal.secretDeleteBtn}</span>
+                  </button>
+                )}
+              </div>
+              {openaiFeedback && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    openaiFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {openaiFeedback.message}
+                </p>
+              )}
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-3 pt-2 border-t border-slate-200">
               <div className="space-y-1">
                 <label className="block text-xs font-medium text-slate-700">
                   {t.settingsModal.fastModelLabel}
@@ -347,13 +592,13 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </div>
           </div>
 
-          {/* Section 4 : Accès aux bases médicales (optionnels) — NCBI PubMed + HeTOP */}
+          {/* Section 2 : Accès aux bases médicales — NCBI PubMed + HeTOP (coffre serveur) */}
           <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200 space-y-4">
             <div className="text-xs font-semibold text-slate-800">
               {t.settingsModal.sectionMedicalBases}
             </div>
 
-            {/* 4a. Clé API NCBI PubMed */}
+            {/* 2a. Clé API NCBI PubMed */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-slate-700">
@@ -408,43 +653,31 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               )}
             </div>
 
-            {/* 4b. Compte HeTOP / CISMeF */}
+            {/* 2b. Compte HeTOP / CISMeF (chiffré côté serveur) */}
             <div className="pt-3 border-t border-slate-200 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-medium text-slate-700">
                     {t.settingsModal.hetopTitle}
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                      hetopStatus
-                        ? hetopStatus.ok
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border border-rose-200'
-                        : hetopConfigured
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold font-mono ${
+                      hetopConfigured
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        hetopStatus
-                          ? hetopStatus.ok
-                            ? 'bg-emerald-500'
-                            : 'bg-rose-500'
-                          : hetopConfigured
-                            ? 'bg-emerald-500'
-                            : 'bg-slate-400'
+                        hetopConfigured ? 'bg-emerald-500' : 'bg-slate-400'
                       }`}
                     />
                     <span>
-                      {hetopStatus
-                        ? hetopStatus.ok
-                          ? t.settingsModal.hetopStatusConfigured
-                          : t.step2.pubmedUnavailableValue
-                        : hetopConfigured
-                          ? t.settingsModal.hetopStatusConfigured
-                          : t.settingsModal.hetopStatusUnconfigured}
+                      {formatConfiguredBadge(
+                        secretsStatus?.hetop,
+                        t.settingsModal.secretStatusConfigured,
+                        t.settingsModal.hetopStatusUnconfigured
+                      )}
                     </span>
                   </span>
                 </div>
@@ -459,6 +692,12 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 </a>
               </div>
 
+              {hetopUpdatedLabel && (
+                <p className="text-[11px] text-slate-500">
+                  {t.settingsModal.secretUpdatedAt.replace('{date}', hetopUpdatedLabel)}
+                </p>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="block text-[11px] font-medium text-slate-600">
@@ -469,7 +708,10 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                     autoComplete="off"
                     spellCheck={false}
                     value={hetopUser}
-                    onChange={(e) => setHetopUser(e.target.value)}
+                    onChange={(e) => {
+                      setHetopStatus(null);
+                      setHetopUser(e.target.value);
+                    }}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
                     placeholder={t.settingsModal.hetopUsernamePlaceholder}
                   />
@@ -483,7 +725,10 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                     autoComplete="off"
                     spellCheck={false}
                     value={hetopPass}
-                    onChange={(e) => setHetopPass(e.target.value)}
+                    onChange={(e) => {
+                      setHetopStatus(null);
+                      setHetopPass(e.target.value);
+                    }}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
                     placeholder={t.settingsModal.hetopPasswordPlaceholder}
                   />
@@ -494,15 +739,38 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 <p className="text-[11px] text-slate-500">
                   {t.settingsModal.hetopHelp}
                 </p>
-                <button
-                  type="button"
-                  disabled={isCheckingHetop || !hetopUser.trim() || !hetopPass.trim()}
-                  onClick={() => void handleTestHetop()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer shrink-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isCheckingHetop ? 'animate-spin' : ''}`} />
-                  <span>{t.settingsModal.hetopTestBtn}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isSavingHetop || !hetopUser.trim() || !hetopPass.trim()}
+                    onClick={() => void handleSaveHetopSecret()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <span>
+                      {isSavingHetop ? t.settingsModal.secretSavingBtn : t.settingsModal.secretSaveBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCheckingHetop || (!hetopConfigured && (!hetopUser.trim() || !hetopPass.trim()))}
+                    onClick={() => void handleTestHetop()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isCheckingHetop ? 'animate-spin' : ''}`} />
+                    <span>{t.settingsModal.hetopTestBtn}</span>
+                  </button>
+                  {hetopConfigured && (
+                    <button
+                      type="button"
+                      disabled={isDeletingHetop}
+                      onClick={() => void handleDeleteHetopSecret()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{t.settingsModal.secretDeleteBtn}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {hetopStatus && (
@@ -543,7 +811,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleClearAllCredentials}
+              onClick={() => void handleClearAllCredentials()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -558,11 +826,11 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </button>
             <button
               type="button"
-              disabled={!canSaveSettings}
-              onClick={handleSave}
+              disabled={isSavingAll}
+              onClick={() => void handleSave()}
               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
-              {t.settingsModal.saveBtn}
+              {isSavingAll ? t.settingsModal.secretSavingBtn : t.settingsModal.saveBtn}
             </button>
           </div>
         </div>

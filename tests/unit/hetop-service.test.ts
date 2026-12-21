@@ -4,7 +4,7 @@ import {
   clearHetopCredentials,
   resetHetopCircuitBreaker,
   searchHetopMesh,
-  setHetopCredentials
+  setHetopConfiguredStatus
 } from '../../src/services/hetopService';
 
 function createMemoryStorage(): Storage {
@@ -53,7 +53,7 @@ describe('hetopService — timeout 4,5 s, coupe-circuit résilient & déduplicat
     vi.stubGlobal('sessionStorage', createMemoryStorage());
     vi.stubGlobal('localStorage', createMemoryStorage());
     resetHetopCircuitBreaker();
-    setHetopCredentials('hetop_user', 'hetop_pass');
+    setHetopConfiguredStatus(true);
   });
 
   afterEach(() => {

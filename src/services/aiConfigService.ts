@@ -1,9 +1,12 @@
 /**
- * Service de configuration IA & gestion des identifiants locaux (sessionStorage) pour MeSHcraft Studio.
+ * Service de configuration IA (modèles actifs) pour MeSHcraft Studio.
  *
- * Centralise la configuration OpenAI (`AiConfig`), la résolution du modèle par tier,
- * la vérification live de connexion et les prédicats de déverrouillage des prérequis.
- * Ré-exporté intégralement par `localAiService.ts` pour rétrocompatibilité.
+ * Lot 3 (zéro-egress) :
+ * - Aucune clé API n'est lue ni écrite dans `localStorage`, `sessionStorage` ou en mémoire globale.
+ * - `getAiConfig().apiKey` vaut toujours `''` ; la disponibilité d'une clé OpenAI provient
+ *   exclusivement du statut serveur (`secretsService.isOpenAiSecretConfigured()`).
+ * - Les modèles (`fastModel`, `reasoningModel`) sont maintenus en mémoire et synchronisés
+ *   via `/api/preferences`.
  */
 
 import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
@@ -17,6 +20,11 @@ import {
   validateOpenAiModel,
   testOpenAiConnection
 } from './openAiClient';
+import {
+  purgeLegacyClientSecrets,
+  resetCachedSecretsStatus,
+  setCachedSecretsStatus
+} from './secretsService';
 
 export type AiProvider = 'openai';
 export type AiTaskTier = 'reasoning' | 'batch' | 'fast';
@@ -49,7 +57,8 @@ const DEFAULT_CONFIG: AiConfig = {
   reasoningModel: DEFAULT_REASONING_MODEL
 };
 
-const CONFIG_STORAGE_KEY = 'meshcraft_ai_config';
+let inMemoryFastModel: string = DEFAULT_FAST_MODEL;
+let inMemoryReasoningModel: string = DEFAULT_REASONING_MODEL;
 
 export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
   if (taskTier === 'batch' || taskTier === 'fast') {
@@ -77,91 +86,66 @@ export function getActiveProviderLabel(config?: AiConfig, taskTier: AiTaskTier =
 }
 
 export function getAiConfig(): AiConfig {
-  try {
-    const saved = sessionStorage.getItem(CONFIG_STORAGE_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved) as Record<string, unknown>;
-      const rawKey =
-        typeof parsed.apiKey === 'string'
-          ? parsed.apiKey
-          : typeof parsed.openaiApiKey === 'string'
-            ? parsed.openaiApiKey
-            : '';
-      const rawFastModel =
-        typeof parsed.fastModel === 'string'
-          ? parsed.fastModel
-          : typeof parsed.openaiBatchModel === 'string'
-            ? parsed.openaiBatchModel
-            : undefined;
-      const rawReasoningModel =
-        typeof parsed.reasoningModel === 'string'
-          ? parsed.reasoningModel
-          : typeof parsed.openaiModel === 'string'
-            ? parsed.openaiModel
-            : undefined;
-
-      return {
-        provider: 'openai',
-        apiKey: cleanApiKey(rawKey),
-        fastModel: validateOpenAiModel(rawFastModel, DEFAULT_FAST_MODEL),
-        reasoningModel: validateOpenAiModel(rawReasoningModel, DEFAULT_REASONING_MODEL)
-      };
-    }
-  } catch {}
-  return { ...DEFAULT_CONFIG };
+  return {
+    provider: 'openai',
+    apiKey: '',
+    fastModel: validateOpenAiModel(inMemoryFastModel, DEFAULT_FAST_MODEL),
+    reasoningModel: validateOpenAiModel(inMemoryReasoningModel, DEFAULT_REASONING_MODEL)
+  };
 }
 
 export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
-  const current = getAiConfig();
   const legacyRecord = config as Record<string, unknown>;
-  const rawKey =
-    config.apiKey !== undefined
-      ? config.apiKey
-      : typeof legacyRecord.openaiApiKey === 'string'
-        ? legacyRecord.openaiApiKey
-        : current.apiKey;
   const rawFast =
     config.fastModel !== undefined
       ? config.fastModel
       : typeof legacyRecord.openaiBatchModel === 'string'
         ? legacyRecord.openaiBatchModel
-        : current.fastModel;
+        : inMemoryFastModel;
   const rawReasoning =
     config.reasoningModel !== undefined
       ? config.reasoningModel
       : typeof legacyRecord.openaiModel === 'string'
         ? legacyRecord.openaiModel
-        : current.reasoningModel;
+        : inMemoryReasoningModel;
 
-  const updated: AiConfig = {
-    provider: 'openai',
-    apiKey: cleanApiKey(rawKey),
-    fastModel: validateOpenAiModel(rawFast, DEFAULT_FAST_MODEL),
-    reasoningModel: validateOpenAiModel(rawReasoning, DEFAULT_REASONING_MODEL)
-  };
+  inMemoryFastModel = validateOpenAiModel(rawFast, DEFAULT_FAST_MODEL);
+  inMemoryReasoningModel = validateOpenAiModel(rawReasoning, DEFAULT_REASONING_MODEL);
 
-  try {
-    sessionStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(updated));
-    try {
-      localStorage.removeItem(CONFIG_STORAGE_KEY);
-    } catch {}
-  } catch {}
-  return updated;
+  // Ne conserve JAMAIS la valeur de la clé API côté client ; met uniquement à jour
+  // le drapeau booléen de configuration en mémoire si fourni (rétrocompatibilité tests).
+  const hasExplicitKeyField =
+    config.apiKey !== undefined || typeof legacyRecord.openaiApiKey === 'string';
+  if (hasExplicitKeyField) {
+    const rawKey =
+      config.apiKey !== undefined
+        ? config.apiKey
+        : typeof legacyRecord.openaiApiKey === 'string'
+          ? legacyRecord.openaiApiKey
+          : '';
+    const isConfigured = cleanApiKey(rawKey).length > 0;
+    setCachedSecretsStatus({
+      openai: isConfigured
+        ? { configured: true, hint: '••••', updatedAt: Date.now() }
+        : { configured: false, hint: null, updatedAt: null }
+    });
+  }
+
+  purgeLegacyClientSecrets();
+  return getAiConfig();
 }
 
 export function clearAiConfig(): AiConfig {
-  try {
-    sessionStorage.removeItem(CONFIG_STORAGE_KEY);
-  } catch {}
-  try {
-    localStorage.removeItem(CONFIG_STORAGE_KEY);
-  } catch {}
+  inMemoryFastModel = DEFAULT_FAST_MODEL;
+  inMemoryReasoningModel = DEFAULT_REASONING_MODEL;
+  purgeLegacyClientSecrets();
+  resetCachedSecretsStatus();
   return { ...DEFAULT_CONFIG };
 }
 
 /**
- * Purge intégralement toutes les clés API (OpenAI, NCBI)
- * et identifiants HeTOP/CISMeF en sessionStorage, localStorage (héritage) et caches RAM.
+ * Purge intégralement toutes les anciennes clés locales (OpenAI, HeTOP, NCBI)
+ * et réinitialise les caches RAM.
  */
 export function clearAllCredentials(): AiConfig {
   const emptyConfig = clearAiConfig();
@@ -172,7 +156,7 @@ export function clearAllCredentials(): AiConfig {
 }
 
 /**
- * Effectue un appel léger de vérification de la connexion OpenAI (clé + modèle d'analyse)
+ * Effectue un appel de vérification OpenAI via le serveur (`POST /api/secrets/openai/test`)
  * en mesurant la latence et en remontant toute erreur HTTP/réseau réelle.
  */
 export async function testAiConnectionLive(
@@ -181,7 +165,7 @@ export async function testAiConnectionLive(
   const baseConfig = getAiConfig();
   const merged: AiConfig = {
     provider: 'openai',
-    apiKey: cleanApiKey(overrideConfig?.apiKey !== undefined ? overrideConfig.apiKey : baseConfig.apiKey),
+    apiKey: '',
     fastModel: validateOpenAiModel(overrideConfig?.fastModel ?? baseConfig.fastModel, DEFAULT_FAST_MODEL),
     reasoningModel: validateOpenAiModel(
       overrideConfig?.reasoningModel ?? baseConfig.reasoningModel,
@@ -190,7 +174,8 @@ export async function testAiConnectionLive(
   };
   const activeReasoningModel = resolveActiveModelForTask(merged, 'reasoning');
   const activeBatchModel = resolveActiveModelForTask(merged, 'batch');
-  const testResult = await testOpenAiConnection(merged.apiKey, activeReasoningModel);
+  const temporaryKey = cleanApiKey(overrideConfig?.apiKey);
+  const testResult = await testOpenAiConnection(temporaryKey || undefined, activeReasoningModel);
 
   return {
     online: testResult.ok,
@@ -211,10 +196,14 @@ export async function checkLocalAiStatus(overrideConfig?: Partial<AiConfig>): Pr
 export function canUnlockPrerequisitesModal(params: {
   readonly activeKey: string;
   readonly testedStatus: LiveAiConnectionResult | null;
+  readonly isOpenAiConfiguredOnServer?: boolean;
 }): boolean {
   if (params.testedStatus?.online) return true;
   if (params.testedStatus && !params.testedStatus.online && params.testedStatus.httpStatus) {
     return false;
+  }
+  if (params.isOpenAiConfiguredOnServer && !params.activeKey.trim()) {
+    return true;
   }
   return params.activeKey.trim().length >= 10;
 }
@@ -227,8 +216,16 @@ export function canUnlockAllPrerequisites(params: {
   readonly hetopUser: string;
   readonly hetopPass: string;
   readonly hetopTestedStatus: { readonly ok: boolean } | null;
+  readonly isOpenAiConfiguredOnServer?: boolean;
+  readonly isHetopConfiguredOnServer?: boolean;
 }): boolean {
-  if (!canUnlockPrerequisitesModal({ activeKey: params.activeKey, testedStatus: params.testedStatus })) {
+  if (
+    !canUnlockPrerequisitesModal({
+      activeKey: params.activeKey,
+      testedStatus: params.testedStatus,
+      isOpenAiConfiguredOnServer: params.isOpenAiConfiguredOnServer
+    })
+  ) {
     return false;
   }
   const ncbiOk = params.ncbiTestedStatus
@@ -237,8 +234,9 @@ export function canUnlockAllPrerequisites(params: {
   if (!ncbiOk) {
     return false;
   }
+  const hasHetopDraft = Boolean(params.hetopUser.trim() && params.hetopPass.trim());
   const hetopOk = params.hetopTestedStatus
     ? params.hetopTestedStatus.ok
-    : Boolean(params.hetopUser.trim() && params.hetopPass.trim());
+    : hasHetopDraft || Boolean(params.isHetopConfiguredOnServer && !params.hetopUser.trim() && !params.hetopPass.trim());
   return hetopOk;
 }

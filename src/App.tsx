@@ -172,7 +172,7 @@ function MeSHcraftStudioShell() {
     resultDataRef.current = resultData;
   }, [resultData]);
 
-  const { user, logout, updatePreferences, refreshAuth } = useAuth();
+  const { user, secretsStatus, logout, updatePreferences, refreshAuth } = useAuth();
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>({ status: 'synced' });
   const cloudAdapterRef = useRef<CloudReviewStorageAdapter | null>(null);
   const wasScreeningActiveRef = useRef<boolean>(false);
@@ -289,6 +289,7 @@ function MeSHcraftStudioShell() {
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
   const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
+  const effectiveIsHetopConnected = Boolean(secretsStatus?.hetop.configured ?? isHetopConnected);
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
 
   useEffect(() => {
@@ -1064,16 +1065,45 @@ function MeSHcraftStudioShell() {
     }
   };
 
+  const isApprovedUser = user?.status === 'approved';
+  const serverSecretsLoaded = secretsStatus !== null;
+  const isOpenAiServerConfigured = Boolean(secretsStatus?.openai.configured);
+
   useEffect(() => {
-    checkLocalAiStatus().then(st => {
-      setAiStatus(st);
-      if (!st?.online) {
+    if (!isApprovedUser || !serverSecretsLoaded) {
+      return;
+    }
+    let active = true;
+    const verifyOpenAi = async () => {
+      if (!isOpenAiServerConfigured) {
+        if (!active) return;
+        setAiStatus({
+          online: false,
+          provider: 'OpenAI',
+          models: [],
+          activeModel: getAiConfig().reasoningModel,
+          batchModel: getAiConfig().fastModel,
+          message: 'Clé API OpenAI non configurée.'
+        });
         setIsPrerequisitesOpen(true);
+        return;
       }
-    }).catch(() => {
-      setIsPrerequisitesOpen(true);
-    });
-  }, []);
+      try {
+        const st = await checkLocalAiStatus();
+        if (!active) return;
+        setAiStatus(st);
+        if (!st?.online) {
+          setIsPrerequisitesOpen(true);
+        }
+      } catch {
+        if (active) setIsPrerequisitesOpen(true);
+      }
+    };
+    void verifyOpenAi();
+    return () => {
+      active = false;
+    };
+  }, [isApprovedUser, serverSecretsLoaded, isOpenAiServerConfigured]);
 
   const buildSnapshotPayload = useCallback(
     (id: string, titleOverride?: string, existingCreatedAt?: number): SavedReviewSnapshot => {
@@ -1550,7 +1580,7 @@ function MeSHcraftStudioShell() {
         onOpenHistory={() => setIsHistoryOpen(true)}
         onOpenPrerequisites={() => setIsPrerequisitesOpen(true)}
         onOpenAiSettings={() => setIsAiSettingsOpen(true)}
-        isHetopConnected={isHetopConnected}
+        isHetopConnected={effectiveIsHetopConnected}
         hasNcbiKey={hasNcbiApiKey()}
         isAiOnline={aiStatus?.online ?? false}
         aiProvider={getAiConfig().provider}
