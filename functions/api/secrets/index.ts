@@ -53,9 +53,10 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
   const rows = await listUserSecretRows(db, user.id);
   let openai: SecretMetadataDto = { ...EMPTY_METADATA };
   let hetop: SecretMetadataDto = { ...EMPTY_METADATA };
+  let ncbi: SecretMetadataDto = { ...EMPTY_METADATA };
 
   for (const row of rows) {
-    if (row.provider !== 'openai' && row.provider !== 'hetop') {
+    if (row.provider !== 'openai' && row.provider !== 'hetop' && row.provider !== 'ncbi') {
       continue;
     }
     try {
@@ -72,8 +73,10 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
       };
       if (row.provider === 'openai') {
         openai = meta;
-      } else {
+      } else if (row.provider === 'hetop') {
         hetop = meta;
+      } else {
+        ncbi = meta;
       }
     } catch (err: unknown) {
       if (err instanceof VaultDecryptError) {
@@ -85,12 +88,14 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
         };
         if (row.provider === 'openai') {
           openai = degraded;
-        } else {
+        } else if (row.provider === 'hetop') {
           hetop = degraded;
+        } else {
+          ncbi = degraded;
         }
       }
     }
   }
 
-  return jsonResponse({ openai, hetop }, 200);
+  return jsonResponse({ openai, hetop, ncbi }, 200);
 };

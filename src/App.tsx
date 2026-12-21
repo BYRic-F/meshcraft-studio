@@ -1581,7 +1581,7 @@ function MeSHcraftStudioShell() {
         onOpenPrerequisites={() => setIsPrerequisitesOpen(true)}
         onOpenAiSettings={() => setIsAiSettingsOpen(true)}
         isHetopConnected={effectiveIsHetopConnected}
-        hasNcbiKey={hasNcbiApiKey()}
+        hasNcbiKey={Boolean(secretsStatus?.ncbi.configured ?? hasNcbiApiKey())}
         isAiOnline={aiStatus?.online ?? false}
         aiProvider={getAiConfig().provider}
         historyCount={savedReviews.length}

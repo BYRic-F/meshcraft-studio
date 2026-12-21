@@ -11,7 +11,7 @@
 
 import { inspectResponseForAuthInvalidation } from './authService';
 
-export type SecretProvider = 'openai' | 'hetop';
+export type SecretProvider = 'openai' | 'hetop' | 'ncbi';
 
 export interface SecretProviderStatus {
   readonly configured: boolean;
@@ -22,6 +22,7 @@ export interface SecretProviderStatus {
 export interface SecretsStatusMap {
   readonly openai: SecretProviderStatus;
   readonly hetop: SecretProviderStatus;
+  readonly ncbi: SecretProviderStatus;
 }
 
 export interface SecretTestResult {
@@ -57,19 +58,22 @@ const EMPTY_PROVIDER_STATUS: SecretProviderStatus = {
 
 const DEFAULT_SECRETS_STATUS: SecretsStatusMap = {
   openai: { ...EMPTY_PROVIDER_STATUS },
-  hetop: { ...EMPTY_PROVIDER_STATUS }
+  hetop: { ...EMPTY_PROVIDER_STATUS },
+  ncbi: { ...EMPTY_PROVIDER_STATUS }
 };
 
 const LEGACY_CLIENT_SECRET_KEYS: readonly string[] = [
   'meshcraft_ai_config',
-  'meshcraft_hetop_creds'
+  'meshcraft_hetop_creds',
+  'meshcraft_ncbi_api_key'
 ];
 
 type SecretsStatusListener = (status: SecretsStatusMap) => void;
 
 let cachedSecretsStatus: SecretsStatusMap = {
   openai: { ...EMPTY_PROVIDER_STATUS },
-  hetop: { ...EMPTY_PROVIDER_STATUS }
+  hetop: { ...EMPTY_PROVIDER_STATUS },
+  ncbi: { ...EMPTY_PROVIDER_STATUS }
 };
 let hasLoadedServerStatus = false;
 const statusListeners = new Set<SecretsStatusListener>();
@@ -91,7 +95,8 @@ export function subscribeSecretsStatus(listener: SecretsStatusListener): () => v
 export function getCachedSecretsStatus(): SecretsStatusMap {
   return {
     openai: { ...cachedSecretsStatus.openai },
-    hetop: { ...cachedSecretsStatus.hetop }
+    hetop: { ...cachedSecretsStatus.hetop },
+    ncbi: { ...cachedSecretsStatus.ncbi }
   };
 }
 
@@ -107,10 +112,15 @@ export function isHetopSecretConfigured(): boolean {
   return cachedSecretsStatus.hetop.configured;
 }
 
+export function isNcbiSecretConfigured(): boolean {
+  return cachedSecretsStatus.ncbi.configured;
+}
+
 export function setCachedSecretsStatus(patch: Partial<SecretsStatusMap>): SecretsStatusMap {
   cachedSecretsStatus = {
     openai: patch.openai ? { ...patch.openai } : { ...cachedSecretsStatus.openai },
-    hetop: patch.hetop ? { ...patch.hetop } : { ...cachedSecretsStatus.hetop }
+    hetop: patch.hetop ? { ...patch.hetop } : { ...cachedSecretsStatus.hetop },
+    ncbi: patch.ncbi ? { ...patch.ncbi } : { ...cachedSecretsStatus.ncbi }
   };
   notifyListeners();
   return getCachedSecretsStatus();
@@ -119,7 +129,8 @@ export function setCachedSecretsStatus(patch: Partial<SecretsStatusMap>): Secret
 export function resetCachedSecretsStatus(): void {
   cachedSecretsStatus = {
     openai: { ...DEFAULT_SECRETS_STATUS.openai },
-    hetop: { ...DEFAULT_SECRETS_STATUS.hetop }
+    hetop: { ...DEFAULT_SECRETS_STATUS.hetop },
+    ncbi: { ...DEFAULT_SECRETS_STATUS.ncbi }
   };
   hasLoadedServerStatus = false;
   notifyListeners();
@@ -175,16 +186,17 @@ export async function getSecretsStatus(): Promise<SecretsStatusMap> {
     const errPayload = (await res.json().catch(() => null)) as { message?: string } | null;
     throw new Error(errPayload?.message || `HTTP ${res.status}`);
   }
-  const data = (await res.json()) as { openai?: unknown; hetop?: unknown };
+  const data = (await res.json()) as { openai?: unknown; hetop?: unknown; ncbi?: unknown };
   hasLoadedServerStatus = true;
   return setCachedSecretsStatus({
     openai: normalizeProviderStatus(data?.openai),
-    hetop: normalizeProviderStatus(data?.hetop)
+    hetop: normalizeProviderStatus(data?.hetop),
+    ncbi: normalizeProviderStatus(data?.ncbi)
   });
 }
 
 export async function saveSecret(
-  provider: 'openai',
+  provider: 'openai' | 'ncbi',
   payload: SaveOpenAiSecretPayload
 ): Promise<SecretProviderStatus>;
 export async function saveSecret(

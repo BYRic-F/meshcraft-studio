@@ -416,6 +416,7 @@ export interface TranslationDictionary {
     readonly secretSavedSuccess: string;
     readonly secretDeletedSuccess: string;
     readonly secretReplacePlaceholderOpenai: string;
+    readonly secretReplacePlaceholderNcbi: string;
     readonly footerLocalNote: string;
     readonly footerSavedFeedback: string;
     readonly footerClearedFeedback: string;
@@ -1033,7 +1034,7 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopStatusConfigured: 'Identifiants enregistrés',
     hetopStatusUnconfigured: 'Non configuré',
-    vaultSecurityNote: 'Chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
+    vaultSecurityNote: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
     secretStatusConfigured: 'Configurée',
     secretStatusUnconfigured: 'Non configurée',
     secretUpdatedAt: 'Mise à jour le {date}',
@@ -1043,7 +1044,8 @@ export const frDictionary: TranslationDictionary = {
     secretSavedSuccess: 'Secret chiffré enregistré côté serveur.',
     secretDeletedSuccess: 'Secret supprimé du coffre serveur.',
     secretReplacePlaceholderOpenai: 'Saisir une nouvelle clé pour remplacer (sk-...)…',
-    footerLocalNote: 'Vos clés OpenAI et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
+    secretReplacePlaceholderNcbi: 'Saisir une nouvelle clé NCBI pour remplacer…',
+    footerLocalNote: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
     footerSavedFeedback: 'Paramètres enregistrés.',
     footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
     clearKeysBtn: 'Déconnecter / Effacer mes clés',
@@ -1084,7 +1086,7 @@ export const frDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
-    subtitle: 'Vos clés OpenAI et HeTOP sont chiffrées côté serveur (AES-256-GCM) et ne sont jamais réexposées au navigateur.',
+    subtitle: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et ne sont jamais réexposées au navigateur.',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
     aiBlockTitle: '1. Clé API OpenAI',
@@ -1660,7 +1662,7 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopStatusConfigured: 'Credentials saved',
     hetopStatusUnconfigured: 'Not configured',
-    vaultSecurityNote: 'Encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
+    vaultSecurityNote: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
     secretStatusConfigured: 'Configured',
     secretStatusUnconfigured: 'Not configured',
     secretUpdatedAt: 'Updated on {date}',
@@ -1670,7 +1672,8 @@ export const enDictionary: TranslationDictionary = {
     secretSavedSuccess: 'Encrypted secret saved on server.',
     secretDeletedSuccess: 'Secret deleted from server vault.',
     secretReplacePlaceholderOpenai: 'Enter a new key to replace (sk-...)…',
-    footerLocalNote: 'Your OpenAI and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
+    secretReplacePlaceholderNcbi: 'Enter a new NCBI key to replace…',
+    footerLocalNote: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
     footerSavedFeedback: 'Settings saved.',
     footerClearedFeedback: 'All API keys and accounts have been cleared.',
     clearKeysBtn: 'Disconnect / Clear keys',
@@ -1711,7 +1714,7 @@ export const enDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
-    subtitle: 'Your OpenAI and HeTOP keys are encrypted server-side (AES-256-GCM) and are never re-exposed to the browser.',
+    subtitle: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and are never re-exposed to the browser.',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
     aiBlockTitle: '1. OpenAI API key',

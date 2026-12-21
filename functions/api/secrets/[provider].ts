@@ -3,7 +3,7 @@
  * DELETE /api/secrets/:provider
  *
  * Enregistre (AES-256-GCM + AAD user_id:provider) ou supprime un secret de l'utilisateur courant.
- * Allowlist stricte : `openai` | `hetop`.
+ * Allowlist stricte : `openai` | `hetop` | `ncbi`.
  */
 
 import { jsonResponse } from '../../_shared/auth';
@@ -54,7 +54,7 @@ export const onRequestPut: PagesFunction<Env, 'provider', PagesFunctionData> = a
 
   let plaintextToEncrypt = '';
 
-  if (provider === 'openai') {
+  if (provider === 'openai' || provider === 'ncbi') {
     const rawKey =
       typeof body.apiKey === 'string'
         ? body.apiKey
@@ -63,7 +63,13 @@ export const onRequestPut: PagesFunction<Env, 'provider', PagesFunctionData> = a
           : '';
     const trimmed = rawKey.trim();
     if (!trimmed) {
-      return jsonResponse({ error: 'invalid_secret', message: 'Clé API OpenAI vide.' }, 400);
+      return jsonResponse(
+        {
+          error: 'invalid_secret',
+          message: provider === 'ncbi' ? 'Clé API NCBI PubMed vide.' : 'Clé API OpenAI vide.'
+        },
+        400
+      );
     }
     if (hasControlChars(trimmed)) {
       return jsonResponse(

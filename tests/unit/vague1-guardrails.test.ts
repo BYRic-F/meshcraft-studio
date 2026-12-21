@@ -76,7 +76,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             return jsonResponse({ esearchresult: { idlist: ['522181'] } });
@@ -174,7 +175,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             return jsonResponse({ esearchresult: { idlist: ['68014859'] } });
@@ -279,7 +281,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
@@ -331,7 +334,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
@@ -551,7 +555,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
@@ -833,22 +838,40 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
     });
 
     it('testNcbiConnection et canUnlockAllPrerequisites exigent OpenAI + NCBI PubMed + HeTOP et testent la clé NCBI', async () => {
-      const missingRes = await testNcbiConnection('');
-      expect(missingRes.ok).toBe(false);
-
       vi.stubGlobal(
         'fetch',
         vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
+          expect(url).toBe('/api/secrets/ncbi/test');
           expect(url).not.toContain('api_key=');
           expect(init?.method).toBe('POST');
           const bodyStr = String(init?.body ?? '');
-          if (bodyStr.includes('invalid-ncbi-key')) {
-            return new Response(JSON.stringify({ error: 'API key invalid' }), { status: 400 });
+          if (!bodyStr) {
+            return jsonResponse({
+              ok: false,
+              code: 'not_configured',
+              message: 'Aucune clé API NCBI PubMed enregistrée.'
+            });
           }
-          return jsonResponse({ einforesult: { dbinfo: { dbname: 'pubmed' } } });
+          if (bodyStr.includes('invalid-ncbi-key')) {
+            return jsonResponse({
+              ok: false,
+              code: 'invalid_key',
+              httpStatus: 400,
+              message: 'Clé API NCBI invalide ou refusée (HTTP 400).'
+            });
+          }
+          return jsonResponse({
+            ok: true,
+            latencyMs: 15,
+            httpStatus: 200,
+            message: 'Connecté · NCBI PubMed (15 ms)'
+          });
         })
       );
+
+      const missingRes = await testNcbiConnection('');
+      expect(missingRes.ok).toBe(false);
 
       const badRes = await testNcbiConnection('invalid-ncbi-key');
       expect(badRes.ok).toBe(false);
@@ -1024,7 +1047,8 @@ describe('Vague 1 (Lots 2–5) · Garde-fous déterministes SCR, Troncatures, Re
         'fetch',
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
           const url = new URL(
-            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+            'http://localhost'
           );
           if (url.pathname.endsWith('esearch.fcgi')) {
             const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;

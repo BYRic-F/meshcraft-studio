@@ -1,5 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, RefreshCw, X, Key, ExternalLink, CheckCircle2, Trash2, ShieldCheck } from 'lucide-react';
+import {
+  Settings,
+  RefreshCw,
+  X,
+  Key,
+  ExternalLink,
+  CheckCircle2,
+  XCircle,
+  Trash2,
+  ShieldCheck
+} from 'lucide-react';
 import {
   getAiConfig,
   saveAiConfig,
@@ -12,12 +22,7 @@ import {
   DEFAULT_REASONING_MODEL
 } from '../services/localAiService';
 import { validateOpenAiModel } from '../services/openAiClient';
-import {
-  getNcbiApiKey,
-  setNcbiApiKey,
-  testNcbiConnection,
-  NcbiConnectionTestResult
-} from '../services/pubmedApi';
+import { testNcbiConnection } from '../services/pubmedApi';
 import {
   resetHetopCircuitBreaker,
   testHetopConnection
@@ -34,6 +39,11 @@ interface AiSettingsModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly onStatusChange?: (status: LocalModelStatus) => void;
+}
+
+interface FeedbackState {
+  readonly ok: boolean;
+  readonly message: string;
 }
 
 function formatSecretDate(timestamp: number | null, locale: string): string | null {
@@ -57,22 +67,44 @@ function formatConfiguredBadge(
   return status.hint ? `${configuredLabel} ${status.hint}` : configuredLabel;
 }
 
+function SecretFeedbackBanner({ feedback }: { readonly feedback: FeedbackState }) {
+  return (
+    <div
+      className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
+        feedback.ok
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          : 'bg-rose-50 border-rose-200 text-rose-800'
+      }`}
+    >
+      {feedback.ok ? (
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+      ) : (
+        <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+      )}
+      <span>{feedback.message}</span>
+    </div>
+  );
+}
+
 export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiSettingsModalProps) {
   const { t, locale } = useTranslation();
   const { updatePreferences, secretsStatus, refreshSecretsStatus } = useAuth();
   const [config, setConfig] = useState<AiConfig>(() => getAiConfig());
+
   const [openaiKeyInput, setOpenaiKeyInput] = useState<string>('');
-  const [openaiFeedback, setOpenaiFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [openaiFeedback, setOpenaiFeedback] = useState<FeedbackState | null>(null);
   const [isSavingOpenai, setIsSavingOpenai] = useState<boolean>(false);
   const [isDeletingOpenai, setIsDeletingOpenai] = useState<boolean>(false);
 
-  const [ncbiKey, setNcbiKeyInput] = useState<string>(() => getNcbiApiKey() || '');
-  const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
+  const [ncbiKeyInput, setNcbiKeyInput] = useState<string>('');
+  const [ncbiFeedback, setNcbiFeedback] = useState<FeedbackState | null>(null);
   const [isCheckingNcbi, setIsCheckingNcbi] = useState<boolean>(false);
+  const [isSavingNcbi, setIsSavingNcbi] = useState<boolean>(false);
+  const [isDeletingNcbi, setIsDeletingNcbi] = useState<boolean>(false);
 
   const [hetopUser, setHetopUser] = useState<string>('');
   const [hetopPass, setHetopPass] = useState<string>('');
-  const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [hetopFeedback, setHetopFeedback] = useState<FeedbackState | null>(null);
   const [isCheckingHetop, setIsCheckingHetop] = useState<boolean>(false);
   const [isSavingHetop, setIsSavingHetop] = useState<boolean>(false);
   const [isDeletingHetop, setIsDeletingHetop] = useState<boolean>(false);
@@ -95,11 +127,11 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       setConfig(getAiConfig());
       setOpenaiKeyInput('');
       setOpenaiFeedback(null);
-      setNcbiKeyInput(getNcbiApiKey() || '');
-      setNcbiStatus(null);
+      setNcbiKeyInput('');
+      setNcbiFeedback(null);
       setHetopUser('');
       setHetopPass('');
-      setHetopStatus(null);
+      setHetopFeedback(null);
       setSavedSuccess(false);
       setClearedSuccess(false);
     }
@@ -115,6 +147,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     try {
       const res = await testAiConnectionLive(activeConf);
       setStatus(res);
+      setOpenaiFeedback({ ok: res.online, message: res.message });
       onStatusChangeRef.current?.(res);
     } finally {
       setIsChecking(false);
@@ -174,10 +207,50 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const handleTestNcbi = async () => {
     setIsCheckingNcbi(true);
     try {
-      const res = await testNcbiConnection(ncbiKey.trim());
-      setNcbiStatus(res);
+      const trimmed = ncbiKeyInput.trim();
+      const res = trimmed ? await testNcbiConnection(trimmed) : await testNcbiConnection();
+      setNcbiFeedback({ ok: res.ok, message: res.message });
     } finally {
       setIsCheckingNcbi(false);
+    }
+  };
+
+  const handleSaveNcbiSecret = async () => {
+    const trimmed = ncbiKeyInput.trim();
+    if (!trimmed || isSavingNcbi) return;
+    setIsSavingNcbi(true);
+    setNcbiFeedback(null);
+    try {
+      await saveSecret('ncbi', { apiKey: trimmed });
+      setNcbiKeyInput('');
+      setNcbiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      await refreshSecretsStatus();
+    } catch (err: unknown) {
+      setNcbiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de l’enregistrement NCBI.'
+      });
+    } finally {
+      setIsSavingNcbi(false);
+    }
+  };
+
+  const handleDeleteNcbiSecret = async () => {
+    if (isDeletingNcbi) return;
+    setIsDeletingNcbi(true);
+    setNcbiFeedback(null);
+    try {
+      await deleteSecret('ncbi');
+      setNcbiKeyInput('');
+      setNcbiFeedback({ ok: true, message: t.settingsModal.secretDeletedSuccess });
+      await refreshSecretsStatus();
+    } catch (err: unknown) {
+      setNcbiFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Erreur lors de la suppression NCBI.'
+      });
+    } finally {
+      setIsDeletingNcbi(false);
     }
   };
 
@@ -188,7 +261,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         hetopUser.trim() && hetopPass.trim()
           ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
           : await testHetopConnection();
-      setHetopStatus({ ok: res.success, message: res.message });
+      setHetopFeedback({ ok: res.success, message: res.message });
     } finally {
       setIsCheckingHetop(false);
     }
@@ -199,16 +272,16 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     const trimmedPass = hetopPass.trim();
     if (!trimmedUser || !trimmedPass || isSavingHetop) return;
     setIsSavingHetop(true);
-    setHetopStatus(null);
+    setHetopFeedback(null);
     try {
       await saveSecret('hetop', { username: trimmedUser, password: trimmedPass });
       setHetopUser('');
       setHetopPass('');
       resetHetopCircuitBreaker();
-      setHetopStatus({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      setHetopFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
       await refreshSecretsStatus();
     } catch (err: unknown) {
-      setHetopStatus({
+      setHetopFeedback({
         ok: false,
         message: err instanceof Error ? err.message : 'Erreur lors de l’enregistrement HeTOP.'
       });
@@ -220,16 +293,16 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const handleDeleteHetopSecret = async () => {
     if (isDeletingHetop) return;
     setIsDeletingHetop(true);
-    setHetopStatus(null);
+    setHetopFeedback(null);
     try {
       await deleteSecret('hetop');
       setHetopUser('');
       setHetopPass('');
       resetHetopCircuitBreaker();
-      setHetopStatus({ ok: true, message: t.settingsModal.secretDeletedSuccess });
+      setHetopFeedback({ ok: true, message: t.settingsModal.secretDeletedSuccess });
       await refreshSecretsStatus();
     } catch (err: unknown) {
-      setHetopStatus({
+      setHetopFeedback({
         ok: false,
         message: err instanceof Error ? err.message : 'Erreur lors de la suppression HeTOP.'
       });
@@ -283,12 +356,17 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         setOpenaiKeyInput('');
         setOpenaiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
       }
+      if (ncbiKeyInput.trim()) {
+        await saveSecret('ncbi', { apiKey: ncbiKeyInput.trim() });
+        setNcbiKeyInput('');
+        setNcbiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+      }
       if (hetopUser.trim() && hetopPass.trim()) {
         await saveSecret('hetop', { username: hetopUser.trim(), password: hetopPass.trim() });
         setHetopUser('');
         setHetopPass('');
         resetHetopCircuitBreaker();
-        setHetopStatus({ ok: true, message: t.settingsModal.secretSavedSuccess });
+        setHetopFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
       }
 
       const updated = saveAiConfig({
@@ -301,7 +379,6 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         fastModel: updated.fastModel,
         reasoningModel: updated.reasoningModel
       });
-      setNcbiApiKey(ncbiKey.trim());
       await refreshSecretsStatus();
 
       setClearedSuccess(false);
@@ -320,17 +397,21 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
 
   const handleClearAllCredentials = async () => {
     try {
-      await Promise.allSettled([deleteSecret('openai'), deleteSecret('hetop')]);
+      await Promise.allSettled([
+        deleteSecret('openai'),
+        deleteSecret('ncbi'),
+        deleteSecret('hetop')
+      ]);
     } finally {
       const emptyConfig = clearAllCredentials();
       setConfig(emptyConfig);
       setOpenaiKeyInput('');
       setOpenaiFeedback(null);
       setNcbiKeyInput('');
-      setNcbiStatus(null);
+      setNcbiFeedback(null);
       setHetopUser('');
       setHetopPass('');
-      setHetopStatus(null);
+      setHetopFeedback(null);
       setSavedSuccess(false);
       setClearedSuccess(true);
       await refreshSecretsStatus();
@@ -359,8 +440,10 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   const isStatusOnline = Boolean(!isChecking && status?.online);
   const isStatusError = Boolean(!isChecking && status && !status.online);
   const openaiConfigured = Boolean(secretsStatus?.openai.configured);
+  const ncbiConfigured = Boolean(secretsStatus?.ncbi.configured);
   const hetopConfigured = Boolean(secretsStatus?.hetop.configured);
   const openaiUpdatedLabel = formatSecretDate(secretsStatus?.openai.updatedAt ?? null, locale);
+  const ncbiUpdatedLabel = formatSecretDate(secretsStatus?.ncbi.updatedAt ?? null, locale);
   const hetopUpdatedLabel = formatSecretDate(secretsStatus?.hetop.updatedAt ?? null, locale);
 
   return (
@@ -544,15 +627,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   </button>
                 )}
               </div>
-              {openaiFeedback && (
-                <p
-                  className={`text-[11px] font-medium ${
-                    openaiFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {openaiFeedback.message}
-                </p>
-              )}
+              {openaiFeedback && <SecretFeedbackBanner feedback={openaiFeedback} />}
             </div>
 
             <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -598,12 +673,34 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               {t.settingsModal.sectionMedicalBases}
             </div>
 
-            {/* 2a. Clé API NCBI PubMed */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-medium text-slate-700">
-                  {t.settingsModal.ncbiKeyLabel}
-                </label>
+            {/* 2a. Clé API NCBI PubMed (chiffrée côté serveur, gabarit harmonisé) */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="text-xs font-medium text-slate-700">
+                    {t.settingsModal.ncbiKeyLabel}
+                  </label>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold font-mono ${
+                      ncbiConfigured
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        ncbiConfigured ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>
+                      {formatConfiguredBadge(
+                        secretsStatus?.ncbi,
+                        t.settingsModal.secretStatusConfigured,
+                        t.settingsModal.secretStatusUnconfigured
+                      )}
+                    </span>
+                  </span>
+                </div>
                 <a
                   href="https://www.ncbi.nlm.nih.gov/account/settings/"
                   target="_blank"
@@ -615,45 +712,73 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   <ExternalLink className="w-3 h-3" />
                 </a>
               </div>
+
+              {ncbiUpdatedLabel && (
+                <p className="text-[11px] text-slate-500">
+                  {t.settingsModal.secretUpdatedAt.replace('{date}', ncbiUpdatedLabel)}
+                </p>
+              )}
+
               <input
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
                 aria-label={t.settingsModal.ncbiKeyLabel}
-                value={ncbiKey}
+                value={ncbiKeyInput}
                 onChange={(e) => {
-                  setNcbiStatus(null);
+                  setNcbiFeedback(null);
                   setNcbiKeyInput(e.target.value);
                 }}
                 className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                placeholder={t.settingsModal.ncbiKeyPlaceholder}
+                placeholder={
+                  ncbiConfigured
+                    ? t.settingsModal.secretReplacePlaceholderNcbi
+                    : t.settingsModal.ncbiKeyPlaceholder
+                }
               />
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-500">
                   {t.settingsModal.ncbiKeyHelp}
                 </p>
-                <button
-                  type="button"
-                  disabled={isCheckingNcbi || ncbiKey.trim().length < 8}
-                  onClick={() => void handleTestNcbi()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer shrink-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isCheckingNcbi ? 'animate-spin' : ''}`} />
-                  <span>{isCheckingNcbi ? t.settingsModal.ncbiTestingBtn : t.settingsModal.ncbiTestBtn}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isSavingNcbi || !ncbiKeyInput.trim()}
+                    onClick={() => void handleSaveNcbiSecret()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <span>
+                      {isSavingNcbi ? t.settingsModal.secretSavingBtn : t.settingsModal.secretSaveBtn}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCheckingNcbi || (!ncbiConfigured && ncbiKeyInput.trim().length < 8)}
+                    onClick={() => void handleTestNcbi()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isCheckingNcbi ? 'animate-spin' : ''}`} />
+                    <span>{isCheckingNcbi ? t.settingsModal.ncbiTestingBtn : t.settingsModal.ncbiTestBtn}</span>
+                  </button>
+                  {ncbiConfigured && (
+                    <button
+                      type="button"
+                      disabled={isDeletingNcbi}
+                      onClick={() => void handleDeleteNcbiSecret()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{t.settingsModal.secretDeleteBtn}</span>
+                    </button>
+                  )}
+                </div>
               </div>
-              {ncbiStatus && (
-                <p
-                  className={`text-[11px] font-medium ${
-                    ncbiStatus.ok ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {ncbiStatus.message}
-                </p>
-              )}
+
+              {ncbiFeedback && <SecretFeedbackBanner feedback={ncbiFeedback} />}
             </div>
 
-            {/* 2b. Compte HeTOP / CISMeF (chiffré côté serveur) */}
+            {/* 2b. Compte HeTOP / CISMeF (chiffré côté serveur, gabarit harmonisé) */}
             <div className="pt-3 border-t border-slate-200 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -709,7 +834,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                     spellCheck={false}
                     value={hetopUser}
                     onChange={(e) => {
-                      setHetopStatus(null);
+                      setHetopFeedback(null);
                       setHetopUser(e.target.value);
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
@@ -726,7 +851,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                     spellCheck={false}
                     value={hetopPass}
                     onChange={(e) => {
-                      setHetopStatus(null);
+                      setHetopFeedback(null);
                       setHetopPass(e.target.value);
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
@@ -773,15 +898,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 </div>
               </div>
 
-              {hetopStatus && (
-                <p
-                  className={`text-[11px] font-medium ${
-                    hetopStatus.ok ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {hetopStatus.message}
-                </p>
-              )}
+              {hetopFeedback && <SecretFeedbackBanner feedback={hetopFeedback} />}
             </div>
           </div>
         </div>

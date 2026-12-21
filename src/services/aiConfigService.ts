@@ -217,6 +217,7 @@ export function canUnlockAllPrerequisites(params: {
   readonly hetopPass: string;
   readonly hetopTestedStatus: { readonly ok: boolean } | null;
   readonly isOpenAiConfiguredOnServer?: boolean;
+  readonly isNcbiConfiguredOnServer?: boolean;
   readonly isHetopConfiguredOnServer?: boolean;
 }): boolean {
   if (
@@ -230,7 +231,8 @@ export function canUnlockAllPrerequisites(params: {
   }
   const ncbiOk = params.ncbiTestedStatus
     ? params.ncbiTestedStatus.ok
-    : params.ncbiKey.trim().length >= 8;
+    : params.ncbiKey.trim().length >= 8 ||
+      Boolean(params.isNcbiConfiguredOnServer && !params.ncbiKey.trim());
   if (!ncbiOk) {
     return false;
   }

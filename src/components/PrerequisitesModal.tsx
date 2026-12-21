@@ -10,8 +10,6 @@ import {
   XCircle
 } from 'lucide-react';
 import {
-  getNcbiApiKey,
-  setNcbiApiKey,
   testNcbiConnection,
   NcbiConnectionTestResult
 } from '../services/pubmedApi';
@@ -34,6 +32,31 @@ interface PrerequisitesModalProps {
   readonly onSuccess: () => void;
 }
 
+function PrerequisiteFeedbackBox({
+  ok,
+  message
+}: {
+  readonly ok: boolean;
+  readonly message: string;
+}) {
+  return (
+    <div
+      className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
+        ok
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          : 'bg-rose-50 border-rose-200 text-rose-800'
+      }`}
+    >
+      {ok ? (
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+      ) : (
+        <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+      )}
+      <span>{message}</span>
+    </div>
+  );
+}
+
 export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesModalProps) {
   const { t } = useTranslation();
   const { secretsStatus, refreshSecretsStatus } = useAuth();
@@ -42,13 +65,15 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const [aiStatus, setAiStatus] = useState<LiveAiConnectionResult | null>(null);
   const [isTestingAi, setIsTestingAi] = useState<boolean>(false);
 
-  const [ncbiKey, setNcbiKeyState] = useState<string>(() => getNcbiApiKey() || '');
+  const [ncbiKey, setNcbiKeyState] = useState<string>('');
   const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
   const [isTestingNcbi, setIsTestingNcbi] = useState<boolean>(false);
+
   const [hetopUser, setHetopUser] = useState<string>('');
   const [hetopPass, setHetopPass] = useState<string>('');
   const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [isTestingHetop, setIsTestingHetop] = useState<boolean>(false);
+
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -57,7 +82,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     setPrevIsOpen(isOpen);
     if (isOpen) {
       setApiKey('');
-      setNcbiKeyState(getNcbiApiKey() || '');
+      setNcbiKeyState('');
       setHetopUser('');
       setHetopPass('');
       setAiStatus(null);
@@ -68,6 +93,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   }
 
   const isOpenAiConfiguredOnServer = Boolean(secretsStatus?.openai.configured);
+  const isNcbiConfiguredOnServer = Boolean(secretsStatus?.ncbi.configured);
   const isHetopConfiguredOnServer = Boolean(secretsStatus?.hetop.configured);
 
   useEffect(() => {
@@ -108,7 +134,8 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const handleTestNcbiConnection = async () => {
     setIsTestingNcbi(true);
     try {
-      const res = await testNcbiConnection(ncbiKey.trim());
+      const trimmed = ncbiKey.trim();
+      const res = trimmed ? await testNcbiConnection(trimmed) : await testNcbiConnection();
       setNcbiStatus(res);
     } finally {
       setIsTestingNcbi(false);
@@ -137,6 +164,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     hetopPass,
     hetopTestedStatus: hetopStatus,
     isOpenAiConfiguredOnServer,
+    isNcbiConfiguredOnServer,
     isHetopConfiguredOnServer
   });
 
@@ -150,13 +178,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
         await saveSecret('openai', { apiKey: apiKey.trim() });
         setApiKey('');
       }
+      if (ncbiKey.trim()) {
+        await saveSecret('ncbi', { apiKey: ncbiKey.trim() });
+        setNcbiKeyState('');
+      }
       if (hetopUser.trim() && hetopPass.trim()) {
         await saveSecret('hetop', { username: hetopUser.trim(), password: hetopPass.trim() });
         setHetopUser('');
         setHetopPass('');
         resetHetopCircuitBreaker();
       }
-      setNcbiApiKey(ncbiKey.trim());
       await refreshSecretsStatus();
       onSuccess();
     } catch (err: unknown) {
@@ -189,13 +220,9 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           </div>
         </div>
 
-        {/* Corps : 3 blocs clairs (OpenAI, NCBI, HeTOP) */}
+        {/* Corps : 3 blocs harmonisés (OpenAI, NCBI PubMed, HeTOP) */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs text-slate-700">
-          {saveError && (
-            <div className="px-3.5 py-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-xs font-medium">
-              {saveError}
-            </div>
-          )}
+          {saveError && <PrerequisiteFeedbackBox ok={false} message={saveError} />}
 
           {/* Bloc 1 : Clé API OpenAI (Requis) */}
           <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3.5 shadow-2xs">
@@ -208,9 +235,11 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   {t.prerequisitesModal.badgeRequired}
                 </span>
                 {isOpenAiConfiguredOnServer && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
-                    {t.settingsModal.secretStatusConfigured}{' '}
-                    {secretsStatus?.openai.hint || ''}
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {t.settingsModal.secretStatusConfigured} {secretsStatus?.openai.hint || ''}
+                    </span>
                   </span>
                 )}
               </div>
@@ -258,20 +287,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             </div>
 
             {aiStatus ? (
-              <div
-                className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
-                  aiStatus.online
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                {aiStatus.online ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                ) : (
-                  <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                )}
-                <span>{aiStatus.message}</span>
-              </div>
+              <PrerequisiteFeedbackBox ok={aiStatus.online} message={aiStatus.message} />
             ) : (
               <p className="text-[11px] text-slate-500">
                 {isOpenAiConfiguredOnServer || apiKey.trim().length >= 10
@@ -284,7 +300,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           {/* Bloc 2 : Clé API NCBI PubMed (Requis) */}
           <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <Key className="w-4 h-4 text-slate-500" />
                 <span className="text-xs font-bold text-slate-800">
                   {t.prerequisitesModal.ncbiBlockTitle}
@@ -292,9 +308,14 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
                   {t.prerequisitesModal.badgeRequired}
                 </span>
-                {hasNcbiInput && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
-                    {t.prerequisitesModal.ncbiStatusConfigured}
+                {(isNcbiConfiguredOnServer || hasNcbiInput) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {isNcbiConfiguredOnServer && !hasNcbiInput
+                        ? `${t.settingsModal.secretStatusConfigured} ${secretsStatus?.ncbi.hint || ''}`.trim()
+                        : t.prerequisitesModal.ncbiStatusConfigured}
+                    </span>
                   </span>
                 )}
               </div>
@@ -320,12 +341,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   setNcbiStatus(null);
                   setNcbiKeyState(e.target.value);
                 }}
-                placeholder={t.prerequisitesModal.ncbiPlaceholder}
+                placeholder={
+                  isNcbiConfiguredOnServer
+                    ? t.settingsModal.secretReplacePlaceholderNcbi
+                    : t.prerequisitesModal.ncbiPlaceholder
+                }
                 className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
               />
               <button
                 type="button"
-                disabled={isTestingNcbi || !hasNcbiInput}
+                disabled={isTestingNcbi || (!isNcbiConfiguredOnServer && !hasNcbiInput)}
                 onClick={() => void handleTestNcbiConnection()}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
               >
@@ -337,20 +362,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             </div>
 
             {ncbiStatus ? (
-              <div
-                className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
-                  ncbiStatus.ok
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border-rose-200 text-rose-800'
-                }`}
-              >
-                {ncbiStatus.ok ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                ) : (
-                  <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                )}
-                <span>{ncbiStatus.message}</span>
-              </div>
+              <PrerequisiteFeedbackBox ok={ncbiStatus.ok} message={ncbiStatus.message} />
             ) : (
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 {t.prerequisitesModal.ncbiHelp}
@@ -370,10 +382,13 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   {t.prerequisitesModal.badgeRequired}
                 </span>
                 {(hasHetopInput || isHetopConfiguredOnServer) && (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
-                    {isHetopConfiguredOnServer && !hasHetopInput
-                      ? `${t.settingsModal.secretStatusConfigured} ${secretsStatus?.hetop.hint || ''}`.trim()
-                      : t.prerequisitesModal.hetopStatusConfigured}
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span>
+                      {isHetopConfiguredOnServer && !hasHetopInput
+                        ? `${t.settingsModal.secretStatusConfigured} ${secretsStatus?.hetop.hint || ''}`.trim()
+                        : t.prerequisitesModal.hetopStatusConfigured}
+                    </span>
                   </span>
                 )}
               </div>
@@ -446,13 +461,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             </div>
 
             {hetopStatus && (
-              <p
-                className={`text-[11px] font-medium ${
-                  hetopStatus.ok ? 'text-emerald-700' : 'text-rose-700'
-                }`}
-              >
-                {hetopStatus.message}
-              </p>
+              <PrerequisiteFeedbackBox ok={hetopStatus.ok} message={hetopStatus.message} />
             )}
           </div>
         </div>

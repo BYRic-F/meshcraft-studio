@@ -1,4 +1,11 @@
 import type { PubMedArticle, PubMedResponse, StratifiedTitleSample } from './rustEngineService';
+import { inspectResponseForAuthInvalidation } from './authService';
+import {
+  isNcbiSecretConfigured,
+  purgeLegacyClientSecrets,
+  setCachedSecretsStatus,
+  testSecret
+} from './secretsService';
 
 const hetopCacheInvalidators = new Set<() => void>();
 
@@ -49,35 +56,29 @@ export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
-const NCBI_API_KEY_STORAGE = 'meshcraft_ncbi_api_key';
-
+/**
+ * Aucune clé API NCBI n'est stockée côté navigateur (coffre serveur AES-256-GCM).
+ */
 export function getNcbiApiKey(): string | null {
-  try {
-    const key = sessionStorage.getItem(NCBI_API_KEY_STORAGE);
-    return key && key.trim().length > 0 ? key.trim() : null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
+/**
+ * Met à jour uniquement le statut booléen local de disponibilité NCBI (sans jamais écrire
+ * de secret dans `sessionStorage` ou `localStorage`).
+ */
 export function setNcbiApiKey(key: string): void {
-  try {
-    if (key && key.trim()) {
-      sessionStorage.setItem(NCBI_API_KEY_STORAGE, key.trim());
-    } else {
-      sessionStorage.removeItem(NCBI_API_KEY_STORAGE);
-    }
-    // Nettoyage défensif d'une éventuelle ancienne clé persistée sur disque
-    try {
-      localStorage.removeItem(NCBI_API_KEY_STORAGE);
-    } catch {}
-  } catch {
-    // Ignore storage access errors in restricted environments
-  }
+  purgeLegacyClientSecrets();
+  const configured = Boolean(key && key.trim().length > 0);
+  setCachedSecretsStatus({
+    ncbi: configured
+      ? { configured: true, hint: '••••', updatedAt: Date.now() }
+      : { configured: false, hint: null, updatedAt: null }
+  });
 }
 
 export function hasNcbiApiKey(): boolean {
-  return getNcbiApiKey() !== null;
+  return isNcbiSecretConfigured();
 }
 
 export interface NcbiConnectionTestResult {
@@ -88,80 +89,25 @@ export interface NcbiConnectionTestResult {
 }
 
 /**
- * Teste la validité d'une clé API NCBI PubMed via un appel léger `einfo.fcgi`.
+ * Teste la validité d'une clé API NCBI PubMed via le serveur (`POST /api/secrets/ncbi/test`).
+ * Si `apiKey` est omis, teste la clé chiffrée déjà enregistrée dans le coffre serveur.
  */
-export async function testNcbiConnection(apiKey: string): Promise<NcbiConnectionTestResult> {
+export async function testNcbiConnection(apiKey?: string): Promise<NcbiConnectionTestResult> {
   const cleanKey = (apiKey || '').trim();
-  if (!cleanKey || cleanKey.length < 8) {
+  if (apiKey !== undefined && cleanKey.length > 0 && cleanKey.length < 8) {
     return {
       ok: false,
       latencyMs: 0,
-      message: 'Clé API NCBI PubMed manquante ou trop courte.'
+      message: 'Clé API NCBI PubMed trop courte.'
     };
   }
-
-  const startMs = Date.now();
-  try {
-    const body = new URLSearchParams({
-      db: 'pubmed',
-      retmode: 'json',
-      tool: 'MeshCraftStudio',
-      email: 'contact@meshcraft-studio.org',
-      api_key: cleanKey
-    });
-    const res = await fetch(
-      'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-        signal: AbortSignal.timeout(8000)
-      }
-    );
-    const latencyMs = Math.max(1, Date.now() - startMs);
-
-    if (res.ok) {
-      return {
-        ok: true,
-        latencyMs,
-        httpStatus: res.status,
-        message: `Connecté · NCBI PubMed (${latencyMs} ms)`
-      };
-    }
-
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
-      return {
-        ok: false,
-        latencyMs,
-        httpStatus: res.status,
-        message: `Clé API NCBI invalide ou refusée (HTTP ${res.status}).`
-      };
-    }
-
-    if (res.status === 429) {
-      return {
-        ok: false,
-        latencyMs,
-        httpStatus: res.status,
-        message: 'Limite de requêtes NCBI atteinte (HTTP 429).'
-      };
-    }
-
-    return {
-      ok: false,
-      latencyMs,
-      httpStatus: res.status,
-      message: `Serveur NCBI temporairement indisponible (HTTP ${res.status}).`
-    };
-  } catch (err: unknown) {
-    const latencyMs = Math.max(1, Date.now() - startMs);
-    const raw = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    const message =
-      raw.includes('timeout') || raw.includes('timed out') || raw.includes('aborted')
-        ? 'Le serveur NCBI a mis trop de temps à répondre (délai dépassé).'
-        : 'Connexion au serveur NCBI impossible. Vérifiez votre réseau.';
-    return { ok: false, latencyMs, message };
-  }
+  const result = await testSecret('ncbi', cleanKey ? { apiKey: cleanKey } : undefined);
+  return {
+    ok: result.ok,
+    latencyMs: result.latencyMs ?? 0,
+    ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+    message: result.message
+  };
 }
 
 let sharedLastNcbiCallTimestamp = 0;
@@ -198,31 +144,23 @@ export function enqueueNcbiSlot(minIntervalMs: number, signal?: AbortSignal): Pr
 }
 
 /**
- * Construit un corps POST `application/x-www-form-urlencoded` pour NCBI E-Utilities
- * afin que `api_key` ne transite jamais dans les query strings GET.
+ * Construit un corps POST `application/x-www-form-urlencoded` pour le relais `/api/ncbi/*`.
+ * Aucune clé `api_key` n'est incluse côté navigateur (injection exclusive côté serveur).
  */
 export function buildNcbiPostBody(params: Record<string, string>): string {
-  const apiKey = getNcbiApiKey();
   const body = new URLSearchParams({
     ...params,
     retmode: params.retmode ?? 'json',
     tool: 'MeshCraftStudio',
     email: 'contact@meshcraft-studio.org'
   });
-  if (apiKey) {
-    body.set('api_key', apiKey);
-  }
+  body.delete('api_key');
   return body.toString();
 }
 
 function appendNcbiParams(endpoint: string): string {
-  const apiKey = getNcbiApiKey();
   const sep = endpoint.includes('?') ? '&' : '?';
-  let enriched = `${endpoint}${sep}tool=MeshCraftStudio&email=contact@meshcraft-studio.org`;
-  if (apiKey) {
-    enriched += `&api_key=${encodeURIComponent(apiKey)}`;
-  }
-  return enriched;
+  return `${endpoint}${sep}tool=MeshCraftStudio&email=contact@meshcraft-studio.org`;
 }
 
 function combineFetchSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
@@ -242,30 +180,29 @@ async function fetchNcbi(
   postParams?: Readonly<Record<string, string>>,
   forcePost = false
 ): Promise<Response> {
-  const isBrowser = typeof window !== 'undefined' && typeof window.document !== 'undefined';
-  const useDevProxy = isBrowser && Boolean(import.meta.env?.DEV);
-  const apiKey = getNcbiApiKey();
-  const minInterval = apiKey ? 120 : 350;
+  const ncbiConfigured = hasNcbiApiKey();
+  const minInterval = ncbiConfigured ? 120 : 350;
 
   let effectiveEndpoint = endpoint;
   let effectivePostParams = postParams;
-  if (!effectivePostParams && apiKey && endpoint.includes('?')) {
+  if (!effectivePostParams && ncbiConfigured && endpoint.includes('?')) {
     const qIdx = endpoint.indexOf('?');
     effectiveEndpoint = endpoint.slice(0, qIdx);
     const parsed = new URLSearchParams(endpoint.slice(qIdx + 1));
     const extracted: Record<string, string> = {};
     parsed.forEach((v, k) => {
-      extracted[k] = v;
+      if (k.toLowerCase() !== 'api_key') {
+        extracted[k] = v;
+      }
     });
     effectivePostParams = extracted;
   }
 
-  const shouldForcePost = forcePost || Boolean(apiKey);
-  const isPost = Boolean(effectivePostParams) || Boolean(apiKey);
+  const shouldForcePost = forcePost || ncbiConfigured;
+  const isPost = Boolean(effectivePostParams) || ncbiConfigured;
 
   const requestPath = isPost ? effectiveEndpoint : appendNcbiParams(effectiveEndpoint);
-  const proxyUrl = `/ncbi-api/${requestPath}`;
-  const directUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/${requestPath}`;
+  const proxyUrl = `/api/ncbi/${requestPath}`;
 
   let encodedPostBody: string | undefined;
   let getUrlWithParams: string | undefined;
@@ -273,7 +210,9 @@ async function fetchNcbi(
     const bodyParams = new URLSearchParams();
     if (effectivePostParams) {
       for (const [k, v] of Object.entries(effectivePostParams)) {
-        bodyParams.set(k, v);
+        if (k.toLowerCase() !== 'api_key') {
+          bodyParams.set(k, v);
+        }
       }
     }
     if (!bodyParams.has('retmode')) {
@@ -281,12 +220,9 @@ async function fetchNcbi(
     }
     bodyParams.set('tool', 'MeshCraftStudio');
     bodyParams.set('email', 'contact@meshcraft-studio.org');
-    if (apiKey) {
-      bodyParams.set('api_key', apiKey);
-    }
     encodedPostBody = bodyParams.toString();
-    const sep = directUrl.includes('?') ? '&' : '?';
-    const candidateGetUrl = `${directUrl}${sep}${encodedPostBody}`;
+    const sep = proxyUrl.includes('?') ? '&' : '?';
+    const candidateGetUrl = `${proxyUrl}${sep}${encodedPostBody}`;
     if (!shouldForcePost && candidateGetUrl.length < 1800) {
       getUrlWithParams = candidateGetUrl;
     }
@@ -298,19 +234,20 @@ async function fetchNcbi(
     if (isPost && !useGetForParams && encodedPostBody !== undefined) {
       return {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: encodedPostBody,
         signal
       };
     }
-    return { signal };
+    return {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal
+    };
   };
 
-  const directTargetUrl = getUrlWithParams ?? directUrl;
-  const proxyTargetUrl =
-    useGetForParams && encodedPostBody !== undefined
-      ? `${proxyUrl}${proxyUrl.includes('?') ? '&' : '?'}${encodedPostBody}`
-      : proxyUrl;
+  const targetUrl = getUrlWithParams ?? proxyUrl;
 
   let lastResponse: Response | null = null;
 
@@ -319,28 +256,12 @@ async function fetchNcbi(
 
     let shouldRetry = false;
 
-    // 1. Essai prioritaire via proxy local Vite uniquement en développement (évite un 404 en production statique)
-    if (useDevProxy) {
-      try {
-        const res = await fetch(proxyTargetUrl, buildFetchInit());
-        if (res.ok) {
-          return res;
-        }
-        lastResponse = res;
-        if (res.status === 429 || res.status === 503 || res.status >= 500) {
-          shouldRetry = true;
-        }
-      } catch (err: unknown) {
-        if (externalSignal?.aborted || (err instanceof DOMException && err.name === 'AbortError' && externalSignal?.aborted)) {
-          throw err;
-        }
-        shouldRetry = true;
-      }
-    }
-
-    // 2. Fallback direct vers NCBI
     try {
-      const res = await fetch(directTargetUrl, buildFetchInit());
+      const res = await fetch(targetUrl, buildFetchInit());
+      const authInvalidated = inspectResponseForAuthInvalidation(res);
+      if (authInvalidated) {
+        return res;
+      }
       if (res.ok) {
         return res;
       }
@@ -348,7 +269,7 @@ async function fetchNcbi(
       if (res.status === 429 || res.status === 503 || res.status >= 500) {
         shouldRetry = true;
       } else {
-        // Erreur HTTP client non transitoire (ex: 400, 404, 414) : inutile de réessayer
+        // Erreur HTTP client non transitoire (ex: 400, 404, 414, 422) : inutile de réessayer
         return res;
       }
     } catch (err: unknown) {

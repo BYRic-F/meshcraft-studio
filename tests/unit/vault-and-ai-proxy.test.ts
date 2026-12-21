@@ -8,6 +8,7 @@ import {
 import { onRequestPost as secretTestPost } from '../../functions/api/secrets/[provider]/test';
 import { onRequestPost as aiChatPost } from '../../functions/api/ai/chat';
 import { onRequest as hetopProxyOnRequest } from '../../functions/api/hetop/[[path]]';
+import { onRequest as ncbiProxyOnRequest } from '../../functions/api/ncbi/[[path]]';
 import {
   VaultDecryptError,
   VaultUnavailableError,
@@ -36,6 +37,12 @@ import {
   searchHetopMesh,
   testHetopConnection
 } from '../../src/services/hetopService';
+import {
+  getNcbiApiKey,
+  setNcbiApiKey,
+  testNcbiConnection,
+  queryPubMedLive
+} from '../../src/services/pubmedApi';
 
 // Clé maître de test 32 octets exacts (256 bits)
 const TEST_MASTER_KEY_BYTES = new Uint8Array(32).map((_, idx) => (idx * 7 + 11) % 256);
@@ -43,7 +50,7 @@ const TEST_MASTER_KEY_B64 = bytesToBase64(TEST_MASTER_KEY_BYTES);
 
 interface MockSecretRow {
   user_id: string;
-  provider: 'openai' | 'hetop';
+  provider: 'openai' | 'hetop' | 'ncbi';
   ciphertext_b64: string;
   iv_b64: string;
   key_version: number;
@@ -100,7 +107,7 @@ function createVaultMockD1(): { db: D1Database; state: MockD1State } {
           if (/INSERT\s+INTO\s+user_secrets/i.test(sql)) {
             const [userId, provider, ciphertext_b64, iv_b64, key_version, updated_at] = bound as [
               string,
-              'openai' | 'hetop',
+              'openai' | 'hetop' | 'ncbi',
               string,
               string,
               number,
@@ -216,6 +223,15 @@ async function dispatchVaultRequest(
         params: { path: subPath.split('/') },
         data
       });
+    }
+    if (url.pathname.startsWith('/api/ncbi/')) {
+      const subPath = url.pathname.slice('/api/ncbi/'.length);
+      return ncbiProxyOnRequest({
+        request,
+        env,
+        params: { path: subPath.split('/') },
+        data
+      } as unknown as Parameters<typeof ncbiProxyOnRequest>[0]);
     }
     return new Response('Not Found', { status: 404 });
   };
@@ -753,10 +769,188 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
       expect(okHetop.status).toBe(200);
       expect(upstreamSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('gère /api/secrets/ncbi (PUT/GET/DELETE/POST test) sans egress et relaie /api/ncbi/* avec anti-SSRF, injection api_key serveur, 422 et redaction', async () => {
+      const { db, state } = createVaultMockD1();
+      const tokenA = await seedApprovedUser(state, 'user-ncbi-a', 'ncbi-a@chu.fr');
+      const tokenB = await seedApprovedUser(state, 'user-ncbi-b', 'ncbi-b@chu.fr');
+      const ncbiSecret = 'ncbi_secret_key_9988776655_XY9Z';
+
+      const upstreamSpy = vi.fn();
+      vi.stubGlobal('fetch', upstreamSpy);
+
+      // 1. Chemin hors allowlist / traversal -> 400 (0 appel upstream)
+      const badEndpointRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/admin.fcgi?db=pubmed', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(badEndpointRes.status).toBe(400);
+
+      const traversalRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi/extra', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(traversalRes.status).toBe(400);
+      expect(upstreamSpy).not.toHaveBeenCalled();
+
+      // 2. Sans clé NCBI configurée -> 422 ncbi_key_not_configured (0 appel upstream)
+      const missingRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=asthma&api_key=client_spoof', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(missingRes.status).toBe(422);
+      expect(((await missingRes.json()) as { error: string }).error).toBe('ncbi_key_not_configured');
+      expect(upstreamSpy).not.toHaveBeenCalled();
+
+      // 3. PUT /api/secrets/ncbi par userA -> zéro egress + isolation userB
+      const putNcbiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ apiKey: `  ${ncbiSecret}  ` })
+        })
+      );
+      expect(putNcbiRes.status).toBe(200);
+      const putText = await putNcbiRes.text();
+      expect(putText).not.toContain(ncbiSecret);
+      expect((JSON.parse(putText) as { hint: string; configured: boolean }).hint).toBe('••••XY9Z');
+
+      const getARes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      const getAText = await getARes.text();
+      expect(getAText).not.toContain(ncbiSecret);
+      const getAJson = JSON.parse(getAText) as { ncbi: { configured: boolean; hint: string } };
+      expect(getAJson.ncbi.configured).toBe(true);
+      expect(getAJson.ncbi.hint).toBe('••••XY9Z');
+
+      const getBRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenB}` }
+        })
+      );
+      const getBJson = (await getBRes.json()) as { ncbi: { configured: boolean } };
+      expect(getBJson.ncbi.configured).toBe(false);
+
+      // 4. POST /api/secrets/ncbi/test utilise la clé stockée sans la révéler
+      upstreamSpy.mockImplementationOnce(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        expect(url).toBe(
+          `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi?retmode=json&api_key=${encodeURIComponent(ncbiSecret)}`
+        );
+        return new Response(JSON.stringify({ einforesult: { dblist: ['pubmed'] } }), { status: 200 });
+      });
+
+      const testNcbiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi/test', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        })
+      );
+      expect(testNcbiRes.status).toBe(200);
+      const testNcbiText = await testNcbiRes.text();
+      expect(testNcbiText).not.toContain(ncbiSecret);
+      expect((JSON.parse(testNcbiText) as { ok: boolean }).ok).toBe(true);
+
+      // 5. Relais /api/ncbi/esearch.fcgi : strippe api_key client et injecte api_key serveur
+      upstreamSpy.mockImplementationOnce(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        expect(url).toBe('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi');
+        expect(init?.method).toBe('POST');
+        const bodyParams = new URLSearchParams(String(init?.body ?? ''));
+        expect(bodyParams.get('db')).toBe('pubmed');
+        expect(bodyParams.get('api_key')).toBe(ncbiSecret);
+        return new Response(JSON.stringify({ esearchresult: { count: '42', idlist: ['123'] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      });
+
+      const postNcbiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: 'db=pubmed&term=asthma&retmode=json&api_key=spoofed_by_browser'
+        })
+      );
+      expect(postNcbiRes.status).toBe(200);
+      expect(postNcbiRes.headers.get('Cache-Control')).toBe('no-store');
+      const postJson = (await postNcbiRes.json()) as { esearchresult: { count: string } };
+      expect(postJson.esearchresult.count).toBe('42');
+
+      // 6. Erreur upstream contenant api_key -> masquée par redactSecretFromText
+      upstreamSpy.mockImplementationOnce(async () => {
+        return new Response(
+          `Upstream error on https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?api_key=${ncbiSecret}`,
+          { status: 500, headers: { 'Content-Type': 'text/plain' } }
+        );
+      });
+
+      const errNcbiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=asthma', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(errNcbiRes.status).toBe(500);
+      const errNcbiText = await errNcbiRes.text();
+      expect(errNcbiText).not.toContain(ncbiSecret);
+      expect(errNcbiText).toContain('[REDACTED]');
+
+      // 7. DELETE par userB n'affecte pas userA, DELETE par userA supprime proprement
+      await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'DELETE',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${tokenB}` }
+        })
+      );
+      expect(state.secrets.has('user-ncbi-a::ncbi')).toBe(true);
+
+      const delARes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'DELETE',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(delARes.status).toBe(200);
+      expect(state.secrets.has('user-ncbi-a::ncbi')).toBe(false);
+    });
   });
 
   describe('4. Nettoyage client & zéro header Authorization / appel direct api.openai.com côté navigateur', () => {
-    it('purgeLegacyClientSecrets efface les anciennes clés OpenAI/HeTOP de localStorage et sessionStorage', () => {
+    it('purgeLegacyClientSecrets efface les anciennes clés OpenAI/HeTOP/NCBI de localStorage et sessionStorage', () => {
       const memLocal = createMemoryStorage();
       const memSession = createMemoryStorage();
       vi.stubGlobal('localStorage', memLocal);
@@ -764,18 +958,28 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
 
       memLocal.setItem('meshcraft_ai_config', JSON.stringify({ apiKey: 'sk-old-local-1234' }));
       memLocal.setItem('meshcraft_hetop_creds', JSON.stringify({ username: 'u', password: 'p' }));
+      memLocal.setItem('meshcraft_ncbi_api_key', 'old_ncbi_local_key');
       memSession.setItem('meshcraft_ai_config', JSON.stringify({ apiKey: 'sk-old-session-5678' }));
       memSession.setItem('meshcraft_hetop_creds', JSON.stringify({ username: 'u', password: 'p' }));
+      memSession.setItem('meshcraft_ncbi_api_key', 'old_ncbi_session_key');
 
       purgeLegacyClientSecrets();
 
       expect(memLocal.getItem('meshcraft_ai_config')).toBeNull();
       expect(memLocal.getItem('meshcraft_hetop_creds')).toBeNull();
+      expect(memLocal.getItem('meshcraft_ncbi_api_key')).toBeNull();
       expect(memSession.getItem('meshcraft_ai_config')).toBeNull();
       expect(memSession.getItem('meshcraft_hetop_creds')).toBeNull();
+      expect(memSession.getItem('meshcraft_ncbi_api_key')).toBeNull();
+
+      // setNcbiApiKey ne stocke jamais la clé dans sessionStorage/localStorage et getNcbiApiKey retourne null
+      setNcbiApiKey('ncbi_should_never_be_stored_1234');
+      expect(getNcbiApiKey()).toBeNull();
+      expect(memSession.getItem('meshcraft_ncbi_api_key')).toBeNull();
+      expect(memLocal.getItem('meshcraft_ncbi_api_key')).toBeNull();
     });
 
-    it('aucune requête client OpenAI ou HeTOP n émet de header Authorization ni d appel direct vers api.openai.com', async () => {
+    it('aucune requête client OpenAI, NCBI ou HeTOP n émet de header Authorization ni d appel direct vers api.openai.com / eutils.ncbi.nlm.nih.gov', async () => {
       const recordedCalls: Array<{ url: string; authHeader: string | null; credentials?: RequestCredentials }> = [];
       vi.stubGlobal(
         'fetch',
@@ -795,7 +999,11 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
-          if (url === '/api/secrets/openai/test' || url === '/api/secrets/hetop/test') {
+          if (
+            url === '/api/secrets/openai/test' ||
+            url === '/api/secrets/hetop/test' ||
+            url === '/api/secrets/ncbi/test'
+          ) {
             return new Response(JSON.stringify({ ok: true, latencyMs: 12, message: 'OK' }), {
               status: 200,
               headers: { 'Content-Type': 'application/json' }
@@ -810,13 +1018,20 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
+          if (url.startsWith('/api/ncbi/esearch.fcgi')) {
+            return new Response(
+              JSON.stringify({ esearchresult: { count: '0', idlist: [] } }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
           return new Response('{}', { status: 404 });
         })
       );
 
       setCachedSecretsStatus({
         openai: { configured: true, hint: '••••1234', updatedAt: Date.now() },
-        hetop: { configured: true, hint: '••••', updatedAt: Date.now() }
+        hetop: { configured: true, hint: '••••', updatedAt: Date.now() },
+        ncbi: { configured: true, hint: '••••5678', updatedAt: Date.now() }
       });
 
       const chatRes = await callOpenAiStructured<{ ok: boolean }>({
@@ -843,9 +1058,17 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
       const hetopConn = await testHetopConnection();
       expect(hetopConn.success).toBe(true);
 
-      expect(recordedCalls.length).toBe(4);
+      const ncbiConn = await testNcbiConnection();
+      expect(ncbiConn.ok).toBe(true);
+
+      const livePubmed = await queryPubMedLive('"Asthma"[Mesh]', { maxResults: 5 });
+      expect(livePubmed.count).toBe(0);
+
+      expect(recordedCalls.length).toBe(6);
       for (const call of recordedCalls) {
         expect(call.url).not.toContain('api.openai.com');
+        expect(call.url).not.toContain('eutils.ncbi.nlm.nih.gov');
+        expect(call.url).not.toContain('api_key=');
         expect(call.url.startsWith('/api/')).toBe(true);
         expect(call.authHeader).toBeNull();
         expect(call.credentials).toBe('same-origin');

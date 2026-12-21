@@ -13,7 +13,7 @@
 
 import type { Env } from './types';
 
-export type VaultProvider = 'openai' | 'hetop';
+export type VaultProvider = 'openai' | 'hetop' | 'ncbi';
 
 export const VAULT_KEY_VERSION = 1;
 export const MAX_SECRET_BYTES = 512;
@@ -56,7 +56,7 @@ export class VaultDecryptError extends Error {
 }
 
 export function isValidVaultProvider(value: string | undefined): value is VaultProvider {
-  return value === 'openai' || value === 'hetop';
+  return value === 'openai' || value === 'hetop' || value === 'ncbi';
 }
 
 export function utf8ByteLength(value: string): number {
