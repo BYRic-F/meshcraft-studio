@@ -191,7 +191,7 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
       expect(content).not.toContain('api.anthropic.com');
     });
 
-    it('saveAiConfig, getAiConfig et clearAllCredentials utilisent exclusivement sessionStorage (zéro localStorage) et migrent le schéma OpenAI', () => {
+    it('saveAiConfig, getAiConfig et clearAllCredentials ne stockent jamais de clé API côté client (zéro localStorage/sessionStorage) et valident les modèles OpenAI', () => {
       const saved = saveAiConfig({
         provider: 'openai',
         apiKey: '  "sk-proj-test-session-123456"  ',
@@ -201,45 +201,31 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
 
       expect(saved).toEqual({
         provider: 'openai',
-        apiKey: 'sk-proj-test-session-123456',
+        apiKey: '',
         fastModel: DEFAULT_FAST_MODEL,
         reasoningModel: DEFAULT_REASONING_MODEL
       });
-      expect(sessionStorage.getItem('meshcraft_ai_config')).not.toBeNull();
+      expect(sessionStorage.getItem('meshcraft_ai_config')).toBeNull();
       expect(localStorage.getItem('meshcraft_ai_config')).toBeNull();
 
-      // Migration silencieuse d'un ancien payload mixte (gpt-4o-mini / gpt-4o retirés -> repli sur les défauts actifs)
+      // Rejet des modèles hors liste blanche -> repli sur les défauts (et purge d'anciens reliquats storage)
       sessionStorage.setItem(
         'meshcraft_ai_config',
         JSON.stringify({
           provider: 'gemini',
           geminiApiKey: 'AIzaSyLegacyIgnoredKey',
-          openaiApiKey: 'sk-legacy-migrated-987654',
-          openaiBatchModel: 'gpt-4o-mini',
-          openaiModel: 'gpt-4o'
+          openaiApiKey: 'sk-legacy-migrated-987654'
         })
       );
-      const migrated = getAiConfig();
-      expect(migrated).toEqual({
+      const sanitized = saveAiConfig({
         provider: 'openai',
-        apiKey: 'sk-legacy-migrated-987654',
-        fastModel: DEFAULT_FAST_MODEL,
-        reasoningModel: DEFAULT_REASONING_MODEL
+        fastModel: 'gemini-flash-lite-latest',
+        reasoningModel: 'claude-3-5-sonnet-latest'
       });
-
-      // Rejet des modèles hors liste blanche -> repli sur les défauts
-      sessionStorage.setItem(
-        'meshcraft_ai_config',
-        JSON.stringify({
-          provider: 'openai',
-          apiKey: 'sk-valid-key-0001',
-          fastModel: 'gemini-flash-lite-latest',
-          reasoningModel: 'claude-3-5-sonnet-latest'
-        })
-      );
-      const sanitized = getAiConfig();
+      expect(sanitized.apiKey).toBe('');
       expect(sanitized.fastModel).toBe(DEFAULT_FAST_MODEL);
       expect(sanitized.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
+      expect(sessionStorage.getItem('meshcraft_ai_config')).toBeNull();
 
       // Purge complète des credentials
       localStorage.setItem('meshcraft_ai_config', '{"stale":true}');
@@ -250,6 +236,7 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
         fastModel: DEFAULT_FAST_MODEL,
         reasoningModel: DEFAULT_REASONING_MODEL
       });
+      expect(getAiConfig().apiKey).toBe('');
       expect(sessionStorage.getItem('meshcraft_ai_config')).toBeNull();
       expect(localStorage.getItem('meshcraft_ai_config')).toBeNull();
     });

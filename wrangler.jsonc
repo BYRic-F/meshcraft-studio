@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meshcraft-studio",
+  "pages_build_output_dir": "dist",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "meshcraft-db",
+      "database_id": "16133534-ed8c-49f2-96a7-e67d4aa4b56d",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

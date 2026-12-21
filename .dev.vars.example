@@ -1,0 +1,20 @@
+# Variables locales Cloudflare Pages Functions (`wrangler pages dev`).
+# Copier vers `.dev.vars` (ignoré par Git) et renseigner vos valeurs locales.
+# Ne JAMAIS commiter `.dev.vars` ni préfixer ces secrets par `VITE_`.
+
+# Liste des emails administrateurs bootstrap (séparés par des virgules, insensible à la casse)
+ADMIN_EMAILS=admin1@example.org,admin2@example.org
+
+# Clé maître AES-256-GCM (32 octets encodés en base64, ex. `openssl rand -base64 32`)
+VAULT_MASTER_KEY=
+
+# Identifiants OAuth2 Google (redirect URI: http://127.0.0.1:8788/api/auth/callback/google)
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# Identifiants OAuth2 GitHub (redirect URI: http://127.0.0.1:8788/api/auth/callback/github)
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+
+# Origine canonique de l'application (ex. http://127.0.0.1:8788 en dev local, https://meshcraft.pages.dev en prod)
+APP_ORIGIN=http://127.0.0.1:8788

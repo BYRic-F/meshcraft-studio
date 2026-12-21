@@ -27,8 +27,9 @@ import {
   resolveEffectiveProsperoComparatorMode
 } from '../services/prosperoService';
 import { downloadProsperoSearchStrategyPdf } from '../services/prosperoPdfExport';
-import { cleanApiKey } from '../services/openAiClient';
-import { getAiConfig, mapErrorToUserMessage } from '../services/localAiService';
+import { isOpenAiSecretConfigured } from '../services/secretsService';
+import { mapErrorToUserMessage } from '../services/localAiService';
+import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../i18n';
 
 export interface ProsperoPrepPanelProps {
@@ -57,6 +58,7 @@ export default function ProsperoPrepPanel({
   onProsperoDraftChange
 }: ProsperoPrepPanelProps) {
   const { t } = useTranslation();
+  const { secretsStatus } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -100,7 +102,7 @@ export default function ProsperoPrepPanel({
   const isDraftStale = Boolean(
     prosperoDraft && prosperoDraft.sourceFingerprint !== deterministic.sourceFingerprint
   );
-  const hasApiKey = Boolean(cleanApiKey(getAiConfig().apiKey));
+  const hasApiKey = Boolean(secretsStatus?.openai.configured || isOpenAiSecretConfigured());
 
   const handleCopy = (value: string, id: string) => {
     if (!value) return;

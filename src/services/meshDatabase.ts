@@ -9,9 +9,10 @@ import {
   abortableDelay,
   buildNcbiPostBody,
   enqueueNcbiSlot,
-  getNcbiApiKey,
+  hasNcbiApiKey,
   registerHetopCacheInvalidator
 } from './pubmedApi';
+import { inspectResponseForAuthInvalidation } from './authService';
 import {
   computeBackoffDelayMs,
   isPassiveComparatorConcept,
@@ -85,34 +86,52 @@ function isExclusivelyBranchM(descriptorItems: readonly MeshDescriptorItem[]): b
  * Appel HTTP résilient vers NCBI Entrez E-Utilities (`db=mesh`) avec cadencement NLM partagé (`enqueueNcbiSlot`)
  * et Exponential Backoff + Full Jitter sur HTTP 429, 500, 502, 503, 504 et TimeoutError.
  */
+function normalizeNcbiProxyUrl(rawUrl: string): string {
+  const prefix = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/';
+  if (rawUrl.startsWith(prefix)) {
+    return `/api/ncbi/${rawUrl.slice(prefix.length)}`;
+  }
+  return rawUrl;
+}
+
 export async function fetchNcbiMeshWithBackoff(
   url: string,
   timeoutMs = 7500,
   maxRetries = 3,
   postParams?: Record<string, string>
 ): Promise<Response> {
-  const apiKey = getNcbiApiKey();
-  const minIntervalMs = apiKey ? 110 : 340;
+  const normalizedUrl = normalizeNcbiProxyUrl(url);
+  const ncbiConfigured = hasNcbiApiKey();
+  const minIntervalMs = ncbiConfigured ? 110 : 340;
   const encodedBody = postParams ? buildNcbiPostBody(postParams) : undefined;
-  const sep = url.includes('?') ? '&' : '?';
-  const candidateGetUrl = encodedBody !== undefined ? `${url}${sep}${encodedBody}` : url;
-  const usePost = encodedBody !== undefined && (Boolean(apiKey) || candidateGetUrl.length >= 1800);
-  const targetUrl = usePost ? url : candidateGetUrl;
+  const sep = normalizedUrl.includes('?') ? '&' : '?';
+  const candidateGetUrl = encodedBody !== undefined ? `${normalizedUrl}${sep}${encodedBody}` : normalizedUrl;
+  const usePost = encodedBody !== undefined && (ncbiConfigured || candidateGetUrl.length >= 1800);
+  const targetUrl = usePost ? normalizedUrl : candidateGetUrl;
   const buildInit = (): RequestInit =>
     usePost
       ? {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: encodedBody,
           signal: AbortSignal.timeout(timeoutMs)
         }
-      : { signal: AbortSignal.timeout(timeoutMs) };
+      : {
+          method: 'GET',
+          credentials: 'same-origin',
+          signal: AbortSignal.timeout(timeoutMs)
+        };
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     await enqueueNcbiSlot(minIntervalMs);
 
     try {
       const response = await fetch(targetUrl, buildInit());
+      const authInvalidated = inspectResponseForAuthInvalidation(response);
+      if (authInvalidated) {
+        return response;
+      }
       if (
         response.status === 429 ||
         response.status === 500 ||
@@ -525,8 +544,8 @@ export async function fetchEntrezMeshDescriptor(
 
     // 1. Recherche directe par identifiant MeSH Unique ID (Dxxxxxx/Cxxxxxx) ou par [MeSH Terms] (POST body)
     const firstQueryTerm = isMeshUiCode ? `"${clean}"[All Fields]` : `"${clean}"[MeSH Terms]`;
-    const esearchBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi';
-    const esummaryBaseUrl = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi';
+    const esearchBaseUrl = '/api/ncbi/esearch.fcgi';
+    const esummaryBaseUrl = '/api/ncbi/esummary.fcgi';
 
     let hadHttpFailure = false;
     let res = await fetchNcbiMeshWithBackoff(esearchBaseUrl, 7500, 3, {

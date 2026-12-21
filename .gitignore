@@ -20,6 +20,7 @@ scripts/pharma/.cache/
 .wrangler/
 .dev.vars
 .dev.vars.*
+!.dev.vars.example
 *.key
 *.pem
 *.p12

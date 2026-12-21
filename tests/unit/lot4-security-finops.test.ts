@@ -88,8 +88,8 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
     vi.restoreAllMocks();
   });
 
-  describe('1. Sécurité NCBI POST lorsque api_key est définie [M-01]', () => {
-    it('envoie testNcbiConnection, queryPubMedLive et fetchNcbiMeshWithBackoff en POST sans exposer api_key en URL GET', async () => {
+  describe('1. Sécurité NCBI POST via relais serveur /api/ncbi/* sans api_key côté client [M-01]', () => {
+    it('envoie testNcbiConnection vers /api/secrets/ncbi/test et queryPubMedLive / fetchNcbiMeshWithBackoff en POST vers /api/ncbi/* sans jamais exposer api_key côté navigateur', async () => {
       const secretKey = 'ncbi-secret-token-xyz-9999';
       const calls: Array<{ url: string; method: string; body: string }> = [];
 
@@ -101,10 +101,10 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
           const body = String(init?.body ?? '');
           calls.push({ url, method, body });
 
-          if (url.includes('einfo.fcgi')) {
-            return jsonResponse({ einforesult: { dbinfo: { dbname: 'pubmed' } } });
+          if (url === '/api/secrets/ncbi/test') {
+            return jsonResponse({ ok: true, latencyMs: 14, httpStatus: 200, message: 'Connecté · NCBI PubMed (14 ms)' });
           }
-          if (url.includes('esearch.fcgi')) {
+          if (url.includes('/api/ncbi/esearch.fcgi')) {
             return jsonResponse({
               esearchresult: {
                 count: '1',
@@ -113,7 +113,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
               }
             });
           }
-          if (url.includes('esummary.fcgi')) {
+          if (url.includes('/api/ncbi/esummary.fcgi')) {
             return jsonResponse({
               result: {
                 uids: ['40111222'],
@@ -138,7 +138,7 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       const live = await queryPubMedLive('"Asthma"[Mesh]', { maxResults: 10, sort: 'relevance' });
       expect(live.count).toBe(1);
 
-      await fetchNcbiMeshWithBackoff('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi', 7500, 1, {
+      await fetchNcbiMeshWithBackoff('/api/ncbi/esearch.fcgi', 7500, 1, {
         db: 'mesh',
         term: 'Asthma[MeSH Terms]',
         retmax: '5'
@@ -147,9 +147,17 @@ describe('LOT 4 — Sécurité, Prompt Caching, Isolation RoB 2 & FinOps', () =>
       expect(calls.length).toBeGreaterThanOrEqual(4);
       for (const call of calls) {
         expect(call.method).toBe('POST');
+        expect(call.url.startsWith('/api/')).toBe(true);
+        expect(call.url).not.toContain('eutils.ncbi.nlm.nih.gov');
         expect(call.url).not.toContain('api_key=');
         expect(call.url).not.toContain(secretKey);
-        expect(call.body).toContain(`api_key=${secretKey}`);
+      }
+      // Les requêtes /api/ncbi/* ne contiennent jamais api_key côté client (injection côté serveur)
+      const ncbiRelayCalls = calls.filter((c) => c.url.startsWith('/api/ncbi/'));
+      expect(ncbiRelayCalls.length).toBeGreaterThanOrEqual(3);
+      for (const call of ncbiRelayCalls) {
+        expect(call.body).not.toContain('api_key=');
+        expect(call.body).not.toContain(secretKey);
       }
     });
   });

@@ -28,11 +28,12 @@ export interface HistoryDrawerProps {
   readonly canSaveCurrent: boolean;
   readonly hasActiveSession: boolean;
   readonly onSaveCurrent: (customTitle: string) => Promise<void>;
-  readonly onResumeReview: (snapshot: SavedReviewSnapshot) => void;
+  readonly onResumeReview: (snapshot: SavedReviewSnapshot) => void | Promise<void>;
   readonly onDeleteReview: (id: string) => Promise<void>;
   readonly onImportReviewJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
   readonly onNewReview: () => Promise<void>;
   readonly onExportCurrentJson?: () => void;
+  readonly onExportReviewJson?: (snapshot: SavedReviewSnapshot) => void | Promise<void>;
 }
 
 export default function HistoryDrawer({
@@ -48,7 +49,8 @@ export default function HistoryDrawer({
   onDeleteReview,
   onImportReviewJson,
   onNewReview,
-  onExportCurrentJson
+  onExportCurrentJson,
+  onExportReviewJson
 }: HistoryDrawerProps) {
   const { locale, t } = useTranslation();
   const [titleInput, setTitleInput] = useState<string>(defaultTitle);
@@ -119,7 +121,11 @@ export default function HistoryDrawer({
     }
   };
 
-  const handleExportJson = (snapshot: SavedReviewSnapshot) => {
+  const handleExportJson = async (snapshot: SavedReviewSnapshot) => {
+    if (onExportReviewJson) {
+      await onExportReviewJson(snapshot);
+      return;
+    }
     const json = serializeReviewToJson(snapshot);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -424,8 +430,7 @@ export default function HistoryDrawer({
                       <button
                         type="button"
                         onClick={() => {
-                          onResumeReview(item);
-                          onClose();
+                          void Promise.resolve(onResumeReview(item)).then(() => onClose());
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer transition-colors"
                       >
@@ -436,7 +441,7 @@ export default function HistoryDrawer({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleExportJson(item)}
+                          onClick={() => { void handleExportJson(item); }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer transition-colors"
                         >
                           <Download className="w-3 h-3 text-slate-500" />

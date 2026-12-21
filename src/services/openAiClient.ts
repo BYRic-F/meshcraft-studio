@@ -9,6 +9,8 @@
  * - le masquage des secrets (`sk-...`) et le suivi d'utilisation (`usage`).
  */
 
+import { inspectResponseForAuthInvalidation } from './authService';
+import { testSecret } from './secretsService';
 import {
   getAllowedModels,
   getDefaultFastModel,
@@ -196,7 +198,7 @@ export interface OpenAiJsonSchemaSpec {
 }
 
 export interface OpenAiStructuredCallParams {
-  readonly apiKey: string;
+  readonly apiKey?: string;
   readonly model: string;
   readonly fallbackModels?: readonly string[];
   readonly systemPrompt?: string;
@@ -415,7 +417,7 @@ function parseUsage(raw: unknown): OpenAiUsage | undefined {
 }
 
 export async function callOpenAiChatRaw(params: {
-  readonly apiKey: string;
+  readonly apiKey?: string;
   readonly model: string;
   readonly fallbackModels?: readonly string[];
   readonly systemPrompt?: string;
@@ -428,10 +430,6 @@ export async function callOpenAiChatRaw(params: {
   readonly promptCacheKey?: string;
 }): Promise<{ readonly rawText: string; readonly usage?: OpenAiUsage; readonly modelUsed: string }> {
   if (params.abortSignal?.aborted) throw createAbortError();
-  const cleanKey = cleanApiKey(params.apiKey);
-  if (!cleanKey) {
-    throw new OpenAiAuthError('Clé API OpenAI non configurée.');
-  }
 
   const primary = validateOpenAiModel(params.model, DEFAULT_FAST_MODEL);
   const cascade = Array.from(
@@ -481,15 +479,21 @@ export async function callOpenAiChatRaw(params: {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (params.abortSignal?.aborted) throw createAbortError();
       try {
-        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        const res = await fetch('/api/ai/chat', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${cleanKey}`
+            Accept: 'application/json'
           },
           body: JSON.stringify(requestBody),
           signal: combineAbortSignals(timeoutMs, params.abortSignal)
         });
+
+        const authInvalidated = inspectResponseForAuthInvalidation(res);
+        if (authInvalidated) {
+          throw new OpenAiAuthError('Session expirée ou accès non autorisé. Veuillez vous reconnecter.');
+        }
 
         if (res.ok) {
           const payload = (await res.json()) as {
@@ -506,10 +510,25 @@ export async function callOpenAiChatRaw(params: {
         }
 
         const errJson = (await res.json().catch(() => null)) as {
-          error?: { message?: string; code?: string };
+          error?: string | { message?: string; code?: string };
+          message?: string;
         } | null;
-        const rawCode = typeof errJson?.error?.code === 'string' ? errJson.error.code.trim() : '';
-        const rawMsg = errJson?.error?.message || `HTTP ${res.status}`;
+        const topLevelErrorCode = typeof errJson?.error === 'string' ? errJson.error.trim() : '';
+        const nestedErrorObj =
+          errJson?.error && typeof errJson.error === 'object' ? errJson.error : null;
+
+        if (res.status === 422 && topLevelErrorCode === 'openai_key_not_configured') {
+          throw new OpenAiAuthError('Clé API OpenAI non configurée.');
+        }
+
+        const rawCode =
+          typeof nestedErrorObj?.code === 'string'
+            ? nestedErrorObj.code.trim()
+            : topLevelErrorCode;
+        const rawMsg =
+          (typeof nestedErrorObj?.message === 'string' && nestedErrorObj.message) ||
+          (typeof errJson?.message === 'string' && errJson.message) ||
+          `HTTP ${res.status}`;
         const combinedErrMsg =
           rawCode && !rawMsg.toLowerCase().includes(rawCode.toLowerCase())
             ? `${rawCode}: ${rawMsg}`
@@ -589,64 +608,27 @@ export async function callOpenAiStructured<T>(
 }
 
 export async function testOpenAiConnection(
-  apiKey: string,
+  apiKey?: string,
   model: string = DEFAULT_REASONING_MODEL
 ): Promise<OpenAiConnectionTestResult> {
   const cleanKey = cleanApiKey(apiKey);
   const validatedModel = validateOpenAiModel(model, DEFAULT_REASONING_MODEL);
-  if (!cleanKey || cleanKey.length < 10) {
-    return { ok: false, latencyMs: 0, message: 'Clé API OpenAI manquante.' };
+  const result = await testSecret('openai', cleanKey ? { apiKey: cleanKey } : undefined);
+  const latencyMs = result.latencyMs ?? 0;
+
+  if (result.ok) {
+    return {
+      ok: true,
+      latencyMs,
+      httpStatus: result.httpStatus ?? 200,
+      message: `Connecté · ${validatedModel} (${latencyMs} ms)`
+    };
   }
 
-  const startMs = Date.now();
-  try {
-    const url = `https://api.openai.com/v1/models/${encodeURIComponent(validatedModel)}`;
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${cleanKey}` },
-      signal: AbortSignal.timeout(8000)
-    });
-    const latencyMs = Math.max(1, Date.now() - startMs);
-
-    if (res.ok) {
-      return {
-        ok: true,
-        latencyMs,
-        httpStatus: res.status,
-        message: `Connecté · ${validatedModel} (${latencyMs} ms)`
-      };
-    }
-
-    let errDetail = '';
-    try {
-      const errJson = (await res.json()) as { error?: { message?: string } };
-      errDetail = redactSecretPatterns(errJson?.error?.message || '').trim();
-    } catch {
-      errDetail = '';
-    }
-
-    const message =
-      res.status === 400 || res.status === 401 || res.status === 403
-        ? `Clé API OpenAI invalide ou refusée (HTTP ${res.status})${errDetail ? ` — ${errDetail.slice(0, 120)}` : ''}.`
-        : res.status === 404
-          ? `Modèle introuvable sur OpenAI : ${validatedModel} (HTTP 404).`
-          : res.status === 429
-            ? 'Quota ou limite de requêtes atteinte sur OpenAI (HTTP 429).'
-            : res.status >= 500
-              ? `Serveur OpenAI temporairement indisponible (HTTP ${res.status}).`
-              : `Erreur OpenAI (HTTP ${res.status})${errDetail ? ` — ${errDetail.slice(0, 120)}` : ''}.`;
-
-    return { ok: false, latencyMs, httpStatus: res.status, message };
-  } catch (err: unknown) {
-    const latencyMs = Math.max(1, Date.now() - startMs);
-    const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err));
-    const lower = raw.toLowerCase();
-    const message =
-      lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')
-        ? 'Le serveur OpenAI a mis trop de temps à répondre (délai dépassé).'
-        : lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')
-          ? 'Connexion réseau interrompue ou serveur OpenAI injoignable.'
-          : 'Impossible de joindre le serveur OpenAI. Vérifiez votre connexion et votre clé API.';
-    return { ok: false, latencyMs, message };
-  }
+  return {
+    ok: false,
+    latencyMs,
+    ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+    message: redactSecretPatterns(result.message)
+  };
 }

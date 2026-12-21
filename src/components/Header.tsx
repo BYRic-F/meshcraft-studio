@@ -1,6 +1,21 @@
-import { Stethoscope, History, Settings, Check, Globe } from 'lucide-react';
-import { useTranslation } from '../i18n';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Stethoscope,
+  History,
+  Settings,
+  Check,
+  Globe,
+  ShieldCheck,
+  LogOut,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  AlertTriangle
+} from 'lucide-react';
+import { useTranslation, type LocaleCode } from '../i18n';
 import { canAccessWizardStep } from '../services/multiAgentWorkflow';
+import { computeUserInitials, type AuthUser } from '../services/authService';
+import type { CloudSyncState } from '../services/cloudReviewStorageAdapter';
 
 export type WizardStepNumber = 1 | 2 | 3 | 4;
 
@@ -20,6 +35,13 @@ export interface HeaderProps {
   readonly aiProvider?: string;
   readonly historyCount: number;
   readonly isGenerating: boolean;
+  readonly user?: AuthUser | null;
+  readonly adminPendingCount?: number;
+  readonly onOpenAdminModal?: () => void;
+  readonly onLogout?: () => void;
+  readonly onLocaleChange?: (nextLocale: LocaleCode) => void;
+  readonly syncState?: CloudSyncState;
+  readonly onRetrySync?: () => void;
 }
 
 export default function Header({
@@ -36,9 +58,42 @@ export default function Header({
   hasNcbiKey,
   isAiOnline,
   historyCount,
-  isGenerating
+  isGenerating,
+  user,
+  adminPendingCount = 0,
+  onOpenAdminModal,
+  onLogout,
+  onLocaleChange,
+  syncState,
+  onRetrySync
 }: HeaderProps) {
   const { locale, setLocale, t } = useTranslation();
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState<boolean>(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isUserMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setIsUserMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isUserMenuOpen]);
+
+  const handleToggleLocale = () => {
+    const nextLocale: LocaleCode = locale === 'fr' ? 'en' : 'fr';
+    setLocale(nextLocale);
+    onLocaleChange?.(nextLocale);
+  };
 
   const accessState = {
     hasResults,
@@ -129,11 +184,11 @@ export default function Header({
           })}
         </nav>
 
-        {/* Actions sobres à droite : Langue, Historique, Paramètres & API */}
+        {/* Actions sobres à droite : Langue, Historique, Admin, Paramètres & API, Compte */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setLocale(locale === 'fr' ? 'en' : 'fr')}
+            onClick={handleToggleLocale}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
           >
             <Globe className="w-3.5 h-3.5 text-slate-500" />
@@ -155,6 +210,72 @@ export default function Header({
             )}
           </button>
 
+          {syncState && (
+            <div
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium ${
+                syncState.status === 'synced'
+                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800'
+                  : syncState.status === 'syncing'
+                    ? 'border-indigo-200 bg-indigo-50/60 text-indigo-800'
+                    : syncState.status === 'offline'
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+              title={
+                syncState.status === 'synced'
+                  ? t.sync.synced
+                  : syncState.status === 'syncing'
+                    ? t.sync.syncing
+                    : syncState.status === 'offline'
+                      ? t.sync.offline
+                      : syncState.reason === 'payload_too_large'
+                        ? t.sync.payloadTooLarge
+                        : t.sync.error
+              }
+            >
+              {syncState.status === 'synced' && <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+              {syncState.status === 'syncing' && <RefreshCw className="w-3.5 h-3.5 text-indigo-600 animate-spin shrink-0" />}
+              {syncState.status === 'offline' && <CloudOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
+              {syncState.status === 'error' && <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
+              <span className="hidden xl:inline whitespace-nowrap">
+                {syncState.status === 'synced'
+                  ? t.sync.synced
+                  : syncState.status === 'syncing'
+                    ? t.sync.syncing
+                    : syncState.status === 'offline'
+                      ? t.sync.offline
+                      : syncState.reason === 'payload_too_large'
+                        ? t.sync.payloadTooLarge
+                        : t.sync.error}
+              </span>
+              {(syncState.status === 'offline' || syncState.status === 'error') && onRetrySync && (
+                <button
+                  type="button"
+                  onClick={onRetrySync}
+                  className="ml-0.5 px-1.5 py-0.5 rounded bg-white/90 hover:bg-white border border-current/20 text-[10px] font-semibold cursor-pointer"
+                >
+                  {t.sync.retryBtn}
+                </button>
+              )}
+            </div>
+          )}
+
+          {user?.role === 'admin' && onOpenAdminModal && (
+            <button
+              type="button"
+              onClick={onOpenAdminModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-800 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="hidden sm:inline">{t.auth.adminAccessBtn}</span>
+              {adminPendingCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                  {adminPendingCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenAiSettings || onOpenPrerequisites}
@@ -168,6 +289,55 @@ export default function Header({
               }`}
             />
           </button>
+
+          {user && (
+            <div ref={userMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setIsUserMenuOpen((prev) => !prev)}
+                aria-expanded={isUserMenuOpen}
+                title={user.email}
+                className="w-8 h-8 rounded-full bg-indigo-100 border border-indigo-200 hover:bg-indigo-200/80 text-indigo-800 text-xs font-bold flex items-center justify-center transition-colors cursor-pointer"
+              >
+                {computeUserInitials(user.displayName, user.email)}
+              </button>
+
+              {isUserMenuOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white shadow-lg py-2 z-40">
+                  <div className="px-3.5 py-2 border-b border-slate-100 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 truncate">
+                        {user.displayName}
+                      </span>
+                      {user.role === 'admin' && (
+                        <span className="px-1.5 py-0.2 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-semibold">
+                          {t.auth.roleAdminBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono truncate">
+                      {user.email}
+                    </div>
+                  </div>
+                  {onLogout && (
+                    <div className="px-2 pt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          onLogout();
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>{t.auth.signOutBtn}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

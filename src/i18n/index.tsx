@@ -406,6 +406,17 @@ export interface TranslationDictionary {
     readonly hetopTestBtn: string;
     readonly hetopStatusConfigured: string;
     readonly hetopStatusUnconfigured: string;
+    readonly vaultSecurityNote: string;
+    readonly secretStatusConfigured: string;
+    readonly secretStatusUnconfigured: string;
+    readonly secretUpdatedAt: string;
+    readonly secretSaveBtn: string;
+    readonly secretSavingBtn: string;
+    readonly secretDeleteBtn: string;
+    readonly secretSavedSuccess: string;
+    readonly secretDeletedSuccess: string;
+    readonly secretReplacePlaceholderOpenai: string;
+    readonly secretReplacePlaceholderNcbi: string;
     readonly footerLocalNote: string;
     readonly footerSavedFeedback: string;
     readonly footerClearedFeedback: string;
@@ -532,6 +543,66 @@ export interface TranslationDictionary {
   readonly footer: {
     readonly leftText: string;
     readonly rightText: string;
+  };
+  readonly auth: {
+    readonly checkingSession: string;
+    readonly loginTitle: string;
+    readonly loginSubtitle: string;
+    readonly restrictedAccessNote: string;
+    readonly continueWithGoogle: string;
+    readonly continueWithGithub: string;
+    readonly noProvidersConfigured: string;
+    readonly loadErrorMessage: string;
+    readonly retryBtn: string;
+    readonly errorProviderConflict: string;
+    readonly errorUnverifiedEmail: string;
+    readonly errorOauthDenied: string;
+    readonly errorInvalidState: string;
+    readonly errorGeneric: string;
+    readonly pendingTitle: string;
+    readonly pendingSubtitle: string;
+    readonly pendingAccountLabel: string;
+    readonly checkStatusBtn: string;
+    readonly checkingStatusBtn: string;
+    readonly rejectedTitle: string;
+    readonly rejectedSubtitle: string;
+    readonly revokedTitle: string;
+    readonly revokedSubtitle: string;
+    readonly adminNoteLabel: string;
+    readonly signOutBtn: string;
+    readonly roleAdminBadge: string;
+    readonly adminAccessBtn: string;
+  };
+  readonly sync: {
+    readonly synced: string;
+    readonly syncing: string;
+    readonly offline: string;
+    readonly error: string;
+    readonly payloadTooLarge: string;
+    readonly retryBtn: string;
+  };
+  readonly adminModal: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly refreshBtn: string;
+    readonly tabPending: string;
+    readonly tabApproved: string;
+    readonly tabBlocked: string;
+    readonly tabAll: string;
+    readonly emptyList: string;
+    readonly notePlaceholder: string;
+    readonly approveBtn: string;
+    readonly rejectBtn: string;
+    readonly revokeBtn: string;
+    readonly selfProtectedHint: string;
+    readonly rootAdminBadge: string;
+    readonly statusPending: string;
+    readonly statusApproved: string;
+    readonly statusRejected: string;
+    readonly statusRevoked: string;
+    readonly createdAtPrefix: string;
+    readonly loadError: string;
+    readonly closeBtn: string;
   };
 }
 
@@ -963,7 +1034,18 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopStatusConfigured: 'Identifiants enregistrés',
     hetopStatusUnconfigured: 'Non configuré',
-    footerLocalNote: 'Clés conservées uniquement pour cette session (effacées à la fermeture de l\'onglet).',
+    vaultSecurityNote: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
+    secretStatusConfigured: 'Configurée',
+    secretStatusUnconfigured: 'Non configurée',
+    secretUpdatedAt: 'Mise à jour le {date}',
+    secretSaveBtn: 'Enregistrer',
+    secretSavingBtn: 'Enregistrement…',
+    secretDeleteBtn: 'Supprimer',
+    secretSavedSuccess: 'Secret chiffré enregistré côté serveur.',
+    secretDeletedSuccess: 'Secret supprimé du coffre serveur.',
+    secretReplacePlaceholderOpenai: 'Saisir une nouvelle clé pour remplacer (sk-...)…',
+    secretReplacePlaceholderNcbi: 'Saisir une nouvelle clé NCBI pour remplacer…',
+    footerLocalNote: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
     footerSavedFeedback: 'Paramètres enregistrés.',
     footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
     clearKeysBtn: 'Déconnecter / Effacer mes clés',
@@ -1004,7 +1086,7 @@ export const frDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
-    subtitle: 'Vos clés API sont conservées uniquement pour cette session navigateur (sessionStorage) et ne transitent par aucun serveur tiers.',
+    subtitle: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et ne sont jamais réexposées au navigateur.',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
     aiBlockTitle: '1. Clé API OpenAI',
@@ -1089,6 +1171,66 @@ export const frDictionary: TranslationDictionary = {
   footer: {
     leftText: 'MeSHcraft Studio · Plateforme d\'ingénierie documentaire médicale & revues systématiques',
     rightText: 'Conforme PRISMA 2020, PRISMA-S & Cochrane Handbook · Thésaurus officiel HeTOP & NCBI Entrez'
+  },
+  auth: {
+    checkingSession: 'Vérification de votre session…',
+    loginTitle: 'Accès réservé aux utilisateurs autorisés',
+    loginSubtitle: 'Connectez-vous avec votre compte Google ou GitHub pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
+    restrictedAccessNote: 'Plateforme privée de recherche médicale — aucun accès invité.',
+    continueWithGoogle: 'Continuer avec Google',
+    continueWithGithub: 'Continuer avec GitHub',
+    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET ou GITHUB_CLIENT_ID/SECRET.',
+    loadErrorMessage: 'Impossible de contacter le serveur d\'authentification. Vérifiez votre connexion et réessayez.',
+    retryBtn: 'Réessayer',
+    errorProviderConflict: 'Un compte existe déjà pour cette adresse email via un autre fournisseur ({provider}). Connectez-vous avec celui-ci.',
+    errorUnverifiedEmail: 'Votre adresse email doit être vérifiée chez le fournisseur d\'identité pour accéder à la plateforme.',
+    errorOauthDenied: 'La connexion a été annulée auprès du fournisseur d\'identité.',
+    errorInvalidState: 'Session de connexion expirée ou invalide. Veuillez relancer l\'authentification.',
+    errorGeneric: 'La connexion a échoué. Veuillez réessayer.',
+    pendingTitle: 'Demande d\'accès en attente de validation',
+    pendingSubtitle: 'Votre compte a bien été enregistré. Un administrateur de la plateforme doit approuver votre accès avant de pouvoir ouvrir MeSHcraft Studio.',
+    pendingAccountLabel: 'Compte connecté',
+    checkStatusBtn: 'Vérifier le statut',
+    checkingStatusBtn: 'Vérification…',
+    rejectedTitle: 'Demande d\'accès non retenue',
+    rejectedSubtitle: 'Votre demande d\'accès à MeSHcraft Studio n\'a pas été approuvée par un administrateur.',
+    revokedTitle: 'Accès révoqué',
+    revokedSubtitle: 'Votre accès à MeSHcraft Studio a été révoqué par un administrateur.',
+    adminNoteLabel: 'Motif indiqué',
+    signOutBtn: 'Se déconnecter',
+    roleAdminBadge: 'Admin',
+    adminAccessBtn: 'Accès'
+  },
+  sync: {
+    synced: 'Synchronisé',
+    syncing: 'Synchronisation…',
+    offline: 'Hors ligne (cache local)',
+    error: 'Erreur de synchronisation',
+    payloadTooLarge: 'Limite serveur dépassée',
+    retryBtn: 'Réessayer'
+  },
+  adminModal: {
+    title: 'Administration des accès',
+    subtitle: 'Approuvez, refusez ou révoquez les comptes autorisés à utiliser MeSHcraft Studio.',
+    refreshBtn: 'Actualiser',
+    tabPending: 'En attente',
+    tabApproved: 'Approuvés',
+    tabBlocked: 'Refusés / Révoqués',
+    tabAll: 'Tous',
+    emptyList: 'Aucun compte dans cette catégorie.',
+    notePlaceholder: 'Motif optionnel (visible par l\'utilisateur si refus/révocation)…',
+    approveBtn: 'Approuver',
+    rejectBtn: 'Refuser',
+    revokeBtn: 'Révoquer',
+    selfProtectedHint: 'Action protégée (compte courant ou administrateur racine)',
+    rootAdminBadge: 'Admin racine',
+    statusPending: 'En attente',
+    statusApproved: 'Approuvé',
+    statusRejected: 'Refusé',
+    statusRevoked: 'Révoqué',
+    createdAtPrefix: 'Inscrit le',
+    loadError: 'Impossible de charger la liste des utilisateurs.',
+    closeBtn: 'Fermer'
   }
 };
 
@@ -1520,7 +1662,18 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopStatusConfigured: 'Credentials saved',
     hetopStatusUnconfigured: 'Not configured',
-    footerLocalNote: 'Keys are kept for this browser session only (cleared when the tab closes).',
+    vaultSecurityNote: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
+    secretStatusConfigured: 'Configured',
+    secretStatusUnconfigured: 'Not configured',
+    secretUpdatedAt: 'Updated on {date}',
+    secretSaveBtn: 'Save',
+    secretSavingBtn: 'Saving…',
+    secretDeleteBtn: 'Delete',
+    secretSavedSuccess: 'Encrypted secret saved on server.',
+    secretDeletedSuccess: 'Secret deleted from server vault.',
+    secretReplacePlaceholderOpenai: 'Enter a new key to replace (sk-...)…',
+    secretReplacePlaceholderNcbi: 'Enter a new NCBI key to replace…',
+    footerLocalNote: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
     footerSavedFeedback: 'Settings saved.',
     footerClearedFeedback: 'All API keys and accounts have been cleared.',
     clearKeysBtn: 'Disconnect / Clear keys',
@@ -1561,7 +1714,7 @@ export const enDictionary: TranslationDictionary = {
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
-    subtitle: 'Your API keys are kept for this browser session only (sessionStorage) and are never routed through any third-party server.',
+    subtitle: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and are never re-exposed to the browser.',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
     aiBlockTitle: '1. OpenAI API key',
@@ -1646,6 +1799,66 @@ export const enDictionary: TranslationDictionary = {
   footer: {
     leftText: 'MeSHcraft Studio · Evidence-Based Medicine & Systematic Review Platform',
     rightText: 'PRISMA 2020, PRISMA-S & Cochrane Handbook Compliant · Official HeTOP & NCBI Entrez APIs'
+  },
+  auth: {
+    checkingSession: 'Checking your session…',
+    loginTitle: 'Restricted to authorized users',
+    loginSubtitle: 'Sign in with Google or GitHub to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
+    restrictedAccessNote: 'Private clinical research workspace — guest access is disabled.',
+    continueWithGoogle: 'Continue with Google',
+    continueWithGithub: 'Continue with GitHub',
+    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET or GITHUB_CLIENT_ID/SECRET.',
+    loadErrorMessage: 'Unable to reach the authentication server. Check your connection and try again.',
+    retryBtn: 'Retry',
+    errorProviderConflict: 'An account already exists for this email via another provider ({provider}). Please sign in with that provider.',
+    errorUnverifiedEmail: 'Your email address must be verified by your identity provider before accessing this workspace.',
+    errorOauthDenied: 'Sign-in was cancelled at the identity provider.',
+    errorInvalidState: 'Sign-in session expired or invalid. Please start again.',
+    errorGeneric: 'Authentication failed. Please try again.',
+    pendingTitle: 'Access request pending approval',
+    pendingSubtitle: 'Your account has been registered. An administrator must approve your access before MeSHcraft Studio unlocks.',
+    pendingAccountLabel: 'Signed-in account',
+    checkStatusBtn: 'Check status',
+    checkingStatusBtn: 'Checking…',
+    rejectedTitle: 'Access request declined',
+    rejectedSubtitle: 'Your request to access MeSHcraft Studio was not approved by an administrator.',
+    revokedTitle: 'Access revoked',
+    revokedSubtitle: 'Your access to MeSHcraft Studio has been revoked by an administrator.',
+    adminNoteLabel: 'Note',
+    signOutBtn: 'Sign out',
+    roleAdminBadge: 'Admin',
+    adminAccessBtn: 'Access'
+  },
+  sync: {
+    synced: 'Synced',
+    syncing: 'Syncing…',
+    offline: 'Offline (local cache)',
+    error: 'Sync error',
+    payloadTooLarge: 'Server size limit exceeded',
+    retryBtn: 'Retry'
+  },
+  adminModal: {
+    title: 'Access administration',
+    subtitle: 'Approve, decline, or revoke user accounts allowed to access MeSHcraft Studio.',
+    refreshBtn: 'Refresh',
+    tabPending: 'Pending',
+    tabApproved: 'Approved',
+    tabBlocked: 'Declined / Revoked',
+    tabAll: 'All',
+    emptyList: 'No accounts in this category.',
+    notePlaceholder: 'Optional note (shown to user if declined/revoked)…',
+    approveBtn: 'Approve',
+    rejectBtn: 'Decline',
+    revokeBtn: 'Revoke',
+    selfProtectedHint: 'Protected action (current account or root administrator)',
+    rootAdminBadge: 'Root admin',
+    statusPending: 'Pending',
+    statusApproved: 'Approved',
+    statusRejected: 'Declined',
+    statusRevoked: 'Revoked',
+    createdAtPrefix: 'Registered on',
+    loadError: 'Unable to load the user list.',
+    closeBtn: 'Close'
   }
 };
 

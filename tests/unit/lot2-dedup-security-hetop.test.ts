@@ -23,6 +23,55 @@ import {
   onRequest as hetopOnRequest,
   sanitizeAndValidateHetopSearch
 } from '../../functions/api/hetop/[[path]]';
+import {
+  bytesToBase64,
+  encryptSecret,
+  importVaultMasterKey
+} from '../../functions/_shared/vault';
+import type { AuthenticatedUser } from '../../functions/_shared/types';
+
+async function createHetopVaultTestContext(allowedOrigin?: string) {
+  const masterKeyB64 = bytesToBase64(new Uint8Array(32).map((_, i) => (i + 3) % 256));
+  const masterKey = await importVaultMasterKey({ VAULT_MASTER_KEY: masterKeyB64 });
+  const encrypted = await encryptSecret(masterKey, {
+    userId: 'user-lot2',
+    provider: 'hetop',
+    plaintext: JSON.stringify({ username: 'user', password: 'pass' })
+  });
+  const db = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => ({
+          user_id: 'user-lot2',
+          provider: 'hetop',
+          ciphertext_b64: encrypted.ciphertextB64,
+          iv_b64: encrypted.ivB64,
+          key_version: 1,
+          updated_at: Date.now()
+        })
+      })
+    })
+  } as unknown as D1Database;
+  const user: AuthenticatedUser = {
+    id: 'user-lot2',
+    email: 'lot2@chu.fr',
+    displayName: 'Lot2',
+    role: 'user',
+    status: 'approved',
+    statusNote: null,
+    locale: 'fr',
+    fastModel: null,
+    reasoningModel: null
+  };
+  return {
+    env: {
+      DB: db,
+      VAULT_MASTER_KEY: masterKeyB64,
+      ...(allowedOrigin ? { ALLOWED_ORIGIN: allowedOrigin } : {})
+    },
+    data: { user }
+  };
+}
 
 function makeStudy(overrides: Partial<CanonicalStudyRecord>): CanonicalStudyRecord {
   return {
@@ -308,6 +357,8 @@ describe('Lot 2 — Déduplication Étape 3, Sécurité Client-Side & Proxy HeTO
     });
 
     it('accepte une origine autorisée (prod, dev local et same-origin sans header Origin)', async () => {
+      const vaultCtxProd = await createHetopVaultTestContext('https://meshcraft.pages.dev');
+      const vaultCtxLocal = await createHetopVaultTestContext();
       const fetchSpy = vi.fn(async () =>
         new Response(JSON.stringify({ totalResults: 1, concepts: [] }), {
           status: 200,
@@ -321,12 +372,11 @@ describe('Lot 2 — Déduplication Étape 3, Sécurité Client-Side & Proxy HeTO
         request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*', {
           method: 'GET',
           headers: {
-            Origin: 'https://meshcraft.pages.dev',
-            Authorization: 'Basic dXNlcjpwYXNz'
+            Origin: 'https://meshcraft.pages.dev'
           }
         }),
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] },
-        env: { ALLOWED_ORIGIN: 'https://meshcraft.pages.dev' }
+        ...vaultCtxProd
       });
       expect(prodRes.status).toBe(200);
       expect(prodRes.headers.get('Access-Control-Allow-Origin')).toBe('https://meshcraft.pages.dev');
@@ -334,13 +384,10 @@ describe('Lot 2 — Déduplication Étape 3, Sécurité Client-Side & Proxy HeTO
       // 2) Same-origin sans header Origin
       const sameOriginNoHeaderRes = await hetopOnRequest({
         request: new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*', {
-          method: 'GET',
-          headers: {
-            Authorization: 'Basic dXNlcjpwYXNz'
-          }
+          method: 'GET'
         }),
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] },
-        env: { ALLOWED_ORIGIN: 'https://meshcraft.pages.dev' }
+        ...vaultCtxProd
       });
       expect(sameOriginNoHeaderRes.status).toBe(200);
 
@@ -349,11 +396,11 @@ describe('Lot 2 — Déduplication Étape 3, Sécurité Client-Side & Proxy HeTO
         request: new Request('http://localhost:8788/api/hetop/searchConcepts/asthme/fr/*', {
           method: 'GET',
           headers: {
-            Origin: 'http://localhost:5173',
-            Authorization: 'Basic dXNlcjpwYXNz'
+            Origin: 'http://localhost:5173'
           }
         }),
-        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] }
+        params: { path: ['searchConcepts', 'asthme', 'fr', '*'] },
+        ...vaultCtxLocal
       });
       expect(localDevRes.status).toBe(200);
       expect(localDevRes.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
@@ -401,19 +448,19 @@ describe('Lot 2 — Déduplication Étape 3, Sécurité Client-Side & Proxy HeTO
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Vérification HTTP 200 avec paramètre allowlist valide
+      const vaultCtxQuery = await createHetopVaultTestContext('https://meshcraft.pages.dev');
       const goodQueryRes = await hetopOnRequest({
         request: new Request(
           'https://meshcraft.pages.dev/api/hetop/searchConcepts/asthme/fr/*?nb=15&format=json',
           {
             method: 'GET',
             headers: {
-              Origin: 'https://meshcraft.pages.dev',
-              Authorization: 'Basic dXNlcjpwYXNz'
+              Origin: 'https://meshcraft.pages.dev'
             }
           }
         ),
         params: { path: ['searchConcepts', 'asthme', 'fr', '*'] },
-        env: { ALLOWED_ORIGIN: 'https://meshcraft.pages.dev' }
+        ...vaultCtxQuery
       });
       expect(goodQueryRes.status).toBe(200);
       expect(fetchSpy).toHaveBeenCalledTimes(1);

@@ -34,7 +34,10 @@ describe('Résolution MeSH exact-first + repli contrôlé sur broaderMeshRoot (h
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          'http://localhost'
+        );
         if (url.pathname.endsWith('esearch.fcgi')) {
           const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
           const term = bodyParams?.get('term') || url.searchParams.get('term') || '';
@@ -93,7 +96,10 @@ describe('Résolution MeSH exact-first + repli contrôlé sur broaderMeshRoot (h
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          'http://localhost'
+        );
         if (url.pathname.endsWith('esearch.fcgi')) {
           const bodyParams = typeof init?.body === 'string' ? new URLSearchParams(init.body) : null;
           const term = bodyParams?.get('term') || url.searchParams.get('term') || '';

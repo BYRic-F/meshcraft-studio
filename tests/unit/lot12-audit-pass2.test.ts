@@ -7,7 +7,6 @@ import {
   aiEvaluateBatchRoB2,
   aiScreenBatchArticles,
   callOpenAiStructured,
-  getAiConfig,
   hasProtocolOrRegistryIdentifier,
   inferStudyDesignFromText,
   isFatalAuthErrorMessage,
@@ -563,7 +562,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
       expect(validateOpenAiModel('o3', DEFAULT_REASONING_MODEL)).toBe(expectedLegacyReasoning);
       expect(validateOpenAiModel(DEFAULT_REASONING_MODEL, DEFAULT_REASONING_MODEL)).toBe(DEFAULT_REASONING_MODEL);
 
-      // Migration transparente depuis sessionStorage sauvegardé avant le 11/12/2026
+      // Migration transparente des alias dépréciés via saveAiConfig (zéro lecture sessionStorage)
       const storage = createMemoryStorage();
       storage.setItem(
         'meshcraft_ai_config',
@@ -575,9 +574,15 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         })
       );
       vi.stubGlobal('sessionStorage', storage);
-      const loaded = getAiConfig();
-      expect(loaded.fastModel).toBe(expectedMini);
-      expect(loaded.reasoningModel).toBe(expectedLegacyReasoning);
+      const savedMigrated = saveAiConfig({
+        provider: 'openai',
+        fastModel: 'gpt-5-mini-2025-08-07',
+        reasoningModel: 'gpt-5'
+      });
+      expect(savedMigrated.apiKey).toBe('');
+      expect(savedMigrated.fastModel).toBe(expectedMini);
+      expect(savedMigrated.reasoningModel).toBe(expectedLegacyReasoning);
+      expect(storage.getItem('meshcraft_ai_config')).toBeNull();
     });
 
     it('envoie des paramètres OpenAI conformes sur le modèle fast actif (max_completion_tokens, reasoning_effort normalisé, strict json_schema, zéro temperature)', async () => {
