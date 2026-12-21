@@ -28,6 +28,7 @@ import {
   testHetopConnection
 } from '../services/hetopService';
 import {
+  buildMaskedSecretPlaceholder,
   deleteSecret,
   saveSecret,
   type SecretProviderStatus
@@ -139,16 +140,20 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
 
   const handleTestConnection = async (overrideKey?: string, confToTest?: AiConfig) => {
     setIsChecking(true);
+    const effectiveKey = overrideKey !== undefined ? overrideKey : openaiKeyInput.trim();
     const activeConf: AiConfig = {
       ...(confToTest || config),
       provider: 'openai',
-      apiKey: overrideKey !== undefined ? overrideKey : openaiKeyInput.trim()
+      apiKey: effectiveKey
     };
     try {
       const res = await testAiConnectionLive(activeConf);
       setStatus(res);
       setOpenaiFeedback({ ok: res.online, message: res.message });
       onStatusChangeRef.current?.(res);
+      if (!effectiveKey) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsChecking(false);
     }
@@ -204,12 +209,15 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     }
   };
 
-  const handleTestNcbi = async () => {
+  const handleTestNcbi = async (useStoredOnly = false) => {
     setIsCheckingNcbi(true);
     try {
-      const trimmed = ncbiKeyInput.trim();
+      const trimmed = useStoredOnly ? '' : ncbiKeyInput.trim();
       const res = trimmed ? await testNcbiConnection(trimmed) : await testNcbiConnection();
       setNcbiFeedback({ ok: res.ok, message: res.message });
+      if (!trimmed) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsCheckingNcbi(false);
     }
@@ -225,6 +233,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       setNcbiKeyInput('');
       setNcbiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
       await refreshSecretsStatus();
+      await handleTestNcbi(true);
     } catch (err: unknown) {
       setNcbiFeedback({
         ok: false,
@@ -254,14 +263,17 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     }
   };
 
-  const handleTestHetop = async () => {
+  const handleTestHetop = async (useStoredOnly = false) => {
     setIsCheckingHetop(true);
     try {
-      const res =
-        hetopUser.trim() && hetopPass.trim()
-          ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
-          : await testHetopConnection();
+      const hasDraft = !useStoredOnly && Boolean(hetopUser.trim() && hetopPass.trim());
+      const res = hasDraft
+        ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
+        : await testHetopConnection();
       setHetopFeedback({ ok: res.success, message: res.message });
+      if (!hasDraft) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsCheckingHetop(false);
     }
@@ -280,6 +292,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       resetHetopCircuitBreaker();
       setHetopFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
       await refreshSecretsStatus();
+      await handleTestHetop(true);
     } catch (err: unknown) {
       setHetopFeedback({
         ok: false,
@@ -351,6 +364,8 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     if (isSavingAll) return;
     setIsSavingAll(true);
     try {
+      let savedNcbi = false;
+      let savedHetop = false;
       if (openaiKeyInput.trim()) {
         await saveSecret('openai', { apiKey: openaiKeyInput.trim() });
         setOpenaiKeyInput('');
@@ -360,6 +375,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         await saveSecret('ncbi', { apiKey: ncbiKeyInput.trim() });
         setNcbiKeyInput('');
         setNcbiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+        savedNcbi = true;
       }
       if (hetopUser.trim() && hetopPass.trim()) {
         await saveSecret('hetop', { username: hetopUser.trim(), password: hetopPass.trim() });
@@ -367,6 +383,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         setHetopPass('');
         resetHetopCircuitBreaker();
         setHetopFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+        savedHetop = true;
       }
 
       const updated = saveAiConfig({
@@ -383,7 +400,11 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
 
       setClearedSuccess(false);
       setSavedSuccess(true);
-      void handleTestConnection('', updated);
+      await Promise.all([
+        handleTestConnection('', updated),
+        ...(savedNcbi ? [handleTestNcbi(true)] : []),
+        ...(savedHetop ? [handleTestHetop(true)] : [])
+      ]);
       setTimeout(() => setSavedSuccess(false), 2500);
     } catch (err: unknown) {
       setOpenaiFeedback({
@@ -588,10 +609,14 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   setOpenaiFeedback(null);
                   setOpenaiKeyInput(e.target.value);
                 }}
-                className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
+                className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600 border ${
+                  openaiConfigured
+                    ? 'border-slate-300 placeholder:text-slate-600'
+                    : 'border-amber-300 placeholder:text-slate-400'
+                }`}
                 placeholder={
                   openaiConfigured
-                    ? t.settingsModal.secretReplacePlaceholderOpenai
+                    ? buildMaskedSecretPlaceholder(secretsStatus?.openai.hint)
                     : t.settingsModal.apiKeyPlaceholderOpenai
                 }
               />
@@ -729,10 +754,14 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                   setNcbiFeedback(null);
                   setNcbiKeyInput(e.target.value);
                 }}
-                className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
+                className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600 border ${
+                  ncbiConfigured
+                    ? 'border-slate-300 placeholder:text-slate-600'
+                    : 'border-amber-300 placeholder:text-slate-400'
+                }`}
                 placeholder={
                   ncbiConfigured
-                    ? t.settingsModal.secretReplacePlaceholderNcbi
+                    ? buildMaskedSecretPlaceholder(secretsStatus?.ncbi.hint)
                     : t.settingsModal.ncbiKeyPlaceholder
                 }
               />
@@ -837,8 +866,16 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                       setHetopFeedback(null);
                       setHetopUser(e.target.value);
                     }}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
-                    placeholder={t.settingsModal.hetopUsernamePlaceholder}
+                    className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs focus:outline-none focus:border-indigo-600 border ${
+                      hetopConfigured
+                        ? 'border-slate-300 font-mono placeholder:text-slate-600'
+                        : 'border-amber-300 placeholder:text-slate-400'
+                    }`}
+                    placeholder={
+                      hetopConfigured
+                        ? buildMaskedSecretPlaceholder(secretsStatus?.hetop.hint)
+                        : t.settingsModal.hetopUsernamePlaceholder
+                    }
                   />
                 </div>
                 <div className="space-y-1">
@@ -854,8 +891,16 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                       setHetopFeedback(null);
                       setHetopPass(e.target.value);
                     }}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
-                    placeholder={t.settingsModal.hetopPasswordPlaceholder}
+                    className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs focus:outline-none focus:border-indigo-600 border ${
+                      hetopConfigured
+                        ? 'border-slate-300 font-mono placeholder:text-slate-600'
+                        : 'border-amber-300 placeholder:text-slate-400'
+                    }`}
+                    placeholder={
+                      hetopConfigured
+                        ? buildMaskedSecretPlaceholder(null)
+                        : t.settingsModal.hetopPasswordPlaceholder
+                    }
                   />
                 </div>
               </div>

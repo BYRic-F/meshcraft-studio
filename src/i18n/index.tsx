@@ -487,6 +487,16 @@ export interface TranslationDictionary {
     readonly hetopTestBtn: string;
     readonly hetopTestingBtn: string;
     readonly hetopStatusConfigured: string;
+    readonly statusValidatedBadge: string;
+    readonly statusPendingValidationBadge: string;
+    readonly statusMissingBadge: string;
+    readonly statusTestingBadge: string;
+    readonly validateBtn: string;
+    readonly validatingBtn: string;
+    readonly validationFailedSummary: string;
+    readonly providerLabelOpenai: string;
+    readonly providerLabelNcbi: string;
+    readonly providerLabelHetop: string;
     readonly footerHintReady: string;
     readonly footerHintMissingAi: string;
     readonly enterStudioBtn: string;
@@ -562,6 +572,12 @@ export interface TranslationDictionary {
     readonly pendingTitle: string;
     readonly pendingSubtitle: string;
     readonly pendingAccountLabel: string;
+    readonly pendingNoteLabel: string;
+    readonly pendingNotePlaceholder: string;
+    readonly pendingNoteSaveBtn: string;
+    readonly pendingNoteSavingBtn: string;
+    readonly pendingNoteSaved: string;
+    readonly pendingNoteError: string;
     readonly checkStatusBtn: string;
     readonly checkingStatusBtn: string;
     readonly rejectedTitle: string;
@@ -601,6 +617,11 @@ export interface TranslationDictionary {
     readonly statusRejected: string;
     readonly statusRevoked: string;
     readonly createdAtPrefix: string;
+    readonly lastLoginPrefix: string;
+    readonly lastLoginNever: string;
+    readonly reviewsCountSingular: string;
+    readonly reviewsCountPlural: string;
+    readonly requestNoteLabel: string;
     readonly loadError: string;
     readonly closeBtn: string;
   };
@@ -1115,8 +1136,18 @@ export const frDictionary: TranslationDictionary = {
     hetopTestBtn: 'Tester HeTOP',
     hetopTestingBtn: 'Test…',
     hetopStatusConfigured: 'Identifiants enregistrés',
-    footerHintReady: 'Les 3 accès requis (OpenAI, NCBI PubMed, HeTOP) sont configurés.',
-    footerHintMissingAi: 'Renseignez les 3 accès requis (OpenAI, NCBI PubMed et HeTOP) pour accéder au studio.',
+    statusValidatedBadge: 'Validée',
+    statusPendingValidationBadge: 'À valider',
+    statusMissingBadge: 'Manquante',
+    statusTestingBadge: 'Test en cours…',
+    validateBtn: 'Valider',
+    validatingBtn: 'Validation des 3 clés…',
+    validationFailedSummary: 'Validation bloquée — corrigez les accès en erreur : {providers}.',
+    providerLabelOpenai: 'OpenAI',
+    providerLabelNcbi: 'NCBI PubMed',
+    providerLabelHetop: 'HeTOP / CISMeF',
+    footerHintReady: 'Cliquez sur « Valider » pour enregistrer et tester automatiquement les 3 accès.',
+    footerHintMissingAi: 'Renseignez les 3 accès requis (OpenAI, NCBI PubMed et HeTOP) puis cliquez sur « Valider ».',
     enterStudioBtn: 'Accéder à MeSHcraft Studio'
   },
   prospero: {
@@ -1190,6 +1221,12 @@ export const frDictionary: TranslationDictionary = {
     pendingTitle: 'Demande d\'accès en attente de validation',
     pendingSubtitle: 'Votre compte a bien été enregistré. Un administrateur de la plateforme doit approuver votre accès avant de pouvoir ouvrir MeSHcraft Studio.',
     pendingAccountLabel: 'Compte connecté',
+    pendingNoteLabel: 'Contexte de votre demande (optionnel)',
+    pendingNotePlaceholder: 'Nom, établissement ou sujet de thèse',
+    pendingNoteSaveBtn: 'Enregistrer',
+    pendingNoteSavingBtn: 'Enregistrement…',
+    pendingNoteSaved: 'Contexte enregistré. Les administrateurs pourront le consulter.',
+    pendingNoteError: 'Impossible d\'enregistrer votre note pour le moment.',
     checkStatusBtn: 'Vérifier le statut',
     checkingStatusBtn: 'Vérification…',
     rejectedTitle: 'Demande d\'accès non retenue',
@@ -1229,6 +1266,11 @@ export const frDictionary: TranslationDictionary = {
     statusRejected: 'Refusé',
     statusRevoked: 'Révoqué',
     createdAtPrefix: 'Inscrit le',
+    lastLoginPrefix: 'Dernière connexion :',
+    lastLoginNever: 'Aucune session active',
+    reviewsCountSingular: 'revue',
+    reviewsCountPlural: 'revues',
+    requestNoteLabel: 'Contexte de demande',
     loadError: 'Impossible de charger la liste des utilisateurs.',
     closeBtn: 'Fermer'
   }
@@ -1743,8 +1785,18 @@ export const enDictionary: TranslationDictionary = {
     hetopTestBtn: 'Test HeTOP',
     hetopTestingBtn: 'Testing…',
     hetopStatusConfigured: 'Credentials saved',
-    footerHintReady: 'All 3 required credentials (OpenAI, NCBI PubMed, HeTOP) are configured.',
-    footerHintMissingAi: 'Provide all 3 required credentials (OpenAI, NCBI PubMed, and HeTOP) to unlock the studio.',
+    statusValidatedBadge: 'Validated',
+    statusPendingValidationBadge: 'Needs validation',
+    statusMissingBadge: 'Missing',
+    statusTestingBadge: 'Testing…',
+    validateBtn: 'Validate',
+    validatingBtn: 'Validating all 3 keys…',
+    validationFailedSummary: 'Validation blocked — fix the failing credentials: {providers}.',
+    providerLabelOpenai: 'OpenAI',
+    providerLabelNcbi: 'NCBI PubMed',
+    providerLabelHetop: 'HeTOP / CISMeF',
+    footerHintReady: 'Click "Validate" to save and automatically test all 3 credentials.',
+    footerHintMissingAi: 'Provide all 3 required credentials (OpenAI, NCBI PubMed, and HeTOP), then click "Validate".',
     enterStudioBtn: 'Open MeSHcraft Studio'
   },
   prospero: {
@@ -1818,6 +1870,12 @@ export const enDictionary: TranslationDictionary = {
     pendingTitle: 'Access request pending approval',
     pendingSubtitle: 'Your account has been registered. An administrator must approve your access before MeSHcraft Studio unlocks.',
     pendingAccountLabel: 'Signed-in account',
+    pendingNoteLabel: 'Request context (optional)',
+    pendingNotePlaceholder: 'Name, institution, or thesis topic',
+    pendingNoteSaveBtn: 'Save',
+    pendingNoteSavingBtn: 'Saving…',
+    pendingNoteSaved: 'Context saved. Administrators will see it when reviewing your request.',
+    pendingNoteError: 'Unable to save your note right now.',
     checkStatusBtn: 'Check status',
     checkingStatusBtn: 'Checking…',
     rejectedTitle: 'Access request declined',
@@ -1857,6 +1915,11 @@ export const enDictionary: TranslationDictionary = {
     statusRejected: 'Declined',
     statusRevoked: 'Revoked',
     createdAtPrefix: 'Registered on',
+    lastLoginPrefix: 'Last sign-in:',
+    lastLoginNever: 'No active session',
+    reviewsCountSingular: 'review',
+    reviewsCountPlural: 'reviews',
+    requestNoteLabel: 'Request context',
     loadError: 'Unable to load the user list.',
     closeBtn: 'Close'
   }

@@ -26,6 +26,7 @@ export interface AuthenticatedUser {
   readonly role: UserRole;
   readonly status: UserStatus;
   readonly statusNote: string | null;
+  readonly requestNote: string | null;
   readonly locale: LocalePreference;
   readonly fastModel: string | null;
   readonly reasoningModel: string | null;
@@ -47,6 +48,7 @@ export interface UserDbRow {
   readonly revoked_by: string | null;
   readonly revoked_at: number | null;
   readonly status_note: string | null;
+  readonly request_note?: string | null;
   readonly locale: LocalePreference;
   readonly fast_model: string | null;
   readonly reasoning_model: string | null;

@@ -11,6 +11,7 @@ import {
   fetchAuthMe,
   logoutSession,
   registerAuthInvalidationListener,
+  updatePendingRequestNote,
   updateUserPreferences,
   type AuthUser,
   type OAuthProvider,
@@ -32,10 +33,13 @@ export interface AuthContextValue {
   readonly user: AuthUser | null;
   readonly preferences: UserPreferences | null;
   readonly secretsStatus: SecretsStatusMap | null;
+  readonly pendingUsersCount: number;
   readonly availableProviders: readonly OAuthProvider[];
   readonly authLoadError: boolean;
   readonly refreshAuth: () => Promise<void>;
   readonly refreshSecretsStatus: () => Promise<SecretsStatusMap | null>;
+  readonly setPendingUsersCount: (count: number) => void;
+  readonly updatePendingNote: (note: string) => Promise<string | null>;
   readonly logout: () => Promise<void>;
   readonly updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences | null>;
 }
@@ -46,10 +50,13 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   preferences: null,
   secretsStatus: null,
+  pendingUsersCount: 0,
   availableProviders: [],
   authLoadError: false,
   refreshAuth: async () => {},
   refreshSecretsStatus: async () => null,
+  setPendingUsersCount: () => {},
+  updatePendingNote: async () => null,
   logout: async () => {},
   updatePreferences: async () => null
 });
@@ -60,6 +67,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [secretsStatus, setSecretsStatus] = useState<SecretsStatusMap | null>(null);
+  const [pendingUsersCount, setPendingUsersCount] = useState<number>(0);
   const [availableProviders, setAvailableProviders] = useState<readonly OAuthProvider[]>([]);
   const [authLoadError, setAuthLoadError] = useState<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
@@ -83,6 +91,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (me.authenticated && me.user) {
         setAuthenticated(true);
         setUser(me.user);
+        setPendingUsersCount(
+          me.user.role === 'admin' && typeof me.pendingUsersCount === 'number'
+            ? me.pendingUsersCount
+            : 0
+        );
         const prefs = me.preferences ?? { locale: 'fr', fastModel: null, reasoningModel: null };
         setPreferences(prefs);
         if (me.user.status === 'approved') {
@@ -105,6 +118,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setAuthenticated(false);
         setUser(null);
         setPreferences(null);
+        setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         void purgeLocalReviewDatabases();
@@ -157,6 +171,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setAuthenticated(false);
         setUser(null);
         setPreferences(null);
+        setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         setAuthLoadError(true);
@@ -192,9 +207,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setAuthenticated(false);
         setUser(null);
         setPreferences(null);
+        setPendingUsersCount(0);
         setSecretsStatus(null);
       }
     }
+  }, []);
+
+  const updatePendingNote = useCallback(async (note: string): Promise<string | null> => {
+    const saved = await updatePendingRequestNote(note);
+    if (isMountedRef.current) {
+      setUser((prev) => (prev ? { ...prev, requestNote: saved } : prev));
+    }
+    return saved;
   }, []);
 
   const updatePreferences = useCallback(
@@ -223,10 +247,13 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         user,
         preferences,
         secretsStatus,
+        pendingUsersCount,
         availableProviders,
         authLoadError,
         refreshAuth,
         refreshSecretsStatus,
+        setPendingUsersCount,
+        updatePendingNote,
         logout,
         updatePreferences
       }}

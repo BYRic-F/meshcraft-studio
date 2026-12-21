@@ -3,6 +3,7 @@ import { onRequest as apiMiddleware } from '../../functions/api/_middleware';
 import { onRequestGet as loginGet } from '../../functions/api/auth/login/[provider]';
 import { onRequestGet as callbackGet } from '../../functions/api/auth/callback/[provider]';
 import { onRequestGet as meGet } from '../../functions/api/auth/me';
+import { onRequestPatch as meNotePatch } from '../../functions/api/auth/me/note';
 import { onRequestPost as logoutPost } from '../../functions/api/auth/logout';
 import { onRequestPut as preferencesPut } from '../../functions/api/preferences';
 import { onRequestGet as adminUsersGet } from '../../functions/api/admin/users';
@@ -48,11 +49,17 @@ interface AuditLogRow {
   readonly created_at: number;
 }
 
+interface MockReviewRow {
+  readonly id: string;
+  readonly user_id: string;
+}
+
 interface MockD1State {
   users: UserDbRow[];
   oauthAccounts: OAuthRow[];
   sessions: SessionRow[];
   auditLogs: AuditLogRow[];
+  reviews: MockReviewRow[];
 }
 
 function createMockD1(): { readonly db: D1Database; readonly state: MockD1State } {
@@ -60,7 +67,8 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
     users: [],
     oauthAccounts: [],
     sessions: [],
-    auditLogs: []
+    auditLogs: [],
+    reviews: []
   };
 
   const executeStatement = (sqlRaw: string, args: unknown[]) => {
@@ -109,27 +117,46 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: { cnt }, results: [{ cnt }] };
     }
 
+    // COUNT pending users (pour badge admin GET /api/auth/me)
+    if (sql.startsWith("SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'")) {
+      const cnt = state.users.filter((u) => u.status === 'pending').length;
+      return { first: { cnt }, results: [{ cnt }] };
+    }
+
     // Admin list users
     if (sql.includes('FROM users u LEFT JOIN oauth_accounts o')) {
       const orderRank = (s: UserStatus) => (s === 'pending' ? 0 : s === 'approved' ? 1 : s === 'rejected' ? 2 : 3);
       const rows = [...state.users]
         .sort((a, b) => orderRank(a.status) - orderRank(b.status) || b.created_at - a.created_at)
-        .map((u) => ({
-          id: u.id,
-          email: u.email,
-          display_name: u.display_name,
-          role: u.role,
-          status: u.status,
-          status_note: u.status_note,
-          approved_at: u.approved_at,
-          revoked_at: u.revoked_at,
-          created_at: u.created_at,
-          updated_at: u.updated_at,
-          providers_csv: state.oauthAccounts
-            .filter((o) => o.user_id === u.id)
-            .map((o) => o.provider)
-            .join(',') || null
-        }));
+        .map((u) => {
+          const userSessions = state.sessions.filter((s) => s.user_id === u.id);
+          const lastLoginAt =
+            userSessions.length > 0
+              ? Math.max(...userSessions.map((s) => s.created_at))
+              : null;
+          const reviewsCount = state.reviews.filter(
+            (r) => r.user_id === u.id && r.id !== '__active_draft__'
+          ).length;
+          return {
+            id: u.id,
+            email: u.email,
+            display_name: u.display_name,
+            role: u.role,
+            status: u.status,
+            status_note: u.status_note,
+            request_note: u.request_note ?? null,
+            approved_at: u.approved_at,
+            revoked_at: u.revoked_at,
+            created_at: u.created_at,
+            updated_at: u.updated_at,
+            providers_csv: state.oauthAccounts
+              .filter((o) => o.user_id === u.id)
+              .map((o) => o.provider)
+              .join(',') || null,
+            last_login_at: lastLoginAt,
+            reviews_count: reviewsCount
+          };
+        });
       return { first: rows[0] ?? null, results: rows };
     }
 
@@ -261,6 +288,21 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
               revoked_by: String(adminId),
               revoked_at: Number(now),
               status_note: note === null ? null : String(note),
+              updated_at: Number(now)
+            }
+          : u
+      );
+      return { first: null, results: [] };
+    }
+
+    // UPDATE users request_note (pending only)
+    if (sql.includes('SET request_note = ?1, updated_at = ?2 WHERE id = ?3')) {
+      const [note, now, uid] = args;
+      state.users = state.users.map((u) =>
+        u.id === String(uid) && u.status === 'pending'
+          ? {
+              ...u,
+              request_note: note === null ? null : String(note),
               updated_at: Number(now)
             }
           : u
@@ -1002,6 +1044,216 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         (ctx) => preferencesPut(ctx as never)
       );
       expect(badLocaleRes.status).toBe(400);
+    });
+  });
+
+  describe('8. Lot 4a — pendingUsersCount, PATCH /api/auth/me/note & enrichissement GET /api/admin/users', () => {
+    it('GET /api/auth/me expose pendingUsersCount uniquement pour role === admin (absent pour user standard)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-me',
+        email: 'admin1@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      const userToken = await seedUserWithSession(state, {
+        id: 'user-me',
+        email: 'user@chu.fr',
+        role: 'user',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'pend-1',
+        email: 'interne1@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'pend-2',
+        email: 'interne2@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+
+      const adminRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${adminToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(adminRes.status).toBe(200);
+      const adminJson = (await adminRes.json()) as { pendingUsersCount?: number };
+      expect(adminJson.pendingUsersCount).toBe(2);
+
+      const userRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${userToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(userRes.status).toBe(200);
+      const userJson = (await userRes.json()) as Record<string, unknown>;
+      expect('pendingUsersCount' in userJson).toBe(false);
+    });
+
+    it('PATCH /api/auth/me/note autorise uniquement les comptes pending, trimme, efface sur chaîne vide et rejette > 300 car.', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const pendingToken = await seedUserWithSession(state, {
+        id: 'u-pend-note',
+        email: 'these@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      const approvedToken = await seedUserWithSession(state, {
+        id: 'u-app-note',
+        email: 'doc@chu.fr',
+        role: 'user',
+        status: 'approved'
+      });
+
+      // 1. Succès sur pending avec trim
+      const okRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: '   Dr. Martin · CHU Rouen · Thèse cardiologie   ' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = (await okRes.json()) as { ok: boolean; requestNote: string | null };
+      expect(okJson.ok).toBe(true);
+      expect(okJson.requestNote).toBe('Dr. Martin · CHU Rouen · Thèse cardiologie');
+
+      // Vérifie que GET /api/auth/me retourne bien requestNote pré-remplie
+      const meAfter = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${pendingToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      const meAfterJson = (await meAfter.json()) as { user: { requestNote: string | null } };
+      expect(meAfterJson.user.requestNote).toBe('Dr. Martin · CHU Rouen · Thèse cardiologie');
+
+      // 2. Rejet > 300 caractères -> 400
+      const tooLongRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: 'A'.repeat(301) })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(tooLongRes.status).toBe(400);
+
+      // 3. Chaîne vide autorisée -> efface la note (null)
+      const clearRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${pendingToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: '   ' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(clearRes.status).toBe(200);
+      expect(((await clearRes.json()) as { requestNote: string | null }).requestNote).toBeNull();
+
+      // 4. Compte non-pending (approved) -> 403
+      const approvedRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me/note', {
+          method: 'PATCH',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${approvedToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ note: 'Should be refused' })
+        }),
+        env,
+        (ctx) => meNotePatch(ctx as never)
+      );
+      expect(approvedRes.status).toBe(403);
+    });
+
+    it('GET /api/admin/users retourne request_note, last_login_at et reviews_count (hors __active_draft__)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-list',
+        email: 'admin1@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-rich',
+        email: 'interne@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      state.users = state.users.map((u) =>
+        u.id === 'u-rich' ? { ...u, request_note: 'Interne DES Médecine Interne · CHU Lille' } : u
+      );
+      state.reviews.push(
+        { id: 'rev-1', user_id: 'admin-list' },
+        { id: 'rev-2', user_id: 'admin-list' },
+        { id: '__active_draft__', user_id: 'admin-list' }
+      );
+
+      const res = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/admin/users', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${adminToken}` }
+        }),
+        env,
+        (ctx) => adminUsersGet(ctx as never)
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        pendingCount: number;
+        users: Array<{
+          id: string;
+          request_note: string | null;
+          last_login_at: number | null;
+          reviews_count: number;
+        }>;
+      };
+      expect(body.pendingCount).toBe(1);
+
+      const pendingUser = body.users.find((u) => u.id === 'u-rich');
+      expect(pendingUser?.request_note).toBe('Interne DES Médecine Interne · CHU Lille');
+      expect(typeof pendingUser?.last_login_at).toBe('number');
+      expect(pendingUser?.reviews_count).toBe(0);
+
+      const adminUser = body.users.find((u) => u.id === 'admin-list');
+      expect(adminUser?.request_note).toBeNull();
+      expect(typeof adminUser?.last_login_at).toBe('number');
+      expect(adminUser?.reviews_count).toBe(2);
     });
   });
 });

@@ -178,15 +178,16 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
       vi.unstubAllGlobals();
     });
 
-    it('public/_headers autorise uniquement OpenAI et NCBI Entrez dans connect-src (sans Gemini ni Anthropic)', () => {
+    it("public/_headers restreint connect-src à 'self' uniquement (zéro appel direct OpenAI, NCBI, Gemini ou Anthropic)", () => {
       const headersPath = path.resolve(process.cwd(), 'public', '_headers');
       const content = fs.readFileSync(headersPath, 'utf8');
       const connectSrcMatch = content.match(/connect-src\s+([^;\r\n]+)/i);
       expect(connectSrcMatch).not.toBeNull();
-      const connectSrc = connectSrcMatch ? connectSrcMatch[1] : '';
+      const connectSrc = (connectSrcMatch ? connectSrcMatch[1] : '').trim();
 
-      expect(connectSrc).toContain('https://api.openai.com');
-      expect(connectSrc).toContain('https://eutils.ncbi.nlm.nih.gov');
+      expect(connectSrc).toBe("'self'");
+      expect(connectSrc).not.toContain('api.openai.com');
+      expect(connectSrc).not.toContain('eutils.ncbi.nlm.nih.gov');
       expect(content).not.toContain('generativelanguage.googleapis.com');
       expect(content).not.toContain('api.anthropic.com');
     });

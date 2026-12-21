@@ -20,6 +20,7 @@ export interface AuthUser {
   readonly role: UserRole;
   readonly status: UserStatus;
   readonly statusNote: string | null;
+  readonly requestNote?: string | null;
 }
 
 export interface UserPreferences {
@@ -33,6 +34,7 @@ export interface AuthMeResponse {
   readonly availableProviders: readonly OAuthProvider[];
   readonly user?: AuthUser;
   readonly preferences?: UserPreferences;
+  readonly pendingUsersCount?: number;
 }
 
 export interface AdminUserListItem {
@@ -42,6 +44,9 @@ export interface AdminUserListItem {
   readonly role: UserRole;
   readonly status: UserStatus;
   readonly statusNote: string | null;
+  readonly request_note: string | null;
+  readonly last_login_at: number | null;
+  readonly reviews_count: number;
   readonly providers: readonly string[];
   readonly approvedAt: number | null;
   readonly revokedAt: number | null;
@@ -127,8 +132,30 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
       locale: 'fr',
       fastModel: null,
       reasoningModel: null
-    }
+    },
+    ...(typeof data.pendingUsersCount === 'number'
+      ? { pendingUsersCount: data.pendingUsersCount }
+      : {})
   };
+}
+
+export async function updatePendingRequestNote(note: string): Promise<string | null> {
+  const res = await fetch('/api/auth/me/note', {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify({ note })
+  });
+  inspectResponseForAuthInvalidation(res);
+  if (!res.ok) {
+    const errPayload = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(errPayload?.message || `HTTP ${res.status}`);
+  }
+  const data = (await res.json().catch(() => null)) as { requestNote?: string | null } | null;
+  return typeof data?.requestNote === 'string' ? data.requestNote : null;
 }
 
 export async function logoutSession(): Promise<void> {

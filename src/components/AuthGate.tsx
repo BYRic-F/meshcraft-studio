@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  CheckCircle2,
   Clock,
   Globe,
   Lock,
   LogOut,
   RefreshCw,
   ShieldAlert,
-  Stethoscope
+  Stethoscope,
+  XCircle
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../i18n';
@@ -52,12 +54,23 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
     availableProviders,
     authLoadError,
     refreshAuth,
+    updatePendingNote,
     logout
   } = useAuth();
   const { locale, setLocale, t } = useTranslation();
   const [callbackError] = useState<CallbackErrorState | null>(() => readAndCleanCallbackErrorFromUrl());
   const [isRechecking, setIsRechecking] = useState<boolean>(false);
+  const [noteDraft, setNoteDraft] = useState<string>(() => user?.requestNote ?? '');
+  const [syncedNoteKey, setSyncedNoteKey] = useState<string>(() => `${user?.id ?? ''}::${user?.requestNote ?? ''}`);
+  const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
+  const [noteFeedback, setNoteFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const lastSyncedLocaleRef = useRef<string | null>(null);
+
+  const currentNoteKey = `${user?.id ?? ''}::${user?.requestNote ?? ''}`;
+  if (currentNoteKey !== syncedNoteKey) {
+    setSyncedNoteKey(currentNoteKey);
+    setNoteDraft(user?.requestNote ?? '');
+  }
 
   // Synchronise la langue UI depuis les préférences D1 au premier chargement authentifié
   useEffect(() => {
@@ -94,6 +107,24 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
       await refreshAuth();
     } finally {
       setIsRechecking(false);
+    }
+  };
+
+  const handleSavePendingNote = async () => {
+    if (isSavingNote) return;
+    setIsSavingNote(true);
+    setNoteFeedback(null);
+    try {
+      const saved = await updatePendingNote(noteDraft);
+      setNoteDraft(saved ?? '');
+      setNoteFeedback({ ok: true, message: t.auth.pendingNoteSaved });
+    } catch (err: unknown) {
+      setNoteFeedback({
+        ok: false,
+        message: err instanceof Error && err.message ? err.message : t.auth.pendingNoteError
+      });
+    } finally {
+      setIsSavingNote(false);
     }
   };
 
@@ -264,6 +295,59 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
               <div className="text-slate-500">{t.auth.pendingAccountLabel}</div>
               <div className="font-semibold text-slate-900 mt-0.5">{user.displayName}</div>
               <div className="text-slate-600 font-mono text-[11px]">{user.email}</div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="pending-request-note" className="text-xs font-medium text-slate-700">
+                  {t.auth.pendingNoteLabel}
+                </label>
+                <span
+                  className={`text-[11px] font-mono ${
+                    noteDraft.length > 300 ? 'text-rose-600 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  {noteDraft.length}/300
+                </span>
+              </div>
+              <textarea
+                id="pending-request-note"
+                rows={3}
+                maxLength={300}
+                value={noteDraft}
+                onChange={(e) => {
+                  setNoteFeedback(null);
+                  setNoteDraft(e.target.value);
+                }}
+                placeholder={t.auth.pendingNotePlaceholder}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-600 resize-none"
+              />
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={isSavingNote || noteDraft.trim().length > 300}
+                  onClick={() => void handleSavePendingNote()}
+                  className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {isSavingNote ? t.auth.pendingNoteSavingBtn : t.auth.pendingNoteSaveBtn}
+                </button>
+              </div>
+              {noteFeedback && (
+                <div
+                  className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-medium ${
+                    noteFeedback.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {noteFeedback.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{noteFeedback.message}</span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">

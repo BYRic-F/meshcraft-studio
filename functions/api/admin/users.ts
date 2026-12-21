@@ -1,6 +1,11 @@
 /**
  * Liste des utilisateurs pour les administrateurs (`GET /api/admin/users`).
  * Protégée par `_middleware.ts` (`status === 'approved'` et `role === 'admin'`).
+ *
+ * Expose en une seule requête SQL (sans N+1) :
+ * - `request_note` (contexte saisi par l'utilisateur en attente),
+ * - `last_login_at` (horodatage de la dernière session enregistrée),
+ * - `reviews_count` (nombre de revues actives sauvegardées hors brouillon interne).
  */
 
 import { isRootAdminEmail, jsonResponse } from '../../_shared/auth';
@@ -13,11 +18,14 @@ interface AdminUserRow {
   readonly role: UserRole;
   readonly status: UserStatus;
   readonly status_note: string | null;
+  readonly request_note: string | null;
   readonly approved_at: number | null;
   readonly revoked_at: number | null;
   readonly created_at: number;
   readonly updated_at: number;
   readonly providers_csv: string | null;
+  readonly last_login_at: number | null;
+  readonly reviews_count: number | null;
 }
 
 export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async (context) => {
@@ -27,9 +35,11 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
   }
 
   const result = await env.DB.prepare(
-    `SELECT u.id, u.email, u.display_name, u.role, u.status, u.status_note,
+    `SELECT u.id, u.email, u.display_name, u.role, u.status, u.status_note, u.request_note,
             u.approved_at, u.revoked_at, u.created_at, u.updated_at,
-            GROUP_CONCAT(o.provider, ',') AS providers_csv
+            GROUP_CONCAT(o.provider, ',') AS providers_csv,
+            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at,
+            (SELECT COUNT(*) FROM reviews r WHERE r.user_id = u.id AND r.id != '__active_draft__') AS reviews_count
        FROM users u
        LEFT JOIN oauth_accounts o ON o.user_id = u.id
       GROUP BY u.id
@@ -59,6 +69,12 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
       role: row.role,
       status: row.status,
       statusNote: row.status_note ?? null,
+      request_note: row.request_note ?? null,
+      last_login_at:
+        row.last_login_at !== null && row.last_login_at !== undefined
+          ? Number(row.last_login_at)
+          : null,
+      reviews_count: Number(row.reviews_count ?? 0),
       providers,
       approvedAt: row.approved_at ?? null,
       revokedAt: row.revoked_at ?? null,

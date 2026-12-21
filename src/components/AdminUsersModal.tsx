@@ -239,9 +239,21 @@ export default function AdminUsersModal({
                           )}
                         </div>
                         <div className="text-xs text-slate-600 font-mono truncate">{item.email}</div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {t.adminModal.createdAtPrefix} {formatDate(item.createdAt)}
-                          {item.providers.length > 0 ? ` · ${item.providers.join(', ')}` : ''}
+                        <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>
+                            {t.adminModal.createdAtPrefix} {formatDate(item.createdAt)}
+                          </span>
+                          {item.providers.length > 0 && <span>· {item.providers.join(', ')}</span>}
+                          <span>
+                            · {t.adminModal.lastLoginPrefix}{' '}
+                            {item.last_login_at ? formatDate(item.last_login_at) : t.adminModal.lastLoginNever}
+                          </span>
+                          <span className="font-medium text-slate-500">
+                            · {item.reviews_count}{' '}
+                            {item.reviews_count === 1
+                              ? t.adminModal.reviewsCountSingular
+                              : t.adminModal.reviewsCountPlural}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -287,6 +299,13 @@ export default function AdminUsersModal({
                       )}
                     </div>
                   </div>
+
+                  {item.request_note && (
+                    <div className="text-xs text-indigo-950 bg-indigo-50/60 border border-indigo-200/80 rounded-lg px-3 py-2">
+                      <span className="font-semibold text-indigo-900">{t.adminModal.requestNoteLabel} :</span>{' '}
+                      {item.request_note}
+                    </div>
+                  )}
 
                   {!isProtected && (
                     <input

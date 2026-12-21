@@ -34,6 +34,7 @@ export interface UserSecretDbRow {
   readonly iv_b64: string;
   readonly key_version: number;
   readonly updated_at: number;
+  readonly validated_at?: string | null;
 }
 
 export interface HetopSecretValue {
@@ -279,7 +280,7 @@ export async function listUserSecretRows(
 ): Promise<readonly UserSecretDbRow[]> {
   const result = await db
     .prepare(
-      `SELECT user_id, provider, ciphertext_b64, iv_b64, key_version, updated_at
+      `SELECT user_id, provider, ciphertext_b64, iv_b64, key_version, updated_at, validated_at
          FROM user_secrets
         WHERE user_id = ?1`
     )
@@ -338,13 +339,14 @@ export async function upsertEncryptedUserSecret(
 
   await db
     .prepare(
-      `INSERT INTO user_secrets (user_id, provider, ciphertext_b64, iv_b64, key_version, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      `INSERT INTO user_secrets (user_id, provider, ciphertext_b64, iv_b64, key_version, updated_at, validated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
        ON CONFLICT(user_id, provider) DO UPDATE SET
          ciphertext_b64 = excluded.ciphertext_b64,
          iv_b64 = excluded.iv_b64,
          key_version = excluded.key_version,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at,
+         validated_at = NULL`
     )
     .bind(
       params.userId,
@@ -361,6 +363,33 @@ export async function upsertEncryptedUserSecret(
     updatedAt,
     keyVersion: encrypted.keyVersion
   };
+}
+
+export async function markUserSecretValidated(
+  db: D1Database,
+  userId: string,
+  provider: VaultProvider,
+  isValid: boolean
+): Promise<void> {
+  if (isValid) {
+    await db
+      .prepare(
+        `UPDATE user_secrets
+            SET validated_at = CURRENT_TIMESTAMP
+          WHERE user_id = ?1 AND provider = ?2`
+      )
+      .bind(userId, provider)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE user_secrets
+            SET validated_at = NULL
+          WHERE user_id = ?1 AND provider = ?2`
+      )
+      .bind(userId, provider)
+      .run();
+  }
 }
 
 export async function deleteUserSecret(

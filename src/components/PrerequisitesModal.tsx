@@ -20,10 +20,14 @@ import {
 import {
   getAiConfig,
   testAiConnectionLive,
-  canUnlockAllPrerequisites,
   LiveAiConnectionResult
 } from '../services/localAiService';
-import { saveSecret } from '../services/secretsService';
+import {
+  buildMaskedSecretPlaceholder,
+  saveSecret,
+  runInitialSetupValidation,
+  type SecretProvider
+} from '../services/secretsService';
 import { useAuth } from '../contexts/AuthContext';
 import { useTranslation } from '../i18n';
 
@@ -74,8 +78,9 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const [hetopStatus, setHetopStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [isTestingHetop, setIsTestingHetop] = useState<boolean>(false);
 
-  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isValidating, setIsValidating] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [failedProviders, setFailedProviders] = useState<readonly SecretProvider[]>([]);
 
   const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
   if (isOpen !== prevIsOpen) {
@@ -89,27 +94,24 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
       setNcbiStatus(null);
       setHetopStatus(null);
       setSaveError(null);
+      setFailedProviders([]);
     }
   }
 
   const isOpenAiConfiguredOnServer = Boolean(secretsStatus?.openai.configured);
+  const isOpenAiValidatedOnServer = Boolean(secretsStatus?.openai.isValidated);
   const isNcbiConfiguredOnServer = Boolean(secretsStatus?.ncbi.configured);
+  const isNcbiValidatedOnServer = Boolean(secretsStatus?.ncbi.isValidated);
   const isHetopConfiguredOnServer = Boolean(secretsStatus?.hetop.configured);
+  const isHetopValidatedOnServer = Boolean(secretsStatus?.hetop.isValidated);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
 
     const init = async () => {
-      const latest = await refreshSecretsStatus();
-      if (!active || !latest?.openai.configured) return;
-      setIsTestingAi(true);
-      try {
-        const res = await testAiConnectionLive(getAiConfig());
-        if (active) setAiStatus(res);
-      } finally {
-        if (active) setIsTestingAi(false);
-      }
+      if (!active) return;
+      await refreshSecretsStatus();
     };
     void init();
     return () => {
@@ -120,12 +122,16 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const handleTestAiConnection = async () => {
     setIsTestingAi(true);
     try {
+      const trimmed = apiKey.trim();
       const res = await testAiConnectionLive({
         ...getAiConfig(),
         provider: 'openai',
-        apiKey: apiKey.trim()
+        apiKey: trimmed
       });
       setAiStatus(res);
+      if (!trimmed) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsTestingAi(false);
     }
@@ -137,6 +143,9 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
       const trimmed = ncbiKey.trim();
       const res = trimmed ? await testNcbiConnection(trimmed) : await testNcbiConnection();
       setNcbiStatus(res);
+      if (!trimmed) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsTestingNcbi(false);
     }
@@ -145,62 +154,157 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
   const handleTestHetop = async () => {
     setIsTestingHetop(true);
     try {
-      const res =
-        hetopUser.trim() && hetopPass.trim()
-          ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
-          : await testHetopConnection();
+      const hasDraft = Boolean(hetopUser.trim() && hetopPass.trim());
+      const res = hasDraft
+        ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
+        : await testHetopConnection();
       setHetopStatus({ ok: res.success, message: res.message });
+      if (!hasDraft) {
+        void refreshSecretsStatus();
+      }
     } finally {
       setIsTestingHetop(false);
     }
   };
 
-  const canEnterStudio = canUnlockAllPrerequisites({
-    activeKey: apiKey,
-    testedStatus: aiStatus,
-    ncbiKey,
-    ncbiTestedStatus: ncbiStatus,
-    hetopUser,
-    hetopPass,
-    hetopTestedStatus: hetopStatus,
-    isOpenAiConfiguredOnServer,
-    isNcbiConfiguredOnServer,
-    isHetopConfiguredOnServer
-  });
+  const trimmedOpenAi = apiKey.trim();
+  const trimmedNcbi = ncbiKey.trim();
+  const trimmedHetopUser = hetopUser.trim();
+  const trimmedHetopPass = hetopPass.trim();
 
-  const handleSaveAndEnter = async () => {
-    if (!canEnterStudio || isSaving) return;
-    setIsSaving(true);
+  const hasOpenAiReady =
+    trimmedOpenAi.length > 0 ? trimmedOpenAi.length >= 10 : isOpenAiConfiguredOnServer;
+  const hasNcbiReady =
+    trimmedNcbi.length > 0 ? trimmedNcbi.length >= 8 : isNcbiConfiguredOnServer;
+  const hasHetopDraft = Boolean(trimmedHetopUser && trimmedHetopPass);
+  const hasPartialHetopDraft = Boolean(trimmedHetopUser || trimmedHetopPass) && !hasHetopDraft;
+  const hasHetopReady = hasHetopDraft
+    ? true
+    : hasPartialHetopDraft
+      ? false
+      : isHetopConfiguredOnServer;
+
+  const canValidate = hasOpenAiReady && hasNcbiReady && hasHetopReady;
+
+  const handleValidateAndEnter = async () => {
+    if (!canValidate || isValidating) return;
+    setIsValidating(true);
     setSaveError(null);
+    setFailedProviders([]);
+
+    let latestAiResult: LiveAiConnectionResult | null = null;
+    let latestNcbiResult: NcbiConnectionTestResult | null = null;
+    let latestHetopResult: { ok: boolean; message: string } | null = null;
 
     try {
-      if (apiKey.trim()) {
-        await saveSecret('openai', { apiKey: apiKey.trim() });
-        setApiKey('');
+      const validation = await runInitialSetupValidation({
+        openaiKeyInput: apiKey,
+        ncbiKeyInput: ncbiKey,
+        hetopUserInput: hetopUser,
+        hetopPassInput: hetopPass,
+        saveOpenAi: (key) => saveSecret('openai', { apiKey: key }),
+        saveNcbi: (key) => saveSecret('ncbi', { apiKey: key }),
+        saveHetop: (username, password) => saveSecret('hetop', { username, password }),
+        onSavedProvider: (provider) => {
+          if (provider === 'openai') setApiKey('');
+          if (provider === 'ncbi') setNcbiKeyState('');
+          if (provider === 'hetop') {
+            setHetopUser('');
+            setHetopPass('');
+            resetHetopCircuitBreaker();
+          }
+        },
+        onTestingChange: (provider, testing) => {
+          if (provider === 'openai') setIsTestingAi(testing);
+          if (provider === 'ncbi') setIsTestingNcbi(testing);
+          if (provider === 'hetop') setIsTestingHetop(testing);
+        },
+        testOpenAi: async () => {
+          const res = await testAiConnectionLive(getAiConfig());
+          latestAiResult = res;
+          setAiStatus(res);
+          return { ok: res.online, message: res.message };
+        },
+        testNcbi: async () => {
+          const res = await testNcbiConnection();
+          latestNcbiResult = res;
+          setNcbiStatus(res);
+          return { ok: res.ok, message: res.message };
+        },
+        testHetop: async () => {
+          const res = await testHetopConnection();
+          const mapped = { ok: res.success, message: res.message };
+          latestHetopResult = mapped;
+          setHetopStatus(mapped);
+          return mapped;
+        }
+      });
+
+      if (!latestAiResult) {
+        const cfg = getAiConfig();
+        setAiStatus({
+          online: validation.openai.ok,
+          provider: 'OpenAI',
+          models: [],
+          activeModel: cfg.reasoningModel,
+          batchModel: cfg.fastModel,
+          message: validation.openai.message
+        });
       }
-      if (ncbiKey.trim()) {
-        await saveSecret('ncbi', { apiKey: ncbiKey.trim() });
-        setNcbiKeyState('');
+      if (!latestNcbiResult) {
+        setNcbiStatus({ ok: validation.ncbi.ok, latencyMs: 0, message: validation.ncbi.message });
       }
-      if (hetopUser.trim() && hetopPass.trim()) {
-        await saveSecret('hetop', { username: hetopUser.trim(), password: hetopPass.trim() });
-        setHetopUser('');
-        setHetopPass('');
-        resetHetopCircuitBreaker();
+      if (!latestHetopResult) {
+        setHetopStatus({ ok: validation.hetop.ok, message: validation.hetop.message });
       }
+
       await refreshSecretsStatus();
-      onSuccess();
+
+      if (validation.allPassed) {
+        onSuccess();
+      } else {
+        setFailedProviders(validation.failedProviders);
+      }
     } catch (err: unknown) {
       setSaveError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde sécurisée.');
+      await refreshSecretsStatus().catch(() => {});
     } finally {
-      setIsSaving(false);
+      setIsValidating(false);
     }
   };
 
   if (!isOpen) return null;
 
-  const hasNcbiInput = ncbiKey.trim().length >= 8;
-  const hasHetopInput = Boolean(hetopUser.trim() && hetopPass.trim());
+  const hasNcbiInput = trimmedNcbi.length >= 8;
+  const hasHetopInput = hasHetopDraft;
+
+  const providerLabel = (provider: SecretProvider): string => {
+    if (provider === 'openai') return t.prerequisitesModal.providerLabelOpenai;
+    if (provider === 'ncbi') return t.prerequisitesModal.providerLabelNcbi;
+    return t.prerequisitesModal.providerLabelHetop;
+  };
+
+  const validationSummaryError =
+    failedProviders.length > 0
+      ? t.prerequisitesModal.validationFailedSummary.replace(
+          '{providers}',
+          failedProviders.map(providerLabel).join(', ')
+        )
+      : null;
+
+  const isOpenAiFailed = Boolean(aiStatus && !aiStatus.online);
+  const isNcbiFailed = Boolean(ncbiStatus && !ncbiStatus.ok);
+  const isHetopFailed = Boolean(hetopStatus && !hetopStatus.ok);
+
+  const isOpenAiValidated =
+    aiStatus?.online === true ||
+    (aiStatus === null && !trimmedOpenAi && isOpenAiConfiguredOnServer && isOpenAiValidatedOnServer);
+  const isNcbiValidated =
+    ncbiStatus?.ok === true ||
+    (ncbiStatus === null && !trimmedNcbi && isNcbiConfiguredOnServer && isNcbiValidatedOnServer);
+  const isHetopValidated =
+    hetopStatus?.ok === true ||
+    (hetopStatus === null && !trimmedHetopUser && !trimmedHetopPass && isHetopConfiguredOnServer && isHetopValidatedOnServer);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50/95 backdrop-blur-xs">
@@ -223,9 +327,22 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
         {/* Corps : 3 blocs harmonisés (OpenAI, NCBI PubMed, HeTOP) */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs text-slate-700">
           {saveError && <PrerequisiteFeedbackBox ok={false} message={saveError} />}
+          {validationSummaryError && (
+            <PrerequisiteFeedbackBox ok={false} message={validationSummaryError} />
+          )}
 
           {/* Bloc 1 : Clé API OpenAI (Requis) */}
-          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3.5 shadow-2xs">
+          <div
+            className={`p-4 rounded-xl border space-y-3.5 shadow-2xs transition-colors ${
+              isOpenAiFailed
+                ? 'bg-rose-50/40 border-rose-300'
+                : isOpenAiConfiguredOnServer && isOpenAiValidated
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : !isOpenAiConfiguredOnServer
+                    ? 'bg-white border-amber-200/90'
+                    : 'bg-white border-slate-200'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-bold text-slate-900">
@@ -234,12 +351,31 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
                   {t.prerequisitesModal.badgeRequired}
                 </span>
-                {isOpenAiConfiguredOnServer && (
+                {isTestingAi ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                    <span>{t.prerequisitesModal.statusTestingBadge}</span>
+                  </span>
+                ) : isOpenAiValidated ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>
-                      {t.settingsModal.secretStatusConfigured} {secretsStatus?.openai.hint || ''}
+                      {t.prerequisitesModal.statusValidatedBadge}{' '}
+                      {!trimmedOpenAi ? secretsStatus?.openai.hint || '' : ''}
                     </span>
+                  </span>
+                ) : isOpenAiConfiguredOnServer ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>
+                      {t.prerequisitesModal.statusPendingValidationBadge}{' '}
+                      {secretsStatus?.openai.hint || ''}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>{t.prerequisitesModal.statusMissingBadge}</span>
                   </span>
                 )}
               </div>
@@ -264,18 +400,23 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 value={apiKey}
                 onChange={(e) => {
                   setAiStatus(null);
+                  setFailedProviders((prev) => prev.filter((p) => p !== 'openai'));
                   setApiKey(e.target.value);
                 }}
                 placeholder={
                   isOpenAiConfiguredOnServer
-                    ? t.settingsModal.secretReplacePlaceholderOpenai
+                    ? buildMaskedSecretPlaceholder(secretsStatus?.openai.hint)
                     : t.prerequisitesModal.aiKeyPlaceholderOpenai
                 }
-                className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
+                className={`flex-1 px-3 py-2 rounded-lg bg-white text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600 border ${
+                  isOpenAiConfiguredOnServer
+                    ? 'border-slate-300 placeholder:text-slate-600'
+                    : 'border-amber-300 placeholder:text-slate-400'
+                }`}
               />
               <button
                 type="button"
-                disabled={isTestingAi || (!isOpenAiConfiguredOnServer && apiKey.trim().length < 10)}
+                disabled={isValidating || isTestingAi || (!isOpenAiConfiguredOnServer && apiKey.trim().length < 10)}
                 onClick={() => void handleTestAiConnection()}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
               >
@@ -298,7 +439,17 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           </div>
 
           {/* Bloc 2 : Clé API NCBI PubMed (Requis) */}
-          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
+          <div
+            className={`p-4 rounded-xl border space-y-3 shadow-2xs transition-colors ${
+              isNcbiFailed
+                ? 'bg-rose-50/40 border-rose-300'
+                : isNcbiConfiguredOnServer && isNcbiValidated
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : !isNcbiConfiguredOnServer
+                    ? 'bg-white border-amber-200/90'
+                    : 'bg-white border-slate-200'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Key className="w-4 h-4 text-slate-500" />
@@ -308,14 +459,32 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
                   {t.prerequisitesModal.badgeRequired}
                 </span>
-                {(isNcbiConfiguredOnServer || hasNcbiInput) && (
+                {isTestingNcbi ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                    <span>{t.prerequisitesModal.statusTestingBadge}</span>
+                  </span>
+                ) : isNcbiValidated ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>
-                      {isNcbiConfiguredOnServer && !hasNcbiInput
-                        ? `${t.settingsModal.secretStatusConfigured} ${secretsStatus?.ncbi.hint || ''}`.trim()
-                        : t.prerequisitesModal.ncbiStatusConfigured}
+                      {t.prerequisitesModal.statusValidatedBadge}{' '}
+                      {!hasNcbiInput ? secretsStatus?.ncbi.hint || '' : ''}
                     </span>
+                  </span>
+                ) : (isNcbiConfiguredOnServer || hasNcbiInput) ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>
+                      {isNcbiConfiguredOnServer && !hasNcbiInput
+                        ? `${t.prerequisitesModal.statusPendingValidationBadge} ${secretsStatus?.ncbi.hint || ''}`.trim()
+                        : t.prerequisitesModal.statusPendingValidationBadge}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>{t.prerequisitesModal.statusMissingBadge}</span>
                   </span>
                 )}
               </div>
@@ -339,18 +508,23 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 value={ncbiKey}
                 onChange={(e) => {
                   setNcbiStatus(null);
+                  setFailedProviders((prev) => prev.filter((p) => p !== 'ncbi'));
                   setNcbiKeyState(e.target.value);
                 }}
                 placeholder={
                   isNcbiConfiguredOnServer
-                    ? t.settingsModal.secretReplacePlaceholderNcbi
+                    ? buildMaskedSecretPlaceholder(secretsStatus?.ncbi.hint)
                     : t.prerequisitesModal.ncbiPlaceholder
                 }
-                className="flex-1 px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600"
+                className={`flex-1 px-3 py-2 rounded-lg bg-white text-slate-900 font-mono text-xs focus:outline-none focus:border-indigo-600 border ${
+                  isNcbiConfiguredOnServer
+                    ? 'border-slate-300 placeholder:text-slate-600'
+                    : 'border-amber-300 placeholder:text-slate-400'
+                }`}
               />
               <button
                 type="button"
-                disabled={isTestingNcbi || (!isNcbiConfiguredOnServer && !hasNcbiInput)}
+                disabled={isValidating || isTestingNcbi || (!isNcbiConfiguredOnServer && !hasNcbiInput)}
                 onClick={() => void handleTestNcbiConnection()}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer shrink-0 transition-colors"
               >
@@ -371,7 +545,17 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           </div>
 
           {/* Bloc 3 : Identifiants HeTOP / CISMeF (Requis) */}
-          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
+          <div
+            className={`p-4 rounded-xl border space-y-3 shadow-2xs transition-colors ${
+              isHetopFailed
+                ? 'bg-rose-50/40 border-rose-300'
+                : isHetopConfiguredOnServer && isHetopValidated
+                  ? 'bg-emerald-50/40 border-emerald-200'
+                  : !isHetopConfiguredOnServer
+                    ? 'bg-white border-amber-200/90'
+                    : 'bg-white border-slate-200'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Database className="w-4 h-4 text-slate-500" />
@@ -381,14 +565,32 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                 <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
                   {t.prerequisitesModal.badgeRequired}
                 </span>
-                {(hasHetopInput || isHetopConfiguredOnServer) && (
+                {isTestingHetop ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                    <span>{t.prerequisitesModal.statusTestingBadge}</span>
+                  </span>
+                ) : isHetopValidated ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold font-mono">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>
-                      {isHetopConfiguredOnServer && !hasHetopInput
-                        ? `${t.settingsModal.secretStatusConfigured} ${secretsStatus?.hetop.hint || ''}`.trim()
-                        : t.prerequisitesModal.hetopStatusConfigured}
+                      {t.prerequisitesModal.statusValidatedBadge}{' '}
+                      {!hasHetopInput ? secretsStatus?.hetop.hint || '' : ''}
                     </span>
+                  </span>
+                ) : (hasHetopInput || isHetopConfiguredOnServer) ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold font-mono">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>
+                      {isHetopConfiguredOnServer && !hasHetopInput
+                        ? `${t.prerequisitesModal.statusPendingValidationBadge} ${secretsStatus?.hetop.hint || ''}`.trim()
+                        : t.prerequisitesModal.statusPendingValidationBadge}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                    <span>{t.prerequisitesModal.statusMissingBadge}</span>
                   </span>
                 )}
               </div>
@@ -417,9 +619,18 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   onChange={(e) => {
                     setHetopUser(e.target.value);
                     setHetopStatus(null);
+                    setFailedProviders((prev) => prev.filter((p) => p !== 'hetop'));
                   }}
-                  placeholder={t.prerequisitesModal.hetopUsernamePlaceholder}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
+                  placeholder={
+                    isHetopConfiguredOnServer
+                      ? buildMaskedSecretPlaceholder(secretsStatus?.hetop.hint)
+                      : t.prerequisitesModal.hetopUsernamePlaceholder
+                  }
+                  className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs focus:outline-none focus:border-indigo-600 border ${
+                    isHetopConfiguredOnServer
+                      ? 'border-slate-300 font-mono placeholder:text-slate-600'
+                      : 'border-amber-300 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
               <div className="space-y-1">
@@ -434,9 +645,18 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
                   onChange={(e) => {
                     setHetopPass(e.target.value);
                     setHetopStatus(null);
+                    setFailedProviders((prev) => prev.filter((p) => p !== 'hetop'));
                   }}
-                  placeholder={t.prerequisitesModal.hetopPasswordPlaceholder}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs focus:outline-none focus:border-indigo-600"
+                  placeholder={
+                    isHetopConfiguredOnServer
+                      ? buildMaskedSecretPlaceholder(null)
+                      : t.prerequisitesModal.hetopPasswordPlaceholder
+                  }
+                  className={`w-full px-3 py-2 rounded-lg bg-white text-slate-900 text-xs focus:outline-none focus:border-indigo-600 border ${
+                    isHetopConfiguredOnServer
+                      ? 'border-slate-300 font-mono placeholder:text-slate-600'
+                      : 'border-amber-300 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
             </div>
@@ -448,7 +668,7 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
               {(hasHetopInput || isHetopConfiguredOnServer) && (
                 <button
                   type="button"
-                  disabled={isTestingHetop}
+                  disabled={isValidating || isTestingHetop}
                   onClick={() => void handleTestHetop()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer shrink-0"
                 >
@@ -469,19 +689,25 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
         {/* Pied de modale */}
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <span className="text-[11px] text-slate-500">
-            {canEnterStudio
+            {canValidate
               ? t.prerequisitesModal.footerHintReady
               : t.prerequisitesModal.footerHintMissingAi}
           </span>
 
           <button
             type="button"
-            disabled={!canEnterStudio || isSaving}
-            onClick={() => void handleSaveAndEnter()}
+            disabled={!canValidate || isValidating}
+            onClick={() => void handleValidateAndEnter()}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
           >
-            <span>{isSaving ? t.settingsModal.secretSavingBtn : t.prerequisitesModal.enterStudioBtn}</span>
-            <ArrowRight className="w-4 h-4" />
+            {isValidating ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <ArrowRight className="w-4 h-4" />
+            )}
+            <span>
+              {isValidating ? t.prerequisitesModal.validatingBtn : t.prerequisitesModal.validateBtn}
+            </span>
           </button>
         </div>
       </div>

@@ -17,6 +17,7 @@ import {
   importVaultMasterKey,
   isValidVaultProvider,
   loadDecryptedUserSecret,
+  markUserSecretValidated,
   parseHetopSecretPayload,
   redactSecretFromText,
   utf8ByteLength
@@ -81,6 +82,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
 
   if (provider === 'openai') {
     let apiKeyToTest = '';
+    let usingStoredSecret = false;
     const tempKey =
       typeof body.apiKey === 'string'
         ? body.apiKey.trim()
@@ -97,6 +99,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       }
       apiKeyToTest = tempKey;
     } else {
+      usingStoredSecret = true;
       try {
         const stored = await loadDecryptedUserSecret(db, context.env, user.id, 'openai');
         if (!stored) {
@@ -119,6 +122,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
           );
         }
         if (err instanceof VaultDecryptError) {
+          await markUserSecretValidated(db, user.id, 'openai', false);
           return jsonResponse(
             {
               ok: false,
@@ -145,6 +149,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       const latencyMs = Math.max(1, Date.now() - startMs);
 
       if (upstreamRes.ok) {
+        if (usingStoredSecret) {
+          await markUserSecretValidated(db, user.id, 'openai', true);
+        }
         return jsonResponse(
           {
             ok: true,
@@ -154,6 +161,10 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
           },
           200
         );
+      }
+
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'openai', false);
       }
 
       if (upstreamRes.status === 401 || upstreamRes.status === 403) {
@@ -193,6 +204,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         200
       );
     } catch (err: unknown) {
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'openai', false);
+      }
       const latencyMs = Math.max(1, Date.now() - startMs);
       const raw = redactSecretFromText(
         err instanceof Error ? err.message : String(err),
@@ -216,6 +230,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
 
   if (provider === 'ncbi') {
     let ncbiKeyToTest = '';
+    let usingStoredSecret = false;
     const tempKey =
       typeof body.apiKey === 'string'
         ? body.apiKey.trim()
@@ -232,6 +247,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       }
       ncbiKeyToTest = tempKey;
     } else {
+      usingStoredSecret = true;
       try {
         const stored = await loadDecryptedUserSecret(db, context.env, user.id, 'ncbi');
         if (!stored) {
@@ -254,6 +270,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
           );
         }
         if (err instanceof VaultDecryptError) {
+          await markUserSecretValidated(db, user.id, 'ncbi', false);
           return jsonResponse(
             {
               ok: false,
@@ -278,6 +295,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       const latencyMs = Math.max(1, Date.now() - startMs);
 
       if (upstreamRes.ok) {
+        if (usingStoredSecret) {
+          await markUserSecretValidated(db, user.id, 'ncbi', true);
+        }
         return jsonResponse(
           {
             ok: true,
@@ -287,6 +307,10 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
           },
           200
         );
+      }
+
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'ncbi', false);
       }
 
       if (upstreamRes.status === 400 || upstreamRes.status === 401 || upstreamRes.status === 403) {
@@ -326,6 +350,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         200
       );
     } catch (err: unknown) {
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'ncbi', false);
+      }
       const latencyMs = Math.max(1, Date.now() - startMs);
       const raw = redactSecretFromText(
         err instanceof Error ? err.message : String(err),
@@ -350,6 +377,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
   // Provider === 'hetop'
   let usernameToTest = '';
   let passwordToTest = '';
+  let usingStoredSecret = false;
   const tempUser = typeof body.username === 'string' ? body.username.trim() : '';
   const tempPass = typeof body.password === 'string' ? body.password.trim() : '';
 
@@ -369,6 +397,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
     usernameToTest = tempUser;
     passwordToTest = tempPass;
   } else {
+    usingStoredSecret = true;
     try {
       const stored = await loadDecryptedUserSecret(db, context.env, user.id, 'hetop');
       const parsed = stored ? parseHetopSecretPayload(stored.plaintext) : null;
@@ -393,6 +422,7 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         );
       }
       if (err instanceof VaultDecryptError) {
+        await markUserSecretValidated(db, user.id, 'hetop', false);
         return jsonResponse(
           {
             ok: false,
@@ -420,6 +450,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
     const latencyMs = Math.max(1, Date.now() - startMs);
 
     if (upstreamRes.ok) {
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'hetop', true);
+      }
       const data = (await upstreamRes.json().catch(() => null)) as {
         totalResults?: number | string;
       } | null;
@@ -432,6 +465,10 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         },
         200
       );
+    }
+
+    if (usingStoredSecret) {
+      await markUserSecretValidated(db, user.id, 'hetop', false);
     }
 
     if (upstreamRes.status === 401 || upstreamRes.status === 403) {
@@ -471,6 +508,9 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       200
     );
   } catch (err: unknown) {
+    if (usingStoredSecret) {
+      await markUserSecretValidated(db, user.id, 'hetop', false);
+    }
     const latencyMs = Math.max(1, Date.now() - startMs);
     const raw = redactSecretFromText(
       err instanceof Error ? err.message : String(err),

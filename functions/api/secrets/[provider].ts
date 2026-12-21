@@ -119,6 +119,8 @@ export const onRequestPut: PagesFunction<Env, 'provider', PagesFunctionData> = a
       {
         provider,
         configured: true,
+        isValidated: false,
+        validatedAt: null,
         hint: saved.hint,
         updatedAt: saved.updatedAt
       },
@@ -157,5 +159,5 @@ export const onRequestDelete: PagesFunction<Env, 'provider', PagesFunctionData> 
   }
 
   await deleteUserSecret(db, user.id, provider);
-  return jsonResponse({ provider, configured: false }, 200);
+  return jsonResponse({ provider, configured: false, isValidated: false, validatedAt: null }, 200);
 };

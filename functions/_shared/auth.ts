@@ -265,6 +265,7 @@ export function mapDbRowToAuthenticatedUser(row: UserDbRow): AuthenticatedUser {
     role: row.role,
     status: row.status,
     statusNote: row.status_note ?? null,
+    requestNote: row.request_note ?? null,
     locale,
     fastModel: row.fast_model ?? null,
     reasoningModel: row.reasoning_model ?? null
@@ -291,7 +292,7 @@ export async function loadSessionFromRequest(
   const row = await db
     .prepare(
       `SELECT u.id, u.email, u.display_name, u.role, u.status, u.approved_by, u.approved_at,
-              u.revoked_by, u.revoked_at, u.status_note, u.locale, u.fast_model, u.reasoning_model,
+              u.revoked_by, u.revoked_at, u.status_note, u.request_note, u.locale, u.fast_model, u.reasoning_model,
               u.created_at, u.updated_at
          FROM sessions s
          INNER JOIN users u ON u.id = s.user_id

@@ -72,8 +72,8 @@ export function setNcbiApiKey(key: string): void {
   const configured = Boolean(key && key.trim().length > 0);
   setCachedSecretsStatus({
     ncbi: configured
-      ? { configured: true, hint: '••••', updatedAt: Date.now() }
-      : { configured: false, hint: null, updatedAt: null }
+      ? { configured: true, isValidated: false, validatedAt: null, hint: '••••', updatedAt: Date.now() }
+      : { configured: false, isValidated: false, validatedAt: null, hint: null, updatedAt: null }
   });
 }
 

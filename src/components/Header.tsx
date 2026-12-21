@@ -269,7 +269,7 @@ export default function Header({
               <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
               <span className="hidden sm:inline">{t.auth.adminAccessBtn}</span>
               {adminPendingCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                <span className="min-w-[18px] text-center leading-4 px-1.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
                   {adminPendingCount}
                 </span>
               )}
