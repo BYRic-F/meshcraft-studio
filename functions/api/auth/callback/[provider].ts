@@ -32,7 +32,7 @@ import {
   resolveCanonicalOrigin,
   sha256Hex,
   timingSafeEqual,
-  verifyOAuthStateCookie
+  verifyOAuthStateCookieDetailed
 } from '../../../_shared/auth';
 import { sendAdminPendingUserAlert } from '../../../_shared/email';
 import type { Env, OAuthProvider, PagesFunctionData, UserDbRow } from '../../../_shared/types';
@@ -61,7 +61,7 @@ function redirectWithClearedOAuthCookie(
     'Set-Cookie',
     buildClearCookieHeader({
       name: getOAuthCookieName(isHttps),
-      path: '/api/auth',
+      path: '/',
       isHttps
     })
   );
@@ -314,11 +314,14 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
   const provider: OAuthProvider = rawProvider;
 
   // Validation cryptographique stricte (HMAC-SHA256) du cookie temporaire PKCE/state
+  const incomingUrl = new URL(request.url);
+  const callbackOrigin = incomingUrl.origin;
   const cookies = parseCookies(request.headers.get('Cookie'));
   const rawOAuthCookie = cookies[getOAuthCookieName(isHttps)];
-  const parsedCookie = rawOAuthCookie
-    ? await verifyOAuthStateCookie(rawOAuthCookie, getOAuthCookieSigningSecret(env, provider))
+  const cookieVerification = rawOAuthCookie
+    ? await verifyOAuthStateCookieDetailed(rawOAuthCookie, getOAuthCookieSigningSecret(env, provider))
     : null;
+  const parsedCookie = cookieVerification?.ok ? cookieVerification.payload : null;
 
   const isLinkIntent = parsedCookie?.intent === 'link';
   const buildErrorRedirect = (code: string): string =>
@@ -326,24 +329,38 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
       ? `${origin}/?link_error=${encodeURIComponent(code)}&provider=${encodeURIComponent(provider)}`
       : `${origin}/?auth_error=${encodeURIComponent(code)}`;
 
-  const incomingUrl = new URL(request.url);
   if (incomingUrl.searchParams.get('error')) {
     return redirectWithClearedOAuthCookie(buildErrorRedirect('oauth_denied'), isHttps);
   }
 
   const code = incomingUrl.searchParams.get('code')?.trim() || '';
   const state = incomingUrl.searchParams.get('state')?.trim() || '';
-  if (
-    !code ||
-    !state ||
-    !parsedCookie ||
-    parsedCookie.provider !== provider ||
-    !timingSafeEqual(state, parsedCookie.state)
-  ) {
+
+  let invalidStateReason: string | null = null;
+  if (!code) {
+    invalidStateReason = 'missing_code';
+  } else if (!state) {
+    invalidStateReason = 'missing_state';
+  } else if (!rawOAuthCookie) {
+    invalidStateReason = 'missing_cookie';
+  } else if (!cookieVerification?.ok) {
+    invalidStateReason = cookieVerification?.reason ?? 'invalid_cookie';
+  } else if (parsedCookie!.provider !== provider) {
+    invalidStateReason = 'provider_mismatch';
+  } else if (!timingSafeEqual(state, parsedCookie!.state)) {
+    invalidStateReason = 'state_mismatch';
+  }
+
+  if (invalidStateReason || !parsedCookie) {
+    console.warn('[auth-callback] invalid state:', invalidStateReason ?? 'unknown', {
+      provider,
+      host: incomingUrl.host,
+      isHttps
+    });
     return redirectWithClearedOAuthCookie(buildErrorRedirect('invalid_state'), isHttps);
   }
 
-  const redirectUri = `${origin}/api/auth/callback/${provider}`;
+  const redirectUri = `${callbackOrigin}/api/auth/callback/${provider}`;
 
   let profileOutcome: ProfileExchangeOutcome;
   try {
@@ -571,7 +588,10 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
       ]);
 
       if (initialStatus === 'pending') {
-        const alertPromise = sendAdminPendingUserAlert(
+        // Exécution awaited avec timeout borné (4 s) et try/catch interne pour garantir
+        // que la requête Brevo parte bien avant l'arrêt de l'isolate Cloudflare Pages
+        // (contrairement à un waitUntil susceptible d'être interrompu après le 302).
+        await sendAdminPendingUserAlert(
           env,
           env.DB,
           {
@@ -583,11 +603,6 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
           provider,
           origin
         );
-        if (typeof context.waitUntil === 'function') {
-          context.waitUntil(alertPromise);
-        } else {
-          void alertPromise;
-        }
       }
     }
   }

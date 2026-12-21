@@ -23,9 +23,10 @@ import type { Env, PagesFunctionData } from '../../../_shared/types';
 
 export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = async (context) => {
   const { request, env, params } = context;
+  const incomingUrl = new URL(request.url);
+  const requestOrigin = incomingUrl.origin;
   const origin = resolveCanonicalOrigin(request, env);
   const rawProvider = typeof params.provider === 'string' ? params.provider.trim().toLowerCase() : '';
-  const incomingUrl = new URL(request.url);
   const rawIntent = (incomingUrl.searchParams.get('intent') || 'login').trim().toLowerCase();
   const intent: 'login' | 'link' = rawIntent === 'link' ? 'link' : 'login';
 
@@ -38,6 +39,22 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
       status: 302,
       headers: {
         Location: redirectTarget,
+        'Cache-Control': 'no-store'
+      }
+    });
+  }
+
+  // Aligne l'hôte avant de poser le cookie OAuth afin que le cookie soit TOUJOURS posé
+  // sur exactement la même origine que la `redirect_uri` renvoyée par le fournisseur OAuth.
+  if (requestOrigin !== origin) {
+    const canonicalLoginUrl =
+      intent === 'link'
+        ? `${origin}/api/auth/login/${rawProvider}?intent=link`
+        : `${origin}/api/auth/login/${rawProvider}`;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: canonicalLoginUrl,
         'Cache-Control': 'no-store'
       }
     });
@@ -70,7 +87,7 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
   const state = generateRandomToken(24);
   const codeVerifier = generateRandomToken(32);
   const codeChallenge = await computePkceChallengeS256(codeVerifier);
-  const redirectUri = `${origin}/api/auth/callback/${rawProvider}`;
+  const redirectUri = `${requestOrigin}/api/auth/callback/${rawProvider}`;
 
   const cookieValue = await signOAuthStateCookie(
     {
@@ -78,6 +95,7 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
       state,
       codeVerifier,
       intent,
+      exp: Date.now() + OAUTH_COOKIE_TTL_SECONDS * 1000,
       ...(linkUserId ? { linkUserId } : {})
     },
     getOAuthCookieSigningSecret(env, rawProvider)
@@ -87,7 +105,7 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
   const oauthCookie = buildSetCookieHeader({
     name: getOAuthCookieName(isHttps),
     value: cookieValue,
-    path: '/api/auth',
+    path: '/',
     maxAgeSeconds: OAUTH_COOKIE_TTL_SECONDS,
     isHttps,
     sameSite: 'Lax'

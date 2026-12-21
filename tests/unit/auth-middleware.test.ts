@@ -15,7 +15,9 @@ import {
   AUTH_ERROR_HEADER,
   SESSION_TTL_SECONDS,
   base64UrlEncode,
-  sha256Hex
+  getOAuthCookieSigningSecret,
+  sha256Hex,
+  signOAuthStateCookie
 } from '../../functions/_shared/auth';
 import type {
   Env,
@@ -1678,7 +1680,8 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         })
       );
 
-      // 1. Création initiale Google (pending) -> envoi via waitUntil aux 2 destinataires ADMIN_ALERT_EMAIL
+      // 1. Création initiale Google (pending) -> envoi aux 2 destinataires ADMIN_ALERT_EMAIL + log status
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       const gLogin1 = await loginGet({
         request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
         env: envWithExplicitList,
@@ -1687,7 +1690,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const gState1 = new URL(gLogin1.headers.get('Location')!).searchParams.get('state')!;
       const gCookie1 = extractSetCookiePair(gLogin1.headers.get('Set-Cookie'));
-      const waitUntilTasks1: Promise<unknown>[] = [];
 
       const gCb1 = await callbackGet({
         request: new Request(
@@ -1696,19 +1698,18 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env: envWithExplicitList,
         params: { provider: 'google' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => waitUntilTasks1.push(p)
+        data: {}
       } as never);
 
       expect(gCb1.status).toBe(302);
       expect(gCb1.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
-      expect(waitUntilTasks1).toHaveLength(1);
-      await Promise.all(waitUntilTasks1);
 
       expect(brevoCalls).toHaveLength(1);
+      expect(logSpy).toHaveBeenCalledWith('[brevo-alert] status:', 201);
       expect(brevoCalls[0].headers.get('api-key')).toBe('xkeysib-test-secret-1234');
       expect(brevoCalls[0].headers.get('Content-Type')).toBe('application/json');
       expect(brevoCalls[0].headers.get('Accept')).toBe('application/json');
+      expect(brevoCalls[0].headers.get('User-Agent')).toBe('MeSHcraft-Studio/1.0');
       expect(brevoCalls[0].body.sender).toEqual({
         name: 'MeSHcraft Studio',
         email: 'noreply@meshcraft.fr'
@@ -1732,7 +1733,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const gState2 = new URL(gLogin2.headers.get('Location')!).searchParams.get('state')!;
       const gCookie2 = extractSetCookiePair(gLogin2.headers.get('Set-Cookie'));
-      const waitUntilTasks2: Promise<unknown>[] = [];
 
       const gCb2 = await callbackGet({
         request: new Request(
@@ -1741,12 +1741,10 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env: envWithExplicitList,
         params: { provider: 'google' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => waitUntilTasks2.push(p)
+        data: {}
       } as never);
 
       expect(gCb2.status).toBe(302);
-      expect(waitUntilTasks2).toHaveLength(0);
       expect(brevoCalls).toHaveLength(1);
 
       // 3. Création initiale ORCID sans email (fallback D1 sans ADMIN_ALERT_EMAIL -> 2 admins approuvés en D1)
@@ -1763,7 +1761,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const orState = new URL(orLogin.headers.get('Location')!).searchParams.get('state')!;
       const orCookie = extractSetCookiePair(orLogin.headers.get('Set-Cookie'));
-      const waitUntilTasks3: Promise<unknown>[] = [];
 
       const orCb = await callbackGet({
         request: new Request(
@@ -1772,13 +1769,10 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env: envFallbackD1,
         params: { provider: 'orcid' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => waitUntilTasks3.push(p)
+        data: {}
       } as never);
 
       expect(orCb.status).toBe(302);
-      expect(waitUntilTasks3).toHaveLength(1);
-      await Promise.all(waitUntilTasks3);
 
       expect(brevoCalls).toHaveLength(2);
       expect(brevoCalls[1].body.to).toEqual([
@@ -1790,13 +1784,14 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(brevoCalls[1].body.htmlContent).toContain('Aucun email (compte ORCID)');
     });
 
-    it('n envoie aucun appel Brevo si BREVO_API_KEY ou BREVO_SENDER_EMAIL est absent', async () => {
+    it('n envoie aucun appel Brevo si BREVO_API_KEY ou BREVO_SENDER_EMAIL est absent et journalise [brevo-alert] skipped:', async () => {
       const { db } = createMockD1();
       const envNoSender = makeEnv(db, {
         BREVO_API_KEY: 'xkeysib-only-key',
         BREVO_SENDER_EMAIL: undefined,
         ADMIN_ALERT_EMAIL: 'admin@chu.fr'
       });
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
       const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -1818,7 +1813,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const stateParam = new URL(loginRes.headers.get('Location')!).searchParams.get('state')!;
       const oauthCookie = extractSetCookiePair(loginRes.headers.get('Set-Cookie'));
-      const waitUntilTasks: Promise<unknown>[] = [];
 
       const cbRes = await callbackGet({
         request: new Request(
@@ -1827,12 +1821,11 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env: envNoSender,
         params: { provider: 'orcid' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => waitUntilTasks.push(p)
+        data: {}
       } as never);
 
       expect(cbRes.status).toBe(302);
-      await Promise.all(waitUntilTasks);
+      expect(warnSpy).toHaveBeenCalledWith('[brevo-alert] skipped:', 'missing_sender_email');
       const brevoInvocations = fetchSpy.mock.calls.filter(
         ([u]) => String(u) === 'https://api.brevo.com/v3/smtp/email'
       );
@@ -1936,6 +1929,167 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(cb2.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
       await expect(Promise.all(tasks2)).resolves.toBeDefined();
       expect(state.users).toHaveLength(2);
+    });
+  });
+
+  describe('11. Cookie d état OAuth (Path=/, Max-Age=600, exp, alignement d origine & logs invalid state)', () => {
+    it('pose le cookie OAuth avec Path=/, Max-Age=600, HttpOnly, SameSite=Lax (+ Secure en HTTPS) et aligne l origine avant de poser le cookie', async () => {
+      const { db } = createMockD1();
+      const env = makeEnv(db);
+
+      // 1. Requête sur un autre hôte (ex. www. ou preview) alors que APP_ORIGIN=https://meshcraft.pages.dev
+      // -> redirige d'abord vers l'origine canonique SANS poser de cookie sur le mauvais hôte
+      const mismatchRes = await loginGet({
+        request: new Request('https://www.meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(mismatchRes.status).toBe(302);
+      expect(mismatchRes.headers.get('Location')).toBe('https://meshcraft.pages.dev/api/auth/login/google');
+      expect(mismatchRes.headers.get('Set-Cookie')).toBeNull();
+
+      // 2. Requête sur l'origine canonique HTTPS -> cookie __Secure-mc_oauth avec Path=/ et Max-Age=600
+      const httpsRes = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(httpsRes.status).toBe(302);
+      const httpsCookie = httpsRes.headers.get('Set-Cookie') ?? '';
+      expect(httpsCookie).toContain('__Secure-mc_oauth=');
+      expect(httpsCookie).toContain('Path=/');
+      expect(httpsCookie).not.toContain('Path=/api/auth');
+      expect(httpsCookie).toContain('Max-Age=600');
+      expect(httpsCookie).toContain('HttpOnly');
+      expect(httpsCookie).toContain('SameSite=Lax');
+      expect(httpsCookie).toContain('Secure');
+
+      // 3. Requête HTTP locale -> cookie mc_oauth sans attribut Secure, Path=/ et Max-Age=600
+      const localEnv = makeEnv(db, { APP_ORIGIN: 'http://127.0.0.1:8788' });
+      const httpRes = await loginGet({
+        request: new Request('http://127.0.0.1:8788/api/auth/login/google', { method: 'GET' }),
+        env: localEnv,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(httpRes.status).toBe(302);
+      const httpCookie = httpRes.headers.get('Set-Cookie') ?? '';
+      expect(httpCookie).toContain('mc_oauth=');
+      expect(httpCookie).toContain('Path=/');
+      expect(httpCookie).toContain('Max-Age=600');
+      expect(httpCookie).toContain('HttpOnly');
+      expect(httpCookie).toContain('SameSite=Lax');
+      expect(httpCookie).not.toContain('Secure');
+    });
+
+    it('journalise console.warn([auth-callback] invalid state:, reason) pour missing_cookie, expired, state_mismatch et provider_mismatch', async () => {
+      const { db } = createMockD1();
+      const env = makeEnv(db);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      // 1. missing_cookie
+      const rMissing = await callbackGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/callback/google?code=abc&state=xyz', {
+          method: 'GET'
+        }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(rMissing.status).toBe(302);
+      expect(rMissing.headers.get('Location')).toBe('https://meshcraft.pages.dev/?auth_error=invalid_state');
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth-callback] invalid state:',
+        'missing_cookie',
+        expect.objectContaining({ provider: 'google' })
+      );
+
+      // 2. expired (payload signé avec exp dépassé)
+      warnSpy.mockClear();
+      const expiredCookieVal = await signOAuthStateCookie(
+        {
+          provider: 'google',
+          state: 'st-exp-1',
+          codeVerifier: 'v'.repeat(32),
+          intent: 'login',
+          exp: Date.now() - 5_000
+        },
+        getOAuthCookieSigningSecret(env, 'google')
+      );
+      const rExpired = await callbackGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/callback/google?code=abc&state=st-exp-1', {
+          method: 'GET',
+          headers: { Cookie: `__Secure-mc_oauth=${expiredCookieVal}` }
+        }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(rExpired.status).toBe(302);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth-callback] invalid state:',
+        'expired',
+        expect.objectContaining({ provider: 'google' })
+      );
+
+      // 3. state_mismatch
+      warnSpy.mockClear();
+      const validCookieVal = await signOAuthStateCookie(
+        {
+          provider: 'google',
+          state: 'expected-state-value',
+          codeVerifier: 'v'.repeat(32),
+          intent: 'login',
+          exp: Date.now() + 600_000
+        },
+        getOAuthCookieSigningSecret(env, 'google')
+      );
+      const rMismatch = await callbackGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/callback/google?code=abc&state=wrong-state', {
+          method: 'GET',
+          headers: { Cookie: `__Secure-mc_oauth=${validCookieVal}` }
+        }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(rMismatch.status).toBe(302);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth-callback] invalid state:',
+        'state_mismatch',
+        expect.objectContaining({ provider: 'google' })
+      );
+
+      // 4. provider_mismatch (cookie signé avec VAULT_MASTER_KEY pour microsoft, rejoué sur callback google)
+      warnSpy.mockClear();
+      const envVault = makeEnv(db, { VAULT_MASTER_KEY: 'test-shared-hmac-secret-key-32-bytes!' });
+      const msCookieVal = await signOAuthStateCookie(
+        {
+          provider: 'microsoft',
+          state: 'shared-st',
+          codeVerifier: 'v'.repeat(32),
+          intent: 'login',
+          exp: Date.now() + 600_000
+        },
+        getOAuthCookieSigningSecret(envVault, 'microsoft')
+      );
+      const rProv = await callbackGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/callback/google?code=abc&state=shared-st', {
+          method: 'GET',
+          headers: { Cookie: `__Secure-mc_oauth=${msCookieVal}` }
+        }),
+        env: envVault,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      expect(rProv.status).toBe(302);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth-callback] invalid state:',
+        'provider_mismatch',
+        expect.objectContaining({ provider: 'google' })
+      );
     });
   });
 });

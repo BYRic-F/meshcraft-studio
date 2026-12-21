@@ -20,7 +20,18 @@ export interface OAuthStateCookiePayload {
   readonly codeVerifier: string;
   readonly intent: 'login' | 'link';
   readonly linkUserId?: string;
+  readonly exp?: number;
 }
+
+export type OAuthCookieFailureReason =
+  | 'malformed_cookie'
+  | 'invalid_signature'
+  | 'expired'
+  | 'invalid_payload';
+
+export type OAuthCookieVerifyResult =
+  | { readonly ok: true; readonly payload: OAuthStateCookiePayload }
+  | { readonly ok: false; readonly reason: OAuthCookieFailureReason };
 
 export const AUTH_ERROR_HEADER = 'X-MeSHcraft-Auth-Error';
 export const SESSION_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 jours
@@ -91,6 +102,14 @@ export function timingSafeEqual(a: string, b: string): boolean {
 
 export function isHttpsRequest(request: Request): boolean {
   try {
+    const forwardedProto = request.headers
+      .get('X-Forwarded-Proto')
+      ?.split(',')[0]
+      ?.trim()
+      .toLowerCase();
+    if (forwardedProto === 'https') {
+      return true;
+    }
     return new URL(request.url).protocol === 'https:';
   } catch {
     return false;
@@ -106,8 +125,8 @@ export function getSessionCookieName(isHttps: boolean): string {
 }
 
 /**
- * Nom du cookie temporaire OAuth (`Path=/api/auth`) : `__Secure-` sur HTTPS
- * (RFC 6265bis interdit `__Host-` sur un Path autre que `/`).
+ * Nom du cookie temporaire OAuth (`Path=/`, `HttpOnly; SameSite=Lax`) :
+ * `__Secure-` sur HTTPS, sans préfixe sur HTTP local (`http://127.0.0.1:8788`).
  */
 export function getOAuthCookieName(isHttps: boolean): string {
   return isHttps ? '__Secure-mc_oauth' : 'mc_oauth';
@@ -237,30 +256,39 @@ export async function signOAuthStateCookie(
   payload: OAuthStateCookiePayload,
   secret: string
 ): Promise<string> {
-  const payloadB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const payloadWithExp: OAuthStateCookiePayload = {
+    ...payload,
+    exp: payload.exp ?? Date.now() + OAUTH_COOKIE_TTL_SECONDS * 1000
+  };
+  const payloadB64 = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payloadWithExp)));
   const sigB64 = await computeHmacSha256Base64Url(payloadB64, secret);
   return `${payloadB64}.${sigB64}`;
 }
 
-export async function verifyOAuthStateCookie(
+export async function verifyOAuthStateCookieDetailed(
   rawCookie: string,
-  secret: string
-): Promise<OAuthStateCookiePayload | null> {
+  secret: string,
+  nowMs = Date.now()
+): Promise<OAuthCookieVerifyResult> {
   const dotIdx = rawCookie.indexOf('.');
   if (dotIdx <= 0 || dotIdx === rawCookie.length - 1) {
-    return null;
+    return { ok: false, reason: 'malformed_cookie' };
   }
   const payloadB64 = rawCookie.slice(0, dotIdx);
   const sigB64 = rawCookie.slice(dotIdx + 1);
-  if (!payloadB64 || !sigB64) return null;
+  if (!payloadB64 || !sigB64) {
+    return { ok: false, reason: 'malformed_cookie' };
+  }
 
   const expectedSig = await computeHmacSha256Base64Url(payloadB64, secret);
   if (!timingSafeEqual(sigB64, expectedSig)) {
-    return null;
+    return { ok: false, reason: 'invalid_signature' };
   }
 
   const decodedBytes = base64UrlDecode(payloadB64);
-  if (!decodedBytes) return null;
+  if (!decodedBytes) {
+    return { ok: false, reason: 'malformed_cookie' };
+  }
   try {
     const parsed = JSON.parse(new TextDecoder().decode(decodedBytes)) as Partial<OAuthStateCookiePayload>;
     if (
@@ -270,21 +298,36 @@ export async function verifyOAuthStateCookie(
       parsed.codeVerifier.length < 16 ||
       (parsed.intent !== 'login' && parsed.intent !== 'link')
     ) {
-      return null;
+      return { ok: false, reason: 'invalid_payload' };
     }
     if (parsed.intent === 'link' && (typeof parsed.linkUserId !== 'string' || !parsed.linkUserId.trim())) {
-      return null;
+      return { ok: false, reason: 'invalid_payload' };
+    }
+    if (typeof parsed.exp === 'number' && Number.isFinite(parsed.exp) && parsed.exp <= nowMs) {
+      return { ok: false, reason: 'expired' };
     }
     return {
-      provider: parsed.provider,
-      state: parsed.state,
-      codeVerifier: parsed.codeVerifier,
-      intent: parsed.intent,
-      ...(parsed.linkUserId ? { linkUserId: parsed.linkUserId } : {})
+      ok: true,
+      payload: {
+        provider: parsed.provider,
+        state: parsed.state,
+        codeVerifier: parsed.codeVerifier,
+        intent: parsed.intent,
+        ...(parsed.linkUserId ? { linkUserId: parsed.linkUserId } : {}),
+        ...(typeof parsed.exp === 'number' && Number.isFinite(parsed.exp) ? { exp: parsed.exp } : {})
+      }
     };
   } catch {
-    return null;
+    return { ok: false, reason: 'malformed_cookie' };
   }
+}
+
+export async function verifyOAuthStateCookie(
+  rawCookie: string,
+  secret: string
+): Promise<OAuthStateCookiePayload | null> {
+  const result = await verifyOAuthStateCookieDetailed(rawCookie, secret);
+  return result.ok ? result.payload : null;
 }
 
 export async function listUserIdentities(

@@ -2,10 +2,12 @@
  * Alertes e-mail administrateurs via l'API transactionnelle Brevo (`POST /v3/smtp/email`).
  *
  * Règles de sûreté :
- * - No-op silencieux si `BREVO_API_KEY` ou `BREVO_SENDER_EMAIL` est absent.
+ * - No-op avec log diagnostic `[brevo-alert] skipped:` si `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`
+ *   ou la liste des destinataires est absente (sans jamais exposer `BREVO_API_KEY`).
  * - Destinataires : `ADMIN_ALERT_EMAIL` (liste CSV) sinon tous les administrateurs approuvés en D1.
  * - Échappement HTML strict des champs utilisateur.
- * - Ne lève JAMAIS d'exception vers le flux d'authentification OAuth.
+ * - Timeout borné (`4 000 ms` via `AbortController`, évite le piège `AbortSignal.timeout` en Workers)
+ *   et `try/catch` intégral : ne lève JAMAIS d'exception vers le flux d'authentification OAuth.
  */
 
 import type { Env, OAuthProvider } from './types';
@@ -18,6 +20,7 @@ export interface PendingUserAlertInfo {
 }
 
 const BREVO_SMTP_EMAIL_ENDPOINT = 'https://api.brevo.com/v3/smtp/email';
+const BREVO_TIMEOUT_MS = 4000;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -26,6 +29,13 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function sanitizeBrevoLogText(text: string, apiKey: string): string {
+  return text
+    .replaceAll(apiKey, '[REDACTED]')
+    .replace(/xkeysib-[a-zA-Z0-9-]+/g, '[REDACTED]')
+    .slice(0, 300);
 }
 
 function normalizeRecipientEmails(rawList: readonly (string | null | undefined)[]): string[] {
@@ -67,15 +77,24 @@ export async function sendAdminPendingUserAlert(
   origin: string
 ): Promise<void> {
   const apiKey = env.BREVO_API_KEY?.trim();
-  const senderEmail = env.BREVO_SENDER_EMAIL?.trim();
-
-  if (!apiKey || !senderEmail) {
+  if (!apiKey) {
+    console.warn('[brevo-alert] skipped:', 'missing_api_key');
     return;
   }
+
+  const senderEmail = env.BREVO_SENDER_EMAIL?.trim();
+  if (!senderEmail) {
+    console.warn('[brevo-alert] skipped:', 'missing_sender_email');
+    return;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), BREVO_TIMEOUT_MS);
 
   try {
     const recipients = await resolveAdminAlertRecipients(env, db);
     if (recipients.length === 0) {
+      console.warn('[brevo-alert] skipped:', 'no_recipients');
       return;
     }
 
@@ -107,7 +126,8 @@ export async function sendAdminPendingUserAlert(
       headers: {
         'api-key': apiKey,
         'Content-Type': 'application/json',
-        Accept: 'application/json'
+        Accept: 'application/json',
+        'User-Agent': 'MeSHcraft-Studio/1.0'
       },
       body: JSON.stringify({
         sender: {
@@ -118,19 +138,21 @@ export async function sendAdminPendingUserAlert(
         subject: "[MeSHcraft Studio] Nouvelle demande d'accès",
         htmlContent
       }),
-      signal: AbortSignal.timeout(8000)
+      signal: controller.signal
     });
+
+    console.log('[brevo-alert] status:', response.status);
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '');
-      const sanitizedErr = errBody.replaceAll(apiKey, '[REDACTED]').slice(0, 300);
-      console.error(
-        `[MeSHcraft Alert] Échec envoi e-mail Brevo (HTTP ${response.status}): ${sanitizedErr}`
-      );
+      const sanitizedErr = sanitizeBrevoLogText(errBody, apiKey);
+      console.error('[brevo-alert] error:', response.status, sanitizedErr);
     }
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    const sanitizedMsg = rawMsg.replaceAll(apiKey, '[REDACTED]');
-    console.error(`[MeSHcraft Alert] Erreur réseau lors de l'envoi Brevo: ${sanitizedMsg}`);
+    const sanitizedMsg = sanitizeBrevoLogText(rawMsg, apiKey);
+    console.error('[brevo-alert] network_error:', sanitizedMsg);
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
