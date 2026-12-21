@@ -533,6 +533,58 @@ export interface TranslationDictionary {
     readonly leftText: string;
     readonly rightText: string;
   };
+  readonly auth: {
+    readonly checkingSession: string;
+    readonly loginTitle: string;
+    readonly loginSubtitle: string;
+    readonly restrictedAccessNote: string;
+    readonly continueWithGoogle: string;
+    readonly continueWithGithub: string;
+    readonly noProvidersConfigured: string;
+    readonly loadErrorMessage: string;
+    readonly retryBtn: string;
+    readonly errorProviderConflict: string;
+    readonly errorUnverifiedEmail: string;
+    readonly errorOauthDenied: string;
+    readonly errorInvalidState: string;
+    readonly errorGeneric: string;
+    readonly pendingTitle: string;
+    readonly pendingSubtitle: string;
+    readonly pendingAccountLabel: string;
+    readonly checkStatusBtn: string;
+    readonly checkingStatusBtn: string;
+    readonly rejectedTitle: string;
+    readonly rejectedSubtitle: string;
+    readonly revokedTitle: string;
+    readonly revokedSubtitle: string;
+    readonly adminNoteLabel: string;
+    readonly signOutBtn: string;
+    readonly roleAdminBadge: string;
+    readonly adminAccessBtn: string;
+  };
+  readonly adminModal: {
+    readonly title: string;
+    readonly subtitle: string;
+    readonly refreshBtn: string;
+    readonly tabPending: string;
+    readonly tabApproved: string;
+    readonly tabBlocked: string;
+    readonly tabAll: string;
+    readonly emptyList: string;
+    readonly notePlaceholder: string;
+    readonly approveBtn: string;
+    readonly rejectBtn: string;
+    readonly revokeBtn: string;
+    readonly selfProtectedHint: string;
+    readonly rootAdminBadge: string;
+    readonly statusPending: string;
+    readonly statusApproved: string;
+    readonly statusRejected: string;
+    readonly statusRevoked: string;
+    readonly createdAtPrefix: string;
+    readonly loadError: string;
+    readonly closeBtn: string;
+  };
 }
 
 export const frDictionary: TranslationDictionary = {
@@ -1089,6 +1141,58 @@ export const frDictionary: TranslationDictionary = {
   footer: {
     leftText: 'MeSHcraft Studio · Plateforme d\'ingénierie documentaire médicale & revues systématiques',
     rightText: 'Conforme PRISMA 2020, PRISMA-S & Cochrane Handbook · Thésaurus officiel HeTOP & NCBI Entrez'
+  },
+  auth: {
+    checkingSession: 'Vérification de votre session…',
+    loginTitle: 'Accès réservé aux utilisateurs autorisés',
+    loginSubtitle: 'Connectez-vous avec votre compte Google ou GitHub pour accéder à MeSHcraft Studio. Toute première connexion nécessite la validation d\'un administrateur.',
+    restrictedAccessNote: 'Plateforme privée de recherche médicale — aucun accès invité.',
+    continueWithGoogle: 'Continuer avec Google',
+    continueWithGithub: 'Continuer avec GitHub',
+    noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET ou GITHUB_CLIENT_ID/SECRET.',
+    loadErrorMessage: 'Impossible de contacter le serveur d\'authentification. Vérifiez votre connexion et réessayez.',
+    retryBtn: 'Réessayer',
+    errorProviderConflict: 'Un compte existe déjà pour cette adresse email via un autre fournisseur ({provider}). Connectez-vous avec celui-ci.',
+    errorUnverifiedEmail: 'Votre adresse email doit être vérifiée chez le fournisseur d\'identité pour accéder à la plateforme.',
+    errorOauthDenied: 'La connexion a été annulée auprès du fournisseur d\'identité.',
+    errorInvalidState: 'Session de connexion expirée ou invalide. Veuillez relancer l\'authentification.',
+    errorGeneric: 'La connexion a échoué. Veuillez réessayer.',
+    pendingTitle: 'Demande d\'accès en attente de validation',
+    pendingSubtitle: 'Votre compte a bien été enregistré. Un administrateur de la plateforme doit approuver votre accès avant de pouvoir ouvrir MeSHcraft Studio.',
+    pendingAccountLabel: 'Compte connecté',
+    checkStatusBtn: 'Vérifier le statut',
+    checkingStatusBtn: 'Vérification…',
+    rejectedTitle: 'Demande d\'accès non retenue',
+    rejectedSubtitle: 'Votre demande d\'accès à MeSHcraft Studio n\'a pas été approuvée par un administrateur.',
+    revokedTitle: 'Accès révoqué',
+    revokedSubtitle: 'Votre accès à MeSHcraft Studio a été révoqué par un administrateur.',
+    adminNoteLabel: 'Motif indiqué',
+    signOutBtn: 'Se déconnecter',
+    roleAdminBadge: 'Admin',
+    adminAccessBtn: 'Accès'
+  },
+  adminModal: {
+    title: 'Administration des accès',
+    subtitle: 'Approuvez, refusez ou révoquez les comptes autorisés à utiliser MeSHcraft Studio.',
+    refreshBtn: 'Actualiser',
+    tabPending: 'En attente',
+    tabApproved: 'Approuvés',
+    tabBlocked: 'Refusés / Révoqués',
+    tabAll: 'Tous',
+    emptyList: 'Aucun compte dans cette catégorie.',
+    notePlaceholder: 'Motif optionnel (visible par l\'utilisateur si refus/révocation)…',
+    approveBtn: 'Approuver',
+    rejectBtn: 'Refuser',
+    revokeBtn: 'Révoquer',
+    selfProtectedHint: 'Action protégée (compte courant ou administrateur racine)',
+    rootAdminBadge: 'Admin racine',
+    statusPending: 'En attente',
+    statusApproved: 'Approuvé',
+    statusRejected: 'Refusé',
+    statusRevoked: 'Révoqué',
+    createdAtPrefix: 'Inscrit le',
+    loadError: 'Impossible de charger la liste des utilisateurs.',
+    closeBtn: 'Fermer'
   }
 };
 
@@ -1646,6 +1750,58 @@ export const enDictionary: TranslationDictionary = {
   footer: {
     leftText: 'MeSHcraft Studio · Evidence-Based Medicine & Systematic Review Platform',
     rightText: 'PRISMA 2020, PRISMA-S & Cochrane Handbook Compliant · Official HeTOP & NCBI Entrez APIs'
+  },
+  auth: {
+    checkingSession: 'Checking your session…',
+    loginTitle: 'Restricted to authorized users',
+    loginSubtitle: 'Sign in with Google or GitHub to access MeSHcraft Studio. First-time accounts require explicit administrator approval.',
+    restrictedAccessNote: 'Private clinical research workspace — guest access is disabled.',
+    continueWithGoogle: 'Continue with Google',
+    continueWithGithub: 'Continue with GitHub',
+    noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET or GITHUB_CLIENT_ID/SECRET.',
+    loadErrorMessage: 'Unable to reach the authentication server. Check your connection and try again.',
+    retryBtn: 'Retry',
+    errorProviderConflict: 'An account already exists for this email via another provider ({provider}). Please sign in with that provider.',
+    errorUnverifiedEmail: 'Your email address must be verified by your identity provider before accessing this workspace.',
+    errorOauthDenied: 'Sign-in was cancelled at the identity provider.',
+    errorInvalidState: 'Sign-in session expired or invalid. Please start again.',
+    errorGeneric: 'Authentication failed. Please try again.',
+    pendingTitle: 'Access request pending approval',
+    pendingSubtitle: 'Your account has been registered. An administrator must approve your access before MeSHcraft Studio unlocks.',
+    pendingAccountLabel: 'Signed-in account',
+    checkStatusBtn: 'Check status',
+    checkingStatusBtn: 'Checking…',
+    rejectedTitle: 'Access request declined',
+    rejectedSubtitle: 'Your request to access MeSHcraft Studio was not approved by an administrator.',
+    revokedTitle: 'Access revoked',
+    revokedSubtitle: 'Your access to MeSHcraft Studio has been revoked by an administrator.',
+    adminNoteLabel: 'Note',
+    signOutBtn: 'Sign out',
+    roleAdminBadge: 'Admin',
+    adminAccessBtn: 'Access'
+  },
+  adminModal: {
+    title: 'Access administration',
+    subtitle: 'Approve, decline, or revoke user accounts allowed to access MeSHcraft Studio.',
+    refreshBtn: 'Refresh',
+    tabPending: 'Pending',
+    tabApproved: 'Approved',
+    tabBlocked: 'Declined / Revoked',
+    tabAll: 'All',
+    emptyList: 'No accounts in this category.',
+    notePlaceholder: 'Optional note (shown to user if declined/revoked)…',
+    approveBtn: 'Approve',
+    rejectBtn: 'Decline',
+    revokeBtn: 'Revoke',
+    selfProtectedHint: 'Protected action (current account or root administrator)',
+    rootAdminBadge: 'Root admin',
+    statusPending: 'Pending',
+    statusApproved: 'Approved',
+    statusRejected: 'Declined',
+    statusRevoked: 'Revoked',
+    createdAtPrefix: 'Registered on',
+    loadError: 'Unable to load the user list.',
+    closeBtn: 'Close'
   }
 };
 

@@ -27,6 +27,7 @@ import {
   testHetopConnection
 } from '../services/hetopService';
 import { useTranslation } from '../i18n';
+import { useAuth } from '../contexts/AuthContext';
 
 interface AiSettingsModalProps {
   readonly isOpen: boolean;
@@ -36,6 +37,7 @@ interface AiSettingsModalProps {
 
 export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiSettingsModalProps) {
   const { t } = useTranslation();
+  const { updatePreferences } = useAuth();
   const [config, setConfig] = useState<AiConfig>(() => getAiConfig());
   const [ncbiKey, setNcbiKeyInput] = useState<string>(() => getNcbiApiKey() || '');
   const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
@@ -147,6 +149,10 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       provider: 'openai'
     });
     setConfig(updated);
+    void updatePreferences({
+      fastModel: updated.fastModel,
+      reasoningModel: updated.reasoningModel
+    });
     setNcbiApiKey(ncbiKey.trim());
     if (hetopUser.trim() && hetopPass.trim()) {
       setHetopCredentials(hetopUser.trim(), hetopPass.trim());

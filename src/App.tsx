@@ -7,6 +7,10 @@ import PrismaFlowchart from './components/PrismaFlowchart';
 import HistoryDrawer from './components/HistoryDrawer';
 import PrerequisitesModal from './components/PrerequisitesModal';
 import AiSettingsModal from './components/AiSettingsModal';
+import AuthGate from './components/AuthGate';
+import AdminUsersModal from './components/AdminUsersModal';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { fetchAdminUsers } from './services/authService';
 import { LanguageProvider, useTranslation } from './i18n';
 
 import {
@@ -268,11 +272,31 @@ function MeSHcraftStudioShell() {
 
   const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit;
 
+  const { user, logout, updatePreferences } = useAuth();
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
+  const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
+  const [adminPendingCount, setAdminPendingCount] = useState<number>(0);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
   const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const [aiStatus, setAiStatus] = useState<LocalModelStatus | null>(null);
+
+  useEffect(() => {
+    if (user?.role !== 'admin') {
+      return;
+    }
+    let active = true;
+    fetchAdminUsers()
+      .then((res) => {
+        if (active) setAdminPendingCount(res.pendingCount);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
+
+  const effectiveAdminPendingCount = user?.role === 'admin' ? adminPendingCount : 0;
 
   const handleUserPicoChange = useCallback(
     (updater: React.SetStateAction<PicoInputs>) => {
@@ -1449,6 +1473,11 @@ function MeSHcraftStudioShell() {
         isPicoStale={isPicoStale}
         isPubMedCountStale={isPubMedCountStale}
         isUpdatingQuery={isUpdatingQuery}
+        user={user}
+        adminPendingCount={effectiveAdminPendingCount}
+        onOpenAdminModal={() => setIsAdminModalOpen(true)}
+        onLogout={() => { void logout(); }}
+        onLocaleChange={(nextLocale) => { void updatePreferences({ locale: nextLocale }); }}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
@@ -1637,6 +1666,14 @@ function MeSHcraftStudioShell() {
           onStatusChange={(st) => setAiStatus(st)}
         />
       )}
+
+      {user?.role === 'admin' && isAdminModalOpen && (
+        <AdminUsersModal
+          isOpen={isAdminModalOpen}
+          onClose={() => setIsAdminModalOpen(false)}
+          onPendingCountChange={setAdminPendingCount}
+        />
+      )}
     </div>
   );
 }
@@ -1644,7 +1681,11 @@ function MeSHcraftStudioShell() {
 export default function App() {
   return (
     <LanguageProvider>
-      <MeSHcraftStudioShell />
+      <AuthProvider>
+        <AuthGate>
+          <MeSHcraftStudioShell />
+        </AuthGate>
+      </AuthProvider>
     </LanguageProvider>
   );
 }
