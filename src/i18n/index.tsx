@@ -562,6 +562,14 @@ export interface TranslationDictionary {
     readonly roleAdminBadge: string;
     readonly adminAccessBtn: string;
   };
+  readonly sync: {
+    readonly synced: string;
+    readonly syncing: string;
+    readonly offline: string;
+    readonly error: string;
+    readonly payloadTooLarge: string;
+    readonly retryBtn: string;
+  };
   readonly adminModal: {
     readonly title: string;
     readonly subtitle: string;
@@ -1171,6 +1179,14 @@ export const frDictionary: TranslationDictionary = {
     roleAdminBadge: 'Admin',
     adminAccessBtn: 'Accès'
   },
+  sync: {
+    synced: 'Synchronisé',
+    syncing: 'Synchronisation…',
+    offline: 'Hors ligne (cache local)',
+    error: 'Erreur de synchronisation',
+    payloadTooLarge: 'Limite serveur dépassée',
+    retryBtn: 'Réessayer'
+  },
   adminModal: {
     title: 'Administration des accès',
     subtitle: 'Approuvez, refusez ou révoquez les comptes autorisés à utiliser MeSHcraft Studio.',
@@ -1779,6 +1795,14 @@ export const enDictionary: TranslationDictionary = {
     signOutBtn: 'Sign out',
     roleAdminBadge: 'Admin',
     adminAccessBtn: 'Access'
+  },
+  sync: {
+    synced: 'Synced',
+    syncing: 'Syncing…',
+    offline: 'Offline (local cache)',
+    error: 'Sync error',
+    payloadTooLarge: 'Server size limit exceeded',
+    retryBtn: 'Retry'
   },
   adminModal: {
     title: 'Access administration',

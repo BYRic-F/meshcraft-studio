@@ -17,6 +17,7 @@ import {
   type UserPreferences
 } from '../services/authService';
 import { clearAllCredentials, getAiConfig, saveAiConfig } from '../services/aiConfigService';
+import { purgeLocalReviewDatabases } from '../services/cloudReviewStorageAdapter';
 
 export interface AuthContextValue {
   readonly loading: boolean;
@@ -58,18 +59,24 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setUser(me.user);
       const prefs = me.preferences ?? { locale: 'fr', fastModel: null, reasoningModel: null };
       setPreferences(prefs);
-      if (me.user.status === 'approved' && (prefs.fastModel || prefs.reasoningModel)) {
-        const currentAi = getAiConfig();
-        saveAiConfig({
-          ...currentAi,
-          ...(prefs.fastModel ? { fastModel: prefs.fastModel } : {}),
-          ...(prefs.reasoningModel ? { reasoningModel: prefs.reasoningModel } : {})
-        });
+      if (me.user.status === 'approved') {
+        void purgeLocalReviewDatabases(me.user.id);
+        if (prefs.fastModel || prefs.reasoningModel) {
+          const currentAi = getAiConfig();
+          saveAiConfig({
+            ...currentAi,
+            ...(prefs.fastModel ? { fastModel: prefs.fastModel } : {}),
+            ...(prefs.reasoningModel ? { reasoningModel: prefs.reasoningModel } : {})
+          });
+        }
+      } else {
+        void purgeLocalReviewDatabases();
       }
     } else {
       setAuthenticated(false);
       setUser(null);
       setPreferences(null);
+      void purgeLocalReviewDatabases();
     }
   }, []);
 
@@ -132,6 +139,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       // Déconnexion locale même en cas d'erreur réseau transitoire
     } finally {
       clearAllCredentials();
+      await purgeLocalReviewDatabases();
       if (isMountedRef.current) {
         setAuthenticated(false);
         setUser(null);

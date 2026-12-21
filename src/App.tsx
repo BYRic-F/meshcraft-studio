@@ -62,12 +62,6 @@ import {
   SavedReviewSnapshot,
   StorageQuotaExceededError,
   isQuotaExceededError,
-  listReviews,
-  saveReview,
-  deleteReview,
-  saveActiveDraft,
-  loadActiveDraft,
-  clearActiveDraft,
   parseAndValidateReviewJson,
   serializeReviewToJson,
   buildDefaultReviewTitle,
@@ -75,6 +69,12 @@ import {
   computeReviewSummary,
   sanitizeSearchSettings
 } from './services/reviewStorageService';
+import {
+  createCloudReviewStorageAdapter,
+  purgeLocalReviewDatabases,
+  type CloudReviewStorageAdapter,
+  type CloudSyncState
+} from './services/cloudReviewStorageAdapter';
 import {
   queryPubMedRust as queryPubMedLive,
   evaluatePressIndexDeterministic,
@@ -172,12 +172,23 @@ function MeSHcraftStudioShell() {
     resultDataRef.current = resultData;
   }, [resultData]);
 
+  const { user, logout, updatePreferences, refreshAuth } = useAuth();
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>({ status: 'synced' });
+  const cloudAdapterRef = useRef<CloudReviewStorageAdapter | null>(null);
+  const wasScreeningActiveRef = useRef<boolean>(false);
+
   const persistActiveDraftSafely = useCallback(
-    async (payload: SavedReviewSnapshot) => {
+    async (payload: SavedReviewSnapshot, immediateCloud = false) => {
+      const adapter = cloudAdapterRef.current;
+      if (!adapter) return;
       const { id: _unused, ...draftWithoutId } = payload;
       void _unused;
       try {
-        await saveActiveDraft(draftWithoutId);
+        if (immediateCloud) {
+          await adapter.saveActiveDraftImmediate(draftWithoutId);
+        } else {
+          await adapter.saveActiveDraft(draftWithoutId);
+        }
       } catch (err: unknown) {
         if (isQuotaExceededError(err)) {
           setErrorBanner((err as Error).message);
@@ -250,7 +261,7 @@ function MeSHcraftStudioShell() {
         ...(nextProsperoDraft ? { prosperoDraft: nextProsperoDraft } : {}),
         sourceReviewId: nextActiveReviewId
       };
-      void persistActiveDraftSafely(payload);
+      void persistActiveDraftSafely(payload, true);
     },
     [
       activeReviewId,
@@ -272,7 +283,6 @@ function MeSHcraftStudioShell() {
 
   const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit;
 
-  const { user, logout, updatePreferences } = useAuth();
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
   const [adminPendingCount, setAdminPendingCount] = useState<number>(0);
@@ -1174,17 +1184,44 @@ function MeSHcraftStudioShell() {
     }
   }, []);
 
-  // Chargement initial : revues sauvegardées + restauration automatique du brouillon anti-F5
+  // Cycle de vie de l'adaptateur Cloud D1 + cache IndexedDB scopé (strictement réservé aux comptes approuvés)
   useEffect(() => {
+    if (!user || user.status !== 'approved') {
+      cloudAdapterRef.current?.dispose();
+      cloudAdapterRef.current = null;
+      isDraftHydratedRef.current = false;
+      return;
+    }
+
     let active = true;
+    const adapter = createCloudReviewStorageAdapter({
+      userId: user.id,
+      onSyncStateChange: (nextState) => {
+        if (active) setCloudSyncState(nextState);
+      },
+      onAuthError: () => {
+        if (active) {
+          void refreshAuth();
+        }
+      }
+    });
+    cloudAdapterRef.current = adapter;
+
     const hydrateStorage = async () => {
       try {
-        const [reviews, draft] = await Promise.all([listReviews(), loadActiveDraft()]);
+        await purgeLocalReviewDatabases(user.id);
+        if (!active) return;
+        const [reviews, draft] = await Promise.all([
+          adapter.listReviews(),
+          adapter.loadActiveDraft()
+        ]);
         if (!active) return;
         setSavedReviews(reviews);
         if (draft && !hasUserEditedRef.current) {
           applyRestoredSnapshot(draft, false);
         }
+      } catch {
+        // Les erreurs d'auth sont déjà gérées via onAuthError
       } finally {
         if (active) {
           isDraftHydratedRef.current = true;
@@ -1192,23 +1229,45 @@ function MeSHcraftStudioShell() {
       }
     };
     void hydrateStorage();
+
     return () => {
       active = false;
+      adapter.dispose();
+      if (cloudAdapterRef.current === adapter) {
+        cloudAdapterRef.current = null;
+      }
     };
-  }, [applyRestoredSnapshot]);
+  }, [user, applyRestoredSnapshot, refreshAuth]);
 
-  const flushPendingDraft = useCallback(() => {
+  const flushPendingDraft = useCallback((immediateCloud = false) => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
     if (!isDraftHydratedRef.current) return;
-    if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
+    if (!hasMeaningfulDraftContent(picoInputs, resultData)) {
+      if (immediateCloud) {
+        void cloudAdapterRef.current?.flushPendingSync();
+      }
+      return;
+    }
     const payload = buildSnapshotPayload('__draft_tmp__');
-    void persistActiveDraftSafely(payload);
+    void persistActiveDraftSafely(payload, immediateCloud);
+    if (immediateCloud) {
+      void cloudAdapterRef.current?.flushPendingSync();
+    }
   }, [picoInputs, resultData, buildSnapshotPayload, persistActiveDraftSafely]);
 
-  // Auto-sauvegarde anti-F5 (debounce 1 000 ms, suspendue pendant le screening pour éviter le deep-clone sur 5 000 notices)
+  // Synchronisation immédiate à la fin d'une vague de screening (transition true -> false)
+  useEffect(() => {
+    const wasActive = wasScreeningActiveRef.current;
+    wasScreeningActiveRef.current = isScreeningActive;
+    if (wasActive && !isScreeningActive && isDraftHydratedRef.current) {
+      flushPendingDraft(true);
+    }
+  }, [isScreeningActive, flushPendingDraft]);
+
+  // Auto-sauvegarde locale anti-F5 (debounce 1 000 ms -> IndexedDB scopé + debounce long 8,5 s -> D1)
   useEffect(() => {
     if (!isDraftHydratedRef.current || isScreeningActive) return;
     if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
@@ -1216,7 +1275,7 @@ function MeSHcraftStudioShell() {
     const timer = setTimeout(() => {
       autoSaveTimerRef.current = null;
       const payload = buildSnapshotPayload('__draft_tmp__');
-      void persistActiveDraftSafely(payload);
+      void persistActiveDraftSafely(payload, false);
     }, 1000);
     autoSaveTimerRef.current = timer;
 
@@ -1248,11 +1307,11 @@ function MeSHcraftStudioShell() {
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingDraft();
+        flushPendingDraft(true);
       }
     };
     const onPageHide = () => {
-      flushPendingDraft();
+      flushPendingDraft(true);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
@@ -1262,9 +1321,7 @@ function MeSHcraftStudioShell() {
     };
   }, [flushPendingDraft]);
 
-  const handleExportCurrentReviewJson = useCallback(() => {
-    const id = activeReviewId || `rev-${Date.now()}`;
-    const snapshot = buildSnapshotPayload(id, activeReviewTitle || undefined);
+  const downloadReviewSnapshotJson = useCallback((snapshot: SavedReviewSnapshot) => {
     const json = serializeReviewToJson(snapshot);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1279,17 +1336,43 @@ function MeSHcraftStudioShell() {
     a.download = `${safeSlug}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [activeReviewId, activeReviewTitle, buildSnapshotPayload]);
+  }, []);
+
+  const handleExportCurrentReviewJson = useCallback(() => {
+    const id = activeReviewId || `rev-${Date.now()}`;
+    const snapshot = buildSnapshotPayload(id, activeReviewTitle || undefined);
+    downloadReviewSnapshotJson(snapshot);
+  }, [activeReviewId, activeReviewTitle, buildSnapshotPayload, downloadReviewSnapshotJson]);
+
+  const handleExportSavedReviewJson = useCallback(
+    async (snapshot: SavedReviewSnapshot): Promise<void> => {
+      const adapter = cloudAdapterRef.current;
+      const fullSnapshot = adapter ? (await adapter.getReview(snapshot.id)) ?? snapshot : snapshot;
+      downloadReviewSnapshotJson(fullSnapshot);
+    },
+    [downloadReviewSnapshotJson]
+  );
+
+  const handleResumeSavedReview = useCallback(
+    async (snapshot: SavedReviewSnapshot): Promise<void> => {
+      const adapter = cloudAdapterRef.current;
+      const fullSnapshot = adapter ? (await adapter.getReview(snapshot.id)) ?? snapshot : snapshot;
+      applyRestoredSnapshot(fullSnapshot, true);
+    },
+    [applyRestoredSnapshot]
+  );
 
   const handleSaveCurrentReview = async (customTitle?: string): Promise<void> => {
+    const adapter = cloudAdapterRef.current;
+    if (!adapter) return;
     try {
       const existing = activeReviewId ? savedReviews.find(r => r.id === activeReviewId) : undefined;
       const reviewId = existing?.id || `rev-${Date.now()}`;
       const snapshot = buildSnapshotPayload(reviewId, customTitle, existing?.createdAt);
-      const saved = await saveReview(snapshot);
+      const saved = await adapter.saveReview(snapshot);
       setActiveReviewId(saved.id);
       setActiveReviewTitle(saved.title);
-      const updatedList = await listReviews();
+      const updatedList = await adapter.listReviews();
       setSavedReviews(updatedList);
       setHasUnsavedStep2Edits(false);
       setJustSavedStep2(true);
@@ -1303,13 +1386,15 @@ function MeSHcraftStudioShell() {
   };
 
   const handleDeleteReview = async (id: string): Promise<void> => {
+    const adapter = cloudAdapterRef.current;
+    if (!adapter) return;
     try {
-      await deleteReview(id);
+      await adapter.deleteReview(id);
       if (activeReviewId === id) {
         setActiveReviewId(null);
         setActiveReviewTitle('');
       }
-      const updatedList = await listReviews();
+      const updatedList = await adapter.listReviews();
       setSavedReviews(updatedList);
     } catch (err: unknown) {
       setErrorBanner(mapErrorToUserMessage(err));
@@ -1318,14 +1403,18 @@ function MeSHcraftStudioShell() {
   };
 
   const handleImportReviewJson = async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
+    const adapter = cloudAdapterRef.current;
+    if (!adapter) {
+      return { ok: false, error: 'Session non initialisée.' };
+    }
     hasUserEditedRef.current = true;
     const parsed = parseAndValidateReviewJson(rawJson);
     if (!parsed.ok) {
       return { ok: false, error: parsed.error };
     }
     try {
-      const saved = await saveReview(parsed.snapshot);
-      const updatedList = await listReviews();
+      const saved = await adapter.saveReview(parsed.snapshot);
+      const updatedList = await adapter.listReviews();
       setSavedReviews(updatedList);
       applyRestoredSnapshot(saved, true);
       return { ok: true };
@@ -1350,7 +1439,7 @@ function MeSHcraftStudioShell() {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    await clearActiveDraft();
+    await cloudAdapterRef.current?.clearActiveDraft();
     setIsGenerating(false);
     setIsRefiningAudit(false);
     setIsUpdatingQuery(false);
@@ -1478,6 +1567,8 @@ function MeSHcraftStudioShell() {
         onOpenAdminModal={() => setIsAdminModalOpen(true)}
         onLogout={() => { void logout(); }}
         onLocaleChange={(nextLocale) => { void updatePreferences({ locale: nextLocale }); }}
+        syncState={cloudSyncState}
+        onRetrySync={() => { void cloudAdapterRef.current?.retryPendingSync().catch(() => {}); }}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
@@ -1637,11 +1728,12 @@ function MeSHcraftStudioShell() {
         canSaveCurrent={canSaveCurrent}
         hasActiveSession={Boolean(resultData || screenedArticles.length > 0)}
         onSaveCurrent={handleSaveCurrentReview}
-        onResumeReview={(snapshot) => applyRestoredSnapshot(snapshot, true)}
+        onResumeReview={handleResumeSavedReview}
         onDeleteReview={handleDeleteReview}
         onImportReviewJson={handleImportReviewJson}
         onNewReview={handleStartNewReview}
         onExportCurrentJson={handleExportCurrentReviewJson}
+        onExportReviewJson={handleExportSavedReviewJson}
       />
 
       {isPrerequisitesOpen && (

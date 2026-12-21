@@ -1,8 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { Stethoscope, History, Settings, Check, Globe, ShieldCheck, LogOut } from 'lucide-react';
+import {
+  Stethoscope,
+  History,
+  Settings,
+  Check,
+  Globe,
+  ShieldCheck,
+  LogOut,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  AlertTriangle
+} from 'lucide-react';
 import { useTranslation, type LocaleCode } from '../i18n';
 import { canAccessWizardStep } from '../services/multiAgentWorkflow';
 import { computeUserInitials, type AuthUser } from '../services/authService';
+import type { CloudSyncState } from '../services/cloudReviewStorageAdapter';
 
 export type WizardStepNumber = 1 | 2 | 3 | 4;
 
@@ -27,6 +40,8 @@ export interface HeaderProps {
   readonly onOpenAdminModal?: () => void;
   readonly onLogout?: () => void;
   readonly onLocaleChange?: (nextLocale: LocaleCode) => void;
+  readonly syncState?: CloudSyncState;
+  readonly onRetrySync?: () => void;
 }
 
 export default function Header({
@@ -48,7 +63,9 @@ export default function Header({
   adminPendingCount = 0,
   onOpenAdminModal,
   onLogout,
-  onLocaleChange
+  onLocaleChange,
+  syncState,
+  onRetrySync
 }: HeaderProps) {
   const { locale, setLocale, t } = useTranslation();
   const [isUserMenuOpen, setIsUserMenuOpen] = useState<boolean>(false);
@@ -192,6 +209,56 @@ export default function Header({
               </span>
             )}
           </button>
+
+          {syncState && (
+            <div
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium ${
+                syncState.status === 'synced'
+                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800'
+                  : syncState.status === 'syncing'
+                    ? 'border-indigo-200 bg-indigo-50/60 text-indigo-800'
+                    : syncState.status === 'offline'
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+              title={
+                syncState.status === 'synced'
+                  ? t.sync.synced
+                  : syncState.status === 'syncing'
+                    ? t.sync.syncing
+                    : syncState.status === 'offline'
+                      ? t.sync.offline
+                      : syncState.reason === 'payload_too_large'
+                        ? t.sync.payloadTooLarge
+                        : t.sync.error
+              }
+            >
+              {syncState.status === 'synced' && <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+              {syncState.status === 'syncing' && <RefreshCw className="w-3.5 h-3.5 text-indigo-600 animate-spin shrink-0" />}
+              {syncState.status === 'offline' && <CloudOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
+              {syncState.status === 'error' && <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
+              <span className="hidden xl:inline whitespace-nowrap">
+                {syncState.status === 'synced'
+                  ? t.sync.synced
+                  : syncState.status === 'syncing'
+                    ? t.sync.syncing
+                    : syncState.status === 'offline'
+                      ? t.sync.offline
+                      : syncState.reason === 'payload_too_large'
+                        ? t.sync.payloadTooLarge
+                        : t.sync.error}
+              </span>
+              {(syncState.status === 'offline' || syncState.status === 'error') && onRetrySync && (
+                <button
+                  type="button"
+                  onClick={onRetrySync}
+                  className="ml-0.5 px-1.5 py-0.5 rounded bg-white/90 hover:bg-white border border-current/20 text-[10px] font-semibold cursor-pointer"
+                >
+                  {t.sync.retryBtn}
+                </button>
+              )}
+            </div>
+          )}
 
           {user?.role === 'admin' && onOpenAdminModal && (
             <button
