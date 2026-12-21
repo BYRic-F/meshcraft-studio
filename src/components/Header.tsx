@@ -10,7 +10,8 @@ import {
   Cloud,
   CloudOff,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  Link2
 } from 'lucide-react';
 import { useTranslation, type LocaleCode } from '../i18n';
 import { canAccessWizardStep } from '../services/multiAgentWorkflow';
@@ -38,6 +39,7 @@ export interface HeaderProps {
   readonly user?: AuthUser | null;
   readonly adminPendingCount?: number;
   readonly onOpenAdminModal?: () => void;
+  readonly onOpenAccountModal?: () => void;
   readonly onLogout?: () => void;
   readonly onLocaleChange?: (nextLocale: LocaleCode) => void;
   readonly syncState?: CloudSyncState;
@@ -62,6 +64,7 @@ export default function Header({
   user,
   adminPendingCount = 0,
   onOpenAdminModal,
+  onOpenAccountModal,
   onLogout,
   onLocaleChange,
   syncState,
@@ -315,14 +318,25 @@ export default function Header({
                         </span>
                       )}
                     </div>
-                    {user.email && (
-                      <div className="text-[11px] text-slate-500 font-mono truncate">
-                        {user.email}
-                      </div>
-                    )}
+                    <div className="text-[11px] text-slate-500 font-mono truncate">
+                      {user.email || t.auth.noEmailOrcidLabel}
+                    </div>
                   </div>
-                  {onLogout && (
-                    <div className="px-2 pt-1.5">
+                  <div className="px-2 pt-1.5 space-y-1">
+                    {onOpenAccountModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          onOpenAccountModal();
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>{t.auth.accountMenuItem}</span>
+                      </button>
+                    )}
+                    {onLogout && (
                       <button
                         type="button"
                         onClick={() => {
@@ -334,8 +348,8 @@ export default function Header({
                         <LogOut className="w-3.5 h-3.5" />
                         <span>{t.auth.signOutBtn}</span>
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
             </div>

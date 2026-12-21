@@ -589,6 +589,9 @@ export interface TranslationDictionary {
     readonly signOutBtn: string;
     readonly roleAdminBadge: string;
     readonly adminAccessBtn: string;
+    readonly accountMenuItem: string;
+    readonly accountModalTitle: string;
+    readonly accountCloseBtn: string;
     readonly linkedAccountsTitle: string;
     readonly linkedAccountsSubtitle: string;
     readonly linkedBadge: string;
@@ -1259,6 +1262,9 @@ export const frDictionary: TranslationDictionary = {
     signOutBtn: 'Se déconnecter',
     roleAdminBadge: 'Admin',
     adminAccessBtn: 'Accès',
+    accountMenuItem: 'Mon compte & comptes liés',
+    accountModalTitle: 'Mon compte',
+    accountCloseBtn: 'Fermer',
     linkedAccountsTitle: 'Comptes liés',
     linkedAccountsSubtitle: 'Associez plusieurs fournisseurs (Google, Microsoft, ORCID) pour vous connecter indifféremment sur votre compte.',
     linkedBadge: 'Lié',
@@ -1929,6 +1935,9 @@ export const enDictionary: TranslationDictionary = {
     signOutBtn: 'Sign out',
     roleAdminBadge: 'Admin',
     adminAccessBtn: 'Access',
+    accountMenuItem: 'My account & linked providers',
+    accountModalTitle: 'My account',
+    accountCloseBtn: 'Close',
     linkedAccountsTitle: 'Linked accounts',
     linkedAccountsSubtitle: 'Link multiple sign-in providers (Google, Microsoft, ORCID) to access your account interchangeably.',
     linkedBadge: 'Linked',

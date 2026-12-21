@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Clock,
   Globe,
-  Lock,
   LogOut,
   RefreshCw,
   ShieldAlert,
@@ -181,10 +180,6 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
         <main className="flex-1 flex items-center justify-center p-6">
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="px-6 py-6 border-b border-slate-100 bg-slate-50/60 space-y-2">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px] font-semibold">
-                <Lock className="w-3 h-3" />
-                <span>{t.auth.restrictedAccessNote}</span>
-              </div>
               <h1 className="text-xl font-bold text-slate-900 tracking-tight">
                 {t.auth.loginTitle}
               </h1>

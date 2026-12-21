@@ -9,6 +9,7 @@ import PrerequisitesModal from './components/PrerequisitesModal';
 import AiSettingsModal from './components/AiSettingsModal';
 import AuthGate from './components/AuthGate';
 import AdminUsersModal from './components/AdminUsersModal';
+import AccountModal from './components/AccountModal';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider, useTranslation } from './i18n';
 
@@ -294,6 +295,7 @@ function MeSHcraftStudioShell() {
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState<boolean>(false);
   const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
   const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
@@ -1085,7 +1087,7 @@ function MeSHcraftStudioShell() {
           message: 'OpenAI prêt.'
         });
         if (linkCallbackNotice) {
-          setIsAiSettingsOpen(true);
+          setIsAccountModalOpen(true);
         }
         return;
       }
@@ -1607,6 +1609,7 @@ function MeSHcraftStudioShell() {
         user={user}
         adminPendingCount={effectiveAdminPendingCount}
         onOpenAdminModal={() => setIsAdminModalOpen(true)}
+        onOpenAccountModal={() => setIsAccountModalOpen(true)}
         onLogout={() => { void logout(); }}
         onLocaleChange={(nextLocale) => { void updatePreferences({ locale: nextLocale }); }}
         syncState={cloudSyncState}
@@ -1814,6 +1817,13 @@ function MeSHcraftStudioShell() {
           isOpen={isAdminModalOpen}
           onClose={() => setIsAdminModalOpen(false)}
           onPendingCountChange={setPendingUsersCount}
+        />
+      )}
+
+      {isAccountModalOpen && (
+        <AccountModal
+          isOpen={isAccountModalOpen}
+          onClose={() => setIsAccountModalOpen(false)}
         />
       )}
     </div>
