@@ -295,6 +295,7 @@ function MeSHcraftStudioShell() {
   );
 
   const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit;
+  const step2BusyRef = useRef<boolean>(false);
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
@@ -770,100 +771,287 @@ function MeSHcraftStudioShell() {
       readonly cochraneQuery?: string;
       readonly compiledInventory?: CompiledAxisInventory[];
     },
-    options?: { readonly preserveQualitativeAudit?: boolean }
+    options?: { readonly preserveQualitativeAudit?: boolean; readonly bypassBusyLock?: boolean }
   ): Promise<{ readonly ok: true; readonly updatedResult: PipelineResultData } | { readonly ok: false }> => {
     const activeResultData = resultDataRef.current ?? resultData;
-    if (!activeResultData || isBusyStep2) return { ok: false };
+    const acquiredLock = !options?.bypassBusyLock;
+    if (!activeResultData || (acquiredLock && (step2BusyRef.current || isBusyStep2))) {
+      return { ok: false };
+    }
     const normalizedNewQuery = newQuery.trim();
     if (!normalizedNewQuery) return { ok: false };
-    const lastCounted = (activeResultData.lastCountedPubMedQuery || '').trim();
-    const isAlreadyCountedForQuery = Boolean(
-      lastCounted && lastCounted === normalizedNewQuery && !activeResultData.liveResult?.error
-    );
 
-    if (isAlreadyCountedForQuery) {
-      if (syncPayload) {
-        const nextBlocks = syncPayload.mappedBlocks ?? activeResultData.mappedBlocks;
-        const nextAxes = nextBlocks
-          .map((b) => b.structuredAxis)
-          .filter((a): a is StructuredAxis => Boolean(a));
-        const syncedAlreadyCounted: PipelineResultData = {
-          ...activeResultData,
-          mappedBlocks: nextBlocks,
-          structuredAxes: nextAxes.length > 0 ? nextAxes : activeResultData.structuredAxes,
-          compiledInventory: syncPayload.compiledInventory ?? activeResultData.compiledInventory,
-          embaseQuery: syncPayload.embaseQuery ?? activeResultData.embaseQuery,
-          cochraneQuery: syncPayload.cochraneQuery ?? activeResultData.cochraneQuery
-        };
-        resultDataRef.current = syncedAlreadyCounted;
-        setResultData(syncedAlreadyCounted);
-        persistImmediateDraft({ resultData: syncedAlreadyCounted });
-        return { ok: true, updatedResult: syncedAlreadyCounted };
-      }
-      return { ok: true, updatedResult: activeResultData };
+    if (acquiredLock) {
+      step2BusyRef.current = true;
     }
-
-    const willInvalidateScreening =
-      screenedArticles.length > 0 &&
-      (lastCounted !== normalizedNewQuery ||
-        (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery));
-    if (
-      willInvalidateScreening &&
-      typeof window !== 'undefined' &&
-      typeof window.confirm === 'function'
-    ) {
-      const confirmed = window.confirm(
-        t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
-      );
-      if (!confirmed) {
-        return { ok: false };
-      }
-    }
-
-    const epoch = ++pipelineEpochRef.current;
-    setIsUpdatingQuery(true);
-    setErrorBanner(null);
-    const effectiveBlocks = syncPayload?.mappedBlocks ?? activeResultData.mappedBlocks;
-    const effectiveEmbase = syncPayload?.embaseQuery ?? activeResultData.embaseQuery;
-    const effectiveCochrane = syncPayload?.cochraneQuery ?? activeResultData.cochraneQuery;
-    const derivedAxes = (effectiveBlocks || [])
-      .map((b) => b.structuredAxis)
-      .filter((a): a is StructuredAxis => Boolean(a));
-    const nextStructuredAxes =
-      derivedAxes.length > 0 ? derivedAxes : activeResultData.structuredAxes;
-    const effectiveCompiledInventory =
-      syncPayload?.compiledInventory ?? activeResultData.compiledInventory;
-
     try {
-      const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
-      if (pipelineEpochRef.current !== epoch) return { ok: false };
+      const lastCounted = (activeResultData.lastCountedPubMedQuery || '').trim();
+      const isAlreadyCountedForQuery = Boolean(
+        lastCounted && lastCounted === normalizedNewQuery && !activeResultData.liveResult?.error
+      );
 
-      if (live.error) {
-        setResultData((prev) => {
-          if (!prev) return prev;
-          const erroredResult: PipelineResultData = {
-            ...prev,
-            mappedBlocks: syncPayload?.mappedBlocks ?? prev.mappedBlocks,
-            structuredAxes: nextStructuredAxes ?? prev.structuredAxes,
-            compiledInventory: syncPayload?.compiledInventory ?? prev.compiledInventory,
-            pubmedQuery: newQuery,
-            embaseQuery: syncPayload?.embaseQuery ?? prev.embaseQuery,
-            cochraneQuery: syncPayload?.cochraneQuery ?? prev.cochraneQuery,
-            liveResult: live
+      if (isAlreadyCountedForQuery) {
+        if (syncPayload) {
+          const nextBlocks = syncPayload.mappedBlocks ?? activeResultData.mappedBlocks;
+          const nextAxes = nextBlocks
+            .map((b) => b.structuredAxis)
+            .filter((a): a is StructuredAxis => Boolean(a));
+          const syncedAlreadyCounted: PipelineResultData = {
+            ...activeResultData,
+            mappedBlocks: nextBlocks,
+            structuredAxes: nextAxes.length > 0 ? nextAxes : activeResultData.structuredAxes,
+            compiledInventory: syncPayload.compiledInventory ?? activeResultData.compiledInventory,
+            embaseQuery: syncPayload.embaseQuery ?? activeResultData.embaseQuery,
+            cochraneQuery: syncPayload.cochraneQuery ?? activeResultData.cochraneQuery
           };
-          resultDataRef.current = erroredResult;
-          return erroredResult;
-        });
-        setErrorBanner(live.error);
-        return { ok: false };
+          resultDataRef.current = syncedAlreadyCounted;
+          setResultData(syncedAlreadyCounted);
+          persistImmediateDraft({ resultData: syncedAlreadyCounted });
+          return { ok: true, updatedResult: syncedAlreadyCounted };
+        }
+        return { ok: true, updatedResult: activeResultData };
       }
 
+      const willInvalidateScreening =
+        screenedArticles.length > 0 &&
+        (lastCounted !== normalizedNewQuery ||
+          (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery));
+      if (
+        willInvalidateScreening &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function'
+      ) {
+        const confirmed = window.confirm(
+          t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
+        );
+        if (!confirmed) {
+          return { ok: false };
+        }
+      }
+
+      const epoch = ++pipelineEpochRef.current;
+      setIsUpdatingQuery(true);
+      setErrorBanner(null);
+      const effectiveBlocks = syncPayload?.mappedBlocks ?? activeResultData.mappedBlocks;
+      const effectiveEmbase = syncPayload?.embaseQuery ?? activeResultData.embaseQuery;
+      const effectiveCochrane = syncPayload?.cochraneQuery ?? activeResultData.cochraneQuery;
+      const derivedAxes = (effectiveBlocks || [])
+        .map((b) => b.structuredAxis)
+        .filter((a): a is StructuredAxis => Boolean(a));
+      const nextStructuredAxes =
+        derivedAxes.length > 0 ? derivedAxes : activeResultData.structuredAxes;
+      const effectiveCompiledInventory =
+        syncPayload?.compiledInventory ?? activeResultData.compiledInventory;
+
+      try {
+        const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
+        if (pipelineEpochRef.current !== epoch) return { ok: false };
+
+        if (live.error) {
+          setResultData((prev) => {
+            if (!prev) return prev;
+            const erroredResult: PipelineResultData = {
+              ...prev,
+              mappedBlocks: syncPayload?.mappedBlocks ?? prev.mappedBlocks,
+              structuredAxes: nextStructuredAxes ?? prev.structuredAxes,
+              compiledInventory: syncPayload?.compiledInventory ?? prev.compiledInventory,
+              pubmedQuery: newQuery,
+              embaseQuery: syncPayload?.embaseQuery ?? prev.embaseQuery,
+              cochraneQuery: syncPayload?.cochraneQuery ?? prev.cochraneQuery,
+              liveResult: live
+            };
+            resultDataRef.current = erroredResult;
+            return erroredResult;
+          });
+          setErrorBanner(live.error);
+          return { ok: false };
+        }
+
+        const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
+        const activeMappedBlocks = (effectiveBlocks || []).filter((b) => isMappedBlockActive(b));
+        const totalSynonyms = activeMappedBlocks.reduce(
+          (acc, b) => acc + (b.entryTerms?.length || 0),
+          0
+        );
+        const coreCount = activeMappedBlocks.filter((b) => b.picoType !== 'NOT').length;
+
+        const activeUserAxes = [
+          ...(activeBlocks.p && picoInputs.p?.trim()
+            ? [{ picoType: 'P' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p)) }]
+            : []),
+          ...(activeBlocks.i && picoInputs.i?.trim()
+            ? [{ picoType: 'I' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i)) }]
+            : []),
+          ...(activeBlocks.c && picoInputs.c?.trim()
+            ? [{ picoType: 'C' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c)) }]
+            : []),
+          ...(activeBlocks.o && picoInputs.o?.trim()
+            ? [{
+                picoType: 'O' as const,
+                text: stripIatrogenicTermsFromOutcome(
+                  stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
+                )
+              }].filter(item => item.text.length > 0)
+            : []),
+          ...(activeBlocks.not && picoInputs.not?.trim()
+            ? [{ picoType: 'NOT' as const, text: sanitizePicoConcept(picoInputs.not) }]
+            : [])
+        ];
+
+        const pressReport = evaluatePressIndexDeterministic({
+          pubmedQuery: newQuery,
+          embaseQuery: effectiveEmbase,
+          cochraneQuery: effectiveCochrane,
+          blocks: effectiveBlocks || [],
+          activeCoreAxesCount: coreCount,
+          articleCount: live.count,
+          totalSynonyms,
+          hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
+          hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
+          hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
+          compiledInventory: effectiveCompiledInventory,
+          activeUserAxes
+        });
+
+        const prevCritique = activeResultData.critiqueReport;
+        const shouldPreserveQualitative = Boolean(
+          options?.preserveQualitativeAudit && prevCritique
+        );
+        const finalized = finalizePressStatus(
+          pressReport,
+          shouldPreserveQualitative ? prevCritique!.observations : pressReport.observations,
+          live.count,
+          false
+        );
+        const updatedCritique: CritiqueReport = shouldPreserveQualitative
+          ? {
+              ...prevCritique!,
+              score: pressReport.score,
+              pressBreakdown: pressReport.pressBreakdown,
+              pressStatus: finalized.pressStatus,
+              pressAlertCount: finalized.pressAlertCount
+            }
+          : {
+              ...pressReport,
+              pressStatus: finalized.pressStatus,
+              pressAlertCount: finalized.pressAlertCount,
+              evaluatorModel: t.step2.deterministicPressOnlyModel
+            };
+
+        if (pipelineEpochRef.current !== epoch) return { ok: false };
+        const queryChangedFromLastCount = lastCounted !== normalizedNewQuery;
+        const screeningInvalidated =
+          queryChangedFromLastCount ||
+          (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery);
+        hasUserEditedRef.current = true;
+        setHasUnsavedStep2Edits(true);
+        setJustSavedStep2(false);
+        if (queryChangedFromLastCount) {
+          setIsAiAuditStale(true);
+        }
+        const baseForUpdate = resultDataRef.current ?? activeResultData;
+        const updatedResult: PipelineResultData = {
+          ...baseForUpdate,
+          mappedBlocks: syncPayload?.mappedBlocks ?? baseForUpdate.mappedBlocks,
+          structuredAxes: nextStructuredAxes ?? baseForUpdate.structuredAxes,
+          compiledInventory: syncPayload?.compiledInventory ?? baseForUpdate.compiledInventory,
+          pubmedQuery: newQuery,
+          lastCountedPubMedQuery: newQuery,
+          embaseQuery: syncPayload?.embaseQuery ?? baseForUpdate.embaseQuery,
+          cochraneQuery: syncPayload?.cochraneQuery ?? baseForUpdate.cochraneQuery,
+          liveResult: live,
+          critiqueReport: updatedCritique
+        };
+        resultDataRef.current = updatedResult;
+        setResultData(updatedResult);
+        if (screeningInvalidated) {
+          setScreenedArticles([]);
+          setRobEvaluations({});
+          setImportBatches([]);
+          setDeduplicationStats(undefined);
+          setHydratedQuery('');
+          setReviewSessionId(prev => prev + 1);
+        }
+        persistImmediateDraft({
+          resultData: updatedResult,
+          ...(screeningInvalidated
+            ? {
+                screenedArticles: [],
+                robEvaluations: {},
+                importBatches: [],
+                deduplicationStats: undefined
+              }
+            : {})
+        });
+        return { ok: true, updatedResult };
+      } catch (err: unknown) {
+        if (pipelineEpochRef.current !== epoch) return { ok: false };
+        setErrorBanner(mapErrorToUserMessage(err));
+        return { ok: false };
+      } finally {
+        if (pipelineEpochRef.current === epoch) {
+          setIsUpdatingQuery(false);
+        }
+      }
+    } finally {
+      if (acquiredLock) {
+        step2BusyRef.current = false;
+      }
+    }
+  };
+
+  const handleRunManualAiAudit = async (
+    overrideResult?: PipelineResultData,
+    options?: { readonly bypassBusyLock?: boolean }
+  ): Promise<void> => {
+    const initialResultData = overrideResult ?? resultDataRef.current ?? resultData;
+    const acquiredLock = !options?.bypassBusyLock;
+    if (!initialResultData || isPicoStale) return;
+    if (acquiredLock && (step2BusyRef.current || (!overrideResult && isBusyStep2))) return;
+
+    if (acquiredLock) {
+      step2BusyRef.current = true;
+    }
+    try {
+      const wasAuditStaleBeforeManualRun =
+        Boolean(overrideResult) ||
+        isAiAuditStale ||
+        isPubMedCountStaleForResult(initialResultData);
+      const auditContextEpoch = reviewContextEpochRef.current;
+      let freshResultData = initialResultData;
+      if (isPubMedCountStaleForResult(initialResultData)) {
+        const recounted = await handleUpdatePubMedQuery(
+          initialResultData.pubmedQuery,
+          undefined,
+          { preserveQualitativeAudit: true, bypassBusyLock: true }
+        );
+        if (reviewContextEpochRef.current !== auditContextEpoch) {
+          return;
+        }
+        if (!recounted.ok) {
+          setErrorBanner((prev) => prev || t.step2.pubmedRecountRequiredForAudit);
+          return;
+        }
+        freshResultData = recounted.updatedResult;
+      }
+
+      if (reviewContextEpochRef.current !== auditContextEpoch) {
+        return;
+      }
+
+      const effectiveLiveResult = freshResultData.liveResult;
+
+      const epoch = ++pipelineEpochRef.current;
+      setIsRunningAiAudit(true);
+      setErrorBanner(null);
+
+      const effectiveBlocks = freshResultData.mappedBlocks || [];
+      const effectiveCompiledInventory = freshResultData.compiledInventory;
+      const pubmedQuery = freshResultData.pubmedQuery || '';
+      const liveCount = effectiveLiveResult?.count ?? 0;
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
-      const activeMappedBlocks = (effectiveBlocks || []).filter((b) => isMappedBlockActive(b));
-      const totalSynonyms = activeMappedBlocks.reduce(
-        (acc, b) => acc + (b.entryTerms?.length || 0),
-        0
-      );
+      const activeMappedBlocks = effectiveBlocks.filter((b) => isMappedBlockActive(b));
+      const totalSynonyms = activeMappedBlocks.reduce((acc, b) => acc + (b.entryTerms?.length || 0), 0);
       const coreCount = activeMappedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
       const activeUserAxes = [
@@ -890,12 +1078,12 @@ function MeSHcraftStudioShell() {
       ];
 
       const pressReport = evaluatePressIndexDeterministic({
-        pubmedQuery: newQuery,
-        embaseQuery: effectiveEmbase,
-        cochraneQuery: effectiveCochrane,
-        blocks: effectiveBlocks || [],
+        pubmedQuery,
+        embaseQuery: freshResultData.embaseQuery || '',
+        cochraneQuery: freshResultData.cochraneQuery || '',
+        blocks: effectiveBlocks,
         activeCoreAxesCount: coreCount,
-        articleCount: live.count,
+        articleCount: liveCount,
         totalSynonyms,
         hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
         hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
@@ -904,256 +1092,98 @@ function MeSHcraftStudioShell() {
         activeUserAxes
       });
 
-      const prevCritique = activeResultData.critiqueReport;
-      const shouldPreserveQualitative = Boolean(
-        options?.preserveQualitativeAudit && prevCritique
-      );
-      const finalized = finalizePressStatus(
-        pressReport,
-        shouldPreserveQualitative ? prevCritique!.observations : pressReport.observations,
-        live.count,
-        false
-      );
-      const updatedCritique: CritiqueReport = shouldPreserveQualitative
-        ? {
-            ...prevCritique!,
+      const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
+        .filter((item) => item.status === 'warning' || item.status === 'penalty')
+        .map((item) => `${item.label} : ${item.detail}`);
+
+      try {
+        const aiConfig = getAiConfig();
+        const sampleTitles = (effectiveLiveResult?.articles || []).map(a => a.title).filter(Boolean);
+        const descriptorsList = activeMappedBlocks.map((b: MappedBlock) => b.descriptor).filter(Boolean);
+        const effectiveAuditPico: PicoInputs = {
+          p: activeBlocks.p ? picoInputs.p : '',
+          i: activeBlocks.i ? picoInputs.i : '',
+          c: activeBlocks.c ? picoInputs.c : '',
+          o: activeBlocks.o ? picoInputs.o : '',
+          not: activeBlocks.not ? (picoInputs.not || '') : ''
+        };
+        const meshResolutionByAxis: AxisMeshResolutionSummary[] = activeMappedBlocks.map((b) => ({
+          axis: b.picoType,
+          validatedDescriptors: b.descriptors
+            .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
+            .map((d) => d.descriptor),
+          unresolvedTerms: b.unresolvedMeshTerms ?? []
+        }));
+        const currentAuditFingerprint = computeRefinementStateFingerprint(pubmedQuery, settings);
+        const manualAuditDecision = resolveManualAuditContext({
+          isAiAuditStale: wasAuditStaleBeforeManualRun,
+          currentFingerprint: currentAuditFingerprint,
+          previousAudit: settings.previousAudit
+        });
+        if (manualAuditDecision.shouldResetNoOpFingerprint) {
+          setLastNoOpPatchFingerprint(null);
+        }
+        if (manualAuditDecision.shouldResetPreviousAudit) {
+          setSettings((prev) => (prev.previousAudit ? { ...prev, previousAudit: undefined } : prev));
+        }
+        const critique = await aiAuditAndCritiqueQuery(
+          effectiveAuditPico,
+          pubmedQuery,
+          descriptorsList,
+          liveCount,
+          sampleTitles,
+          manualAuditDecision.previousAuditToUse,
+          effectiveLiveResult?.stratifiedSample,
+          meshResolutionByAxis,
+          effectiveCompiledInventory,
+          deterministicPressAlerts
+        );
+        if (pipelineEpochRef.current !== epoch) return;
+        if (critique) {
+          const finalized = finalizePressStatus(pressReport, critique.observations, liveCount, false);
+          const nextCritiqueReport: CritiqueReport = {
             score: pressReport.score,
             pressBreakdown: pressReport.pressBreakdown,
             pressStatus: finalized.pressStatus,
-            pressAlertCount: finalized.pressAlertCount
-          }
-        : {
-            ...pressReport,
-            pressStatus: finalized.pressStatus,
             pressAlertCount: finalized.pressAlertCount,
-            evaluatorModel: t.step2.deterministicPressOnlyModel
+            observations: critique.observations,
+            recommendations: critique.recommendations,
+            ...(critique.structuredRecommendations
+              ? { structuredRecommendations: critique.structuredRecommendations }
+              : {}),
+            ...(critique.suggestedPharmaClassHints && critique.suggestedPharmaClassHints.length > 0
+              ? { suggestedPharmaClassHints: critique.suggestedPharmaClassHints }
+              : {}),
+            ...(critique.suggestedRemovableConcepts && critique.suggestedRemovableConcepts.length > 0
+              ? { suggestedRemovableConcepts: critique.suggestedRemovableConcepts }
+              : {}),
+            ...(critique.suggestedAxesToTest !== undefined
+              ? { suggestedAxesToTest: critique.suggestedAxesToTest }
+              : {}),
+            source: aiConfig.provider,
+            evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
           };
-
-      if (pipelineEpochRef.current !== epoch) return { ok: false };
-      const queryChangedFromLastCount = lastCounted !== normalizedNewQuery;
-      const screeningInvalidated =
-        queryChangedFromLastCount ||
-        (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery);
-      hasUserEditedRef.current = true;
-      setHasUnsavedStep2Edits(true);
-      setJustSavedStep2(false);
-      if (queryChangedFromLastCount) {
-        setIsAiAuditStale(true);
+          const latestBeforeAuditCommit = resultDataRef.current ?? freshResultData;
+          const auditedResult = applyManualAiAuditReportToResult(
+            latestBeforeAuditCommit,
+            nextCritiqueReport
+          );
+          resultDataRef.current = auditedResult;
+          setIsAiAuditStale(false);
+          setResultData(auditedResult);
+          persistImmediateDraft({ resultData: auditedResult });
+        }
+      } catch (auditErrRaw: unknown) {
+        if (pipelineEpochRef.current !== epoch) return;
+        setErrorBanner(mapErrorToUserMessage(auditErrRaw));
+      } finally {
+        if (pipelineEpochRef.current === epoch) {
+          setIsRunningAiAudit(false);
+        }
       }
-      const baseForUpdate = resultDataRef.current ?? activeResultData;
-      const updatedResult: PipelineResultData = {
-        ...baseForUpdate,
-        mappedBlocks: syncPayload?.mappedBlocks ?? baseForUpdate.mappedBlocks,
-        structuredAxes: nextStructuredAxes ?? baseForUpdate.structuredAxes,
-        compiledInventory: syncPayload?.compiledInventory ?? baseForUpdate.compiledInventory,
-        pubmedQuery: newQuery,
-        lastCountedPubMedQuery: newQuery,
-        embaseQuery: syncPayload?.embaseQuery ?? baseForUpdate.embaseQuery,
-        cochraneQuery: syncPayload?.cochraneQuery ?? baseForUpdate.cochraneQuery,
-        liveResult: live,
-        critiqueReport: updatedCritique
-      };
-      resultDataRef.current = updatedResult;
-      setResultData(updatedResult);
-      if (screeningInvalidated) {
-        setScreenedArticles([]);
-        setRobEvaluations({});
-        setImportBatches([]);
-        setDeduplicationStats(undefined);
-        setHydratedQuery('');
-        setReviewSessionId(prev => prev + 1);
-      }
-      persistImmediateDraft({
-        resultData: updatedResult,
-        ...(screeningInvalidated
-          ? {
-              screenedArticles: [],
-              robEvaluations: {},
-              importBatches: [],
-              deduplicationStats: undefined
-            }
-          : {})
-      });
-      return { ok: true, updatedResult };
-    } catch (err: unknown) {
-      if (pipelineEpochRef.current !== epoch) return { ok: false };
-      setErrorBanner(mapErrorToUserMessage(err));
-      return { ok: false };
     } finally {
-      if (pipelineEpochRef.current === epoch) {
-        setIsUpdatingQuery(false);
-      }
-    }
-  };
-
-  const handleRunManualAiAudit = async (overrideResult?: PipelineResultData): Promise<void> => {
-    const initialResultData = overrideResult ?? resultDataRef.current ?? resultData;
-    if (!initialResultData || isPicoStale) return;
-    if (!overrideResult && isBusyStep2) return;
-
-    const wasAuditStaleBeforeManualRun =
-      Boolean(overrideResult) ||
-      isAiAuditStale ||
-      isPubMedCountStaleForResult(initialResultData);
-    const auditContextEpoch = reviewContextEpochRef.current;
-    let freshResultData = initialResultData;
-    if (isPubMedCountStaleForResult(initialResultData)) {
-      const recounted = await handleUpdatePubMedQuery(
-        initialResultData.pubmedQuery,
-        undefined,
-        { preserveQualitativeAudit: true }
-      );
-      if (reviewContextEpochRef.current !== auditContextEpoch) {
-        return;
-      }
-      if (!recounted.ok) {
-        setErrorBanner((prev) => prev || t.step2.pubmedRecountRequiredForAudit);
-        return;
-      }
-      freshResultData = recounted.updatedResult;
-    }
-
-    if (reviewContextEpochRef.current !== auditContextEpoch) {
-      return;
-    }
-
-    const effectiveLiveResult = freshResultData.liveResult;
-
-    const epoch = ++pipelineEpochRef.current;
-    setIsRunningAiAudit(true);
-    setErrorBanner(null);
-
-    const effectiveBlocks = freshResultData.mappedBlocks || [];
-    const effectiveCompiledInventory = freshResultData.compiledInventory;
-    const pubmedQuery = freshResultData.pubmedQuery || '';
-    const liveCount = effectiveLiveResult?.count ?? 0;
-    const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
-    const activeMappedBlocks = effectiveBlocks.filter((b) => isMappedBlockActive(b));
-    const totalSynonyms = activeMappedBlocks.reduce((acc, b) => acc + (b.entryTerms?.length || 0), 0);
-    const coreCount = activeMappedBlocks.filter((b) => b.picoType !== 'NOT').length;
-
-    const activeUserAxes = [
-      ...(activeBlocks.p && picoInputs.p?.trim()
-        ? [{ picoType: 'P' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.p)) }]
-        : []),
-      ...(activeBlocks.i && picoInputs.i?.trim()
-        ? [{ picoType: 'I' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.i)) }]
-        : []),
-      ...(activeBlocks.c && picoInputs.c?.trim()
-        ? [{ picoType: 'C' as const, text: stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.c)) }]
-        : []),
-      ...(activeBlocks.o && picoInputs.o?.trim()
-        ? [{
-            picoType: 'O' as const,
-            text: stripIatrogenicTermsFromOutcome(
-              stripInlineExclusionClauses(sanitizePicoConcept(picoInputs.o))
-            )
-          }].filter(item => item.text.length > 0)
-        : []),
-      ...(activeBlocks.not && picoInputs.not?.trim()
-        ? [{ picoType: 'NOT' as const, text: sanitizePicoConcept(picoInputs.not) }]
-        : [])
-    ];
-
-    const pressReport = evaluatePressIndexDeterministic({
-      pubmedQuery,
-      embaseQuery: freshResultData.embaseQuery || '',
-      cochraneQuery: freshResultData.cochraneQuery || '',
-      blocks: effectiveBlocks,
-      activeCoreAxesCount: coreCount,
-      articleCount: liveCount,
-      totalSynonyms,
-      hasActiveComparator: Boolean(activeBlocks.c && picoInputs.c?.trim()),
-      hasActiveNot: Boolean(activeBlocks.not && picoInputs.not?.trim()),
-      hasStrictHumansFilter: Boolean(settings.filters?.includes('humans')),
-      compiledInventory: effectiveCompiledInventory,
-      activeUserAxes
-    });
-
-    const deterministicPressAlerts: string[] = (pressReport.pressBreakdown || [])
-      .filter((item) => item.status === 'warning' || item.status === 'penalty')
-      .map((item) => `${item.label} : ${item.detail}`);
-
-    try {
-      const aiConfig = getAiConfig();
-      const sampleTitles = (effectiveLiveResult?.articles || []).map(a => a.title).filter(Boolean);
-      const descriptorsList = effectiveBlocks.map((b: MappedBlock) => b.descriptor).filter(Boolean);
-      const effectiveAuditPico: PicoInputs = {
-        p: activeBlocks.p ? picoInputs.p : '',
-        i: activeBlocks.i ? picoInputs.i : '',
-        c: activeBlocks.c ? picoInputs.c : '',
-        o: activeBlocks.o ? picoInputs.o : '',
-        not: activeBlocks.not ? (picoInputs.not || '') : ''
-      };
-      const meshResolutionByAxis: AxisMeshResolutionSummary[] = effectiveBlocks.map((b) => ({
-        axis: b.picoType,
-        validatedDescriptors: b.descriptors
-          .filter((d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom'))
-          .map((d) => d.descriptor),
-        unresolvedTerms: b.unresolvedMeshTerms ?? []
-      }));
-      const currentAuditFingerprint = computeRefinementStateFingerprint(pubmedQuery, settings);
-      const manualAuditDecision = resolveManualAuditContext({
-        isAiAuditStale: wasAuditStaleBeforeManualRun,
-        currentFingerprint: currentAuditFingerprint,
-        previousAudit: settings.previousAudit
-      });
-      if (manualAuditDecision.shouldResetNoOpFingerprint) {
-        setLastNoOpPatchFingerprint(null);
-      }
-      if (manualAuditDecision.shouldResetPreviousAudit) {
-        setSettings((prev) => (prev.previousAudit ? { ...prev, previousAudit: undefined } : prev));
-      }
-      const critique = await aiAuditAndCritiqueQuery(
-        effectiveAuditPico,
-        pubmedQuery,
-        descriptorsList,
-        liveCount,
-        sampleTitles,
-        manualAuditDecision.previousAuditToUse,
-        effectiveLiveResult?.stratifiedSample,
-        meshResolutionByAxis,
-        effectiveCompiledInventory,
-        deterministicPressAlerts
-      );
-      if (pipelineEpochRef.current !== epoch) return;
-      if (critique) {
-        const finalized = finalizePressStatus(pressReport, critique.observations, liveCount, false);
-        const nextCritiqueReport: CritiqueReport = {
-          score: pressReport.score,
-          pressBreakdown: pressReport.pressBreakdown,
-          pressStatus: finalized.pressStatus,
-          pressAlertCount: finalized.pressAlertCount,
-          observations: critique.observations,
-          recommendations: critique.recommendations,
-          ...(critique.structuredRecommendations
-            ? { structuredRecommendations: critique.structuredRecommendations }
-            : {}),
-          ...(critique.suggestedPharmaClassHints && critique.suggestedPharmaClassHints.length > 0
-            ? { suggestedPharmaClassHints: critique.suggestedPharmaClassHints }
-            : {}),
-          ...(critique.suggestedRemovableConcepts && critique.suggestedRemovableConcepts.length > 0
-            ? { suggestedRemovableConcepts: critique.suggestedRemovableConcepts }
-            : {}),
-          source: aiConfig.provider,
-          evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
-        };
-        const latestBeforeAuditCommit = resultDataRef.current ?? freshResultData;
-        const auditedResult = applyManualAiAuditReportToResult(
-          latestBeforeAuditCommit,
-          nextCritiqueReport
-        );
-        resultDataRef.current = auditedResult;
-        setIsAiAuditStale(false);
-        setResultData(auditedResult);
-        persistImmediateDraft({ resultData: auditedResult });
-      }
-    } catch (auditErrRaw: unknown) {
-      if (pipelineEpochRef.current !== epoch) return;
-      setErrorBanner(mapErrorToUserMessage(auditErrRaw));
-    } finally {
-      if (pipelineEpochRef.current === epoch) {
-        setIsRunningAiAudit(false);
+      if (acquiredLock) {
+        step2BusyRef.current = false;
       }
     }
   };
@@ -1169,12 +1199,18 @@ function MeSHcraftStudioShell() {
   ): Promise<void> => {
     const current = resultDataRef.current ?? resultData;
     const targetQuery = (newQuery ?? current?.pubmedQuery ?? '').trim();
-    if (!current || !targetQuery || isBusyStep2 || isPicoStale) return;
-    const res = await handleUpdatePubMedQuery(targetQuery, syncPayload, {
-      preserveQualitativeAudit: true
-    });
-    if (!res.ok) return;
-    await handleRunManualAiAudit(res.updatedResult);
+    if (!current || !targetQuery || step2BusyRef.current || isBusyStep2 || isPicoStale) return;
+    step2BusyRef.current = true;
+    try {
+      const res = await handleUpdatePubMedQuery(targetQuery, syncPayload, {
+        preserveQualitativeAudit: true,
+        bypassBusyLock: true
+      });
+      if (!res.ok) return;
+      await handleRunManualAiAudit(res.updatedResult, { bypassBusyLock: true });
+    } finally {
+      step2BusyRef.current = false;
+    }
   };
 
   const isApprovedUser = user?.status === 'approved';

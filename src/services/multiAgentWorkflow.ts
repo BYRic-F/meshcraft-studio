@@ -11,6 +11,7 @@ import {
   CritiqueReport,
   AuditObservationEntry,
   AuditObservationItem,
+  SuggestedDeactivatableAxis,
   SuggestedRemovableConcept,
   normalizeAuditObservation,
   PressCriterionScore,
@@ -640,6 +641,7 @@ export function applyAxisToggleToReviewState(params: {
 export function canShowDeactivateOutcomeEditorialShortcut(params: {
   readonly blocks: readonly MappedBlock[];
   readonly editorialDecisionTexts: readonly string[];
+  readonly suggestedAxesToTest?: readonly SuggestedDeactivatableAxis[];
 }): boolean {
   const oBlock = params.blocks.find((b) => b.picoType === 'O');
   if (!oBlock || !isMappedBlockActive(oBlock)) {
@@ -651,6 +653,9 @@ export function canShowDeactivateOutcomeEditorialShortcut(params: {
   if (activePositiveCount <= 1) {
     return false;
   }
+  if (params.suggestedAxesToTest !== undefined) {
+    return params.suggestedAxesToTest.includes('O');
+  }
   return params.editorialDecisionTexts.some((txt) => isOutcomeDeactivationRecommendationText(txt));
 }
 
@@ -661,6 +666,7 @@ export function canShowDeactivateOutcomeEditorialShortcut(params: {
 export function canShowDeactivateComparatorEditorialShortcut(params: {
   readonly blocks: readonly MappedBlock[];
   readonly editorialDecisionTexts: readonly string[];
+  readonly suggestedAxesToTest?: readonly SuggestedDeactivatableAxis[];
 }): boolean {
   const cBlock = params.blocks.find((b) => b.picoType === 'C');
   if (!cBlock || !isMappedBlockActive(cBlock)) {
@@ -671,6 +677,9 @@ export function canShowDeactivateComparatorEditorialShortcut(params: {
   ).length;
   if (activePositiveCount <= 1) {
     return false;
+  }
+  if (params.suggestedAxesToTest !== undefined) {
+    return params.suggestedAxesToTest.includes('C');
   }
   return params.editorialDecisionTexts.some((txt) =>
     isComparatorDeactivationRecommendationText(txt)
@@ -1177,6 +1186,9 @@ async function evaluateQueryPressAndAudit(params: {
             : {}),
           ...(aiCritique.suggestedRemovableConcepts && aiCritique.suggestedRemovableConcepts.length > 0
             ? { suggestedRemovableConcepts: aiCritique.suggestedRemovableConcepts }
+            : {}),
+          ...(aiCritique.suggestedAxesToTest !== undefined
+            ? { suggestedAxesToTest: aiCritique.suggestedAxesToTest }
             : {}),
           source: aiCritique.source,
           evaluatorModel: aiCritique.evaluatorModel

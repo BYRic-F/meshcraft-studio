@@ -293,12 +293,15 @@ describe('LOT G — Refonte UX Étape 2 : CTA unifié, déduplication 3 zones & 
       expect(result.editorialDecisions).toHaveLength(1);
       expect(result.editorialDecisions[0]?.text).toContain('classes thérapeutiques');
 
-      expect(result.attentionItems).toHaveLength(3);
-      expect(result.attentionItems.map((i) => i.text)).toEqual([
+      expect(result.autoPatchableWarnings.map((i) => i.text)).toEqual([
         'Ajouter le synonyme tardive dyskinesia.',
-        'Vérifier la commercialisation en France au dépouillement.',
         'Alerte héritée sans resolutionOwner'
       ]);
+      expect(result.screeningNotes.map((i) => i.text)).toEqual([
+        'Vérifier la commercialisation en France au dépouillement.'
+      ]);
+      expect(result.informativeNotes).toEqual([]);
+      expect(result.attentionItems).toHaveLength(3);
       expect(
         result.attentionItems.some((i) => i.resolutionOwner === 'user_editorial_decision')
       ).toBe(false);

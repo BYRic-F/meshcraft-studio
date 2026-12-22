@@ -1599,6 +1599,8 @@ export interface SuggestedRemovableConcept {
   readonly targetLabel: string;
 }
 
+export type SuggestedDeactivatableAxis = 'C' | 'O';
+
 export interface CritiqueReport {
   score: number;
   observations: AuditObservationEntry[];
@@ -1606,6 +1608,7 @@ export interface CritiqueReport {
   readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
   readonly suggestedPharmaClassHints?: readonly string[];
   readonly suggestedRemovableConcepts?: readonly SuggestedRemovableConcept[];
+  readonly suggestedAxesToTest?: readonly SuggestedDeactivatableAxis[];
   pressBreakdown?: readonly PressCriterionScore[];
   pressStatus?: PressStatusLevel;
   pressAlertCount?: number;
@@ -1616,38 +1619,58 @@ export interface CritiqueReport {
 
 export interface PartitionedAuditObservations {
   readonly editorialDecisions: readonly AuditObservationItem[];
-  readonly attentionItems: readonly AuditObservationItem[];
+  readonly autoPatchableWarnings: readonly AuditObservationItem[];
+  readonly screeningNotes: readonly AuditObservationItem[];
+  readonly informativeNotes: readonly AuditObservationItem[];
   readonly okItems: readonly AuditObservationItem[];
+  /** Champ dérivé pour rétrocompatibilité : union ordonnée hors editorialDecisions et okItems */
+  readonly attentionItems: readonly AuditObservationItem[];
 }
 
 /**
- * Partitionne les observations d'audit en 3 seaux strictement disjoints (0 doublon UI) :
+ * Partitionne les observations d'audit en 5 seaux strictement disjoints (alignement 1:1 avec
+ * `resolveRefinementCtaState`, 0 doublon UI) :
  * 1. `editorialDecisions` : `resolutionOwner === 'user_editorial_decision'` (encart ambre uniquement)
- * 2. `attentionItems` : `severity !== 'ok'` hors `user_editorial_decision` (y compris rapports hérités sans `resolutionOwner`)
- * 3. `okItems` : `severity === 'ok'` hors `user_editorial_decision` (bloc conforme repliable)
+ * 2. `autoPatchableWarnings` : `severity === 'warning' && (resolutionOwner === 'auto_patchable' || resolutionOwner === undefined)`
+ * 3. `screeningNotes` : `resolutionOwner === 'screening_stage'` (hors `user_editorial_decision`)
+ * 4. `informativeNotes` : `severity === 'info'` hors `user_editorial_decision` et hors `screening_stage`
+ *    (plus d'éventuels `warning` de `resolutionOwner === 'none'`)
+ * 5. `okItems` : `severity === 'ok'` hors `user_editorial_decision` (accordéon replié par défaut)
  */
 export function partitionAuditObservations(
   observations: readonly AuditObservationEntry[] | undefined
 ): PartitionedAuditObservations {
   const normalized = normalizeAuditObservations(observations ?? []);
   const editorialDecisions: AuditObservationItem[] = [];
-  const attentionItems: AuditObservationItem[] = [];
+  const autoPatchableWarnings: AuditObservationItem[] = [];
+  const screeningNotes: AuditObservationItem[] = [];
+  const informativeNotes: AuditObservationItem[] = [];
   const okItems: AuditObservationItem[] = [];
 
   for (const item of normalized) {
     if (item.resolutionOwner === 'user_editorial_decision') {
       editorialDecisions.push(item);
+    } else if (item.resolutionOwner === 'screening_stage') {
+      screeningNotes.push(item);
     } else if (item.severity === 'ok') {
       okItems.push(item);
+    } else if (
+      item.severity === 'warning' &&
+      (item.resolutionOwner === 'auto_patchable' || item.resolutionOwner === undefined)
+    ) {
+      autoPatchableWarnings.push(item);
     } else {
-      attentionItems.push(item);
+      informativeNotes.push(item);
     }
   }
 
   return {
     editorialDecisions,
-    attentionItems,
-    okItems
+    autoPatchableWarnings,
+    screeningNotes,
+    informativeNotes,
+    okItems,
+    attentionItems: [...autoPatchableWarnings, ...screeningNotes, ...informativeNotes]
   };
 }
 

@@ -6,7 +6,7 @@
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
 import type { StudyDesignType } from './localAiService';
-import type { MappedBlock, PipelineSettings } from './multiAgentWorkflow';
+import { isMappedBlockActive, type MappedBlock, type PipelineSettings } from './multiAgentWorkflow';
 import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
 import { isExplicitNoComparatorText, isPecoExposureReview } from './prosperoService';
 import { getNormalizedInnExpansionsByClass } from '../types/structuredQuery';
@@ -299,7 +299,7 @@ export function generatePrismaSummaryData(
   };
 }
 
-function buildPharmaExpansionMethodologyNote(
+export function buildPharmaExpansionMethodologyNote(
   mappedBlocks?: readonly MappedBlock[],
   locale: PrismaReportLocale = 'fr'
 ): string {
@@ -358,6 +358,7 @@ function buildPharmaExpansionMethodologyNote(
   };
 
   for (const block of mappedBlocks) {
+    if (!isMappedBlockActive(block)) continue;
     let collectedFromGroups = false;
     if (block.structuredAxis && block.structuredAxis.groups.length > 0) {
       for (const group of block.structuredAxis.groups) {

@@ -14,6 +14,7 @@ import {
   CritiqueReport,
   StratifiedTitleSample,
   StructuredAuditRecommendation,
+  SuggestedDeactivatableAxis,
   SuggestedRemovableConcept,
   normalizeAuditObservations,
   normalizeAuditResolutionOwner,
@@ -694,13 +695,21 @@ export const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
           },
           required: ['axis', 'targetLabel']
         }
+      },
+      suggestedAxesToTest: {
+        type: 'array',
+        items: {
+          type: 'string',
+          enum: ['C', 'O']
+        }
       }
     },
     required: [
       'observations',
       'recommendations',
       'suggestedPharmaClassHints',
-      'suggestedRemovableConcepts'
+      'suggestedRemovableConcepts',
+      'suggestedAxesToTest'
     ]
   }
 };
@@ -1508,6 +1517,7 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
    - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma attendu.
    - \`suggestedPharmaClassHints\` : liste de 0 à 5 libellés courts (FR ou EN, sans inventer d'identifiant MeSH) de classes pharmacologiques candidates pertinentes UNIQUEMENT lorsqu'un axe I ou C est trop générique (ex. "Pharmaceutical Preparations") ou correspond à une super-classe pharmacologique exclue ; renvoie \`[]\` sinon.
    - \`suggestedRemovableConcepts\` : liste de 0 à 3 objets \`{ axis, targetLabel }\` désignant UNIQUEMENT un descripteur MeSH exact ou libellé de groupe DÉJÀ présent dans l'équation que le chercheur pourrait retirer par arbitrage éditorial (\`user_editorial_decision\`, ex. concept hors périmètre ou trop large) ; renvoie \`[]\` sinon.
+   - \`suggestedAxesToTest\` : liste contenant \`"C"\` et/ou \`"O"\` UNIQUEMENT lorsque l'audit recommande explicitement au chercheur de tester la désactivation de l'axe Comparateur (\`C\`) ou Critère de jugement (\`O\`) en Étape 2 ; renvoie \`[]\` sinon.
 
 9. ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
 
@@ -2236,6 +2246,7 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     recommendations?: unknown[];
     suggestedPharmaClassHints?: unknown[];
     suggestedRemovableConcepts?: unknown[];
+    suggestedAxesToTest?: unknown[];
   }>;
 
   try {
@@ -2257,6 +2268,7 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
           recommendations?: unknown[];
           suggestedPharmaClassHints?: unknown[];
           suggestedRemovableConcepts?: unknown[];
+          suggestedAxesToTest?: unknown[];
         }>(raw)
     );
   } catch (err: unknown) {
@@ -2362,6 +2374,22 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     }
   }
 
+  let suggestedAxesToTest: SuggestedDeactivatableAxis[] | undefined;
+  if (Array.isArray(parsed.suggestedAxesToTest)) {
+    const seenAxes = new Set<SuggestedDeactivatableAxis>();
+    const parsedAxes: SuggestedDeactivatableAxis[] = [];
+    for (const rawAxis of parsed.suggestedAxesToTest) {
+      if (typeof rawAxis !== 'string') continue;
+      const norm = rawAxis.trim().toUpperCase();
+      if ((norm === 'C' || norm === 'O') && !seenAxes.has(norm)) {
+        seenAxes.add(norm);
+        parsedAxes.push(norm);
+      }
+    }
+    // Conserve explicitement `[]` lorsque la propriété est présente en entrée
+    suggestedAxesToTest = parsedAxes;
+  }
+
   return {
     score: 0,
     observations: guarded.observations,
@@ -2371,6 +2399,7 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
       : {}),
     ...(suggestedPharmaClassHints.length > 0 ? { suggestedPharmaClassHints } : {}),
     ...(suggestedRemovableConcepts.length > 0 ? { suggestedRemovableConcepts } : {}),
+    ...(suggestedAxesToTest !== undefined ? { suggestedAxesToTest } : {}),
     source: 'openai',
     evaluatorModel: structuredResult.modelUsed
   };

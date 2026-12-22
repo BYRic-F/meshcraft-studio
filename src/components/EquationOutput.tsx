@@ -82,6 +82,7 @@ import {
   shouldDisplayStrategyConverged,
   type MeshDescriptorItem,
   type StructuredAuditRecommendation,
+  type SuggestedDeactivatableAxis,
   type SuggestedRemovableConcept
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
@@ -153,6 +154,7 @@ export interface EquationOutputProps {
       readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
       readonly suggestedPharmaClassHints?: readonly string[];
       readonly suggestedRemovableConcepts?: readonly SuggestedRemovableConcept[];
+      readonly suggestedAxesToTest?: readonly SuggestedDeactivatableAxis[];
       readonly pressBreakdown?: readonly PressCriterionScore[];
       readonly evaluatorModel?: string;
     };
@@ -835,6 +837,7 @@ export default function EquationOutput({
   const critiqueStructuredRecsProp = resultData?.critiqueReport?.structuredRecommendations;
   const critiqueSuggestedPharmaHintsProp = resultData?.critiqueReport?.suggestedPharmaClassHints;
   const critiqueSuggestedRemovableProp = resultData?.critiqueReport?.suggestedRemovableConcepts;
+  const critiqueSuggestedAxesToTestProp = resultData?.critiqueReport?.suggestedAxesToTest;
 
   const partitionedObservations = useMemo(
     () => partitionAuditObservations(critiqueObservationsProp),
@@ -880,17 +883,19 @@ export default function EquationOutput({
     () =>
       canShowDeactivateOutcomeEditorialShortcut({
         blocks: editableBlocks,
-        editorialDecisionTexts: editorialDecisionItems
+        editorialDecisionTexts: editorialDecisionItems,
+        suggestedAxesToTest: critiqueSuggestedAxesToTestProp
       }),
-    [editableBlocks, editorialDecisionItems]
+    [editableBlocks, editorialDecisionItems, critiqueSuggestedAxesToTestProp]
   );
   const showDisableComparatorShortcut = useMemo(
     () =>
       canShowDeactivateComparatorEditorialShortcut({
         blocks: editableBlocks,
-        editorialDecisionTexts: editorialDecisionItems
+        editorialDecisionTexts: editorialDecisionItems,
+        suggestedAxesToTest: critiqueSuggestedAxesToTestProp
       }),
-    [editableBlocks, editorialDecisionItems]
+    [editableBlocks, editorialDecisionItems, critiqueSuggestedAxesToTestProp]
   );
   const activePositiveBlockCount = editableBlocks.filter(
     (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
@@ -948,21 +953,6 @@ export default function EquationOutput({
     activeDbTab === 'pubmed' &&
     customPubMedQuery.trim().length > 0 &&
     customPubMedQuery.trim() !== compiledFromBlocksPubMed;
-
-  const autoAttentionItems = useMemo(
-    () =>
-      partitionedObservations.attentionItems.filter(
-        (item) => item.resolutionOwner !== 'screening_stage'
-      ),
-    [partitionedObservations.attentionItems]
-  );
-  const screeningAttentionItems = useMemo(
-    () =>
-      partitionedObservations.attentionItems.filter(
-        (item) => item.resolutionOwner === 'screening_stage'
-      ),
-    [partitionedObservations.attentionItems]
-  );
 
   return (
     <section className="space-y-6">
@@ -2838,6 +2828,11 @@ export default function EquationOutput({
                         <p className="text-[11px] text-amber-900/90 leading-relaxed">
                           {t.step2.editorialDecisionPanelHint}
                         </p>
+                        {refinementCta.state === 'editorial_decision_required' && (
+                          <p className="text-[11px] text-amber-950 font-medium leading-relaxed">
+                            {t.step2.editorialDecisionReadyHint}
+                          </p>
+                        )}
                       </div>
 
                       {/* Actions concrètes vérifiées en tête d'encart */}
@@ -2985,45 +2980,33 @@ export default function EquationOutput({
                     </div>
                   )}
 
-                  {/* Zone 2 : Points d'attention hors décision éditoriale (auto_patchable / hérités vs screening_stage) */}
-                  {autoAttentionItems.length > 0 && (
+                  {/* Zone 2a : Ajustements techniques suggérés (alignement 1:1 avec autoPatchableWarningCount) */}
+                  {partitionedObservations.autoPatchableWarnings.length > 0 && (
                     <div className="space-y-1.5">
-                      {screeningAttentionItems.length > 0 && (
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          {t.step2.attentionAutoPatchSectionLabel}
-                        </div>
-                      )}
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                        {t.step2.attentionAutoPatchSectionLabel}
+                      </div>
                       <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
-                        {autoAttentionItems.map((item, idx) => {
-                          const isWarning = item.severity === 'warning';
-                          return (
-                            <li key={`auto-att-${idx}`} className="flex items-start gap-2">
-                              {isWarning ? (
-                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                              ) : (
-                                <Info className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
-                              )}
-                              <span
-                                className={`whitespace-normal break-words ${
-                                  isWarning ? 'text-amber-900 font-medium' : 'text-slate-600'
-                                }`}
-                              >
-                                {item.text}
-                              </span>
-                            </li>
-                          );
-                        })}
+                        {partitionedObservations.autoPatchableWarnings.map((item, idx) => (
+                          <li key={`auto-warn-${idx}`} className="flex items-start gap-2">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words text-amber-900 font-medium">
+                              {item.text}
+                            </span>
+                          </li>
+                        ))}
                       </ul>
                     </div>
                   )}
 
-                  {screeningAttentionItems.length > 0 && (
+                  {/* Zone 2b : Points de vigilance au dépouillement (screening_stage) */}
+                  {partitionedObservations.screeningNotes.length > 0 && (
                     <div className="space-y-1.5 pt-1 border-t border-slate-100">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         {t.step2.attentionScreeningSectionLabel}
                       </div>
                       <ul className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
-                        {screeningAttentionItems.map((item, idx) => (
+                        {partitionedObservations.screeningNotes.map((item, idx) => (
                           <li key={`screen-att-${idx}`} className="flex items-start gap-2">
                             <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
                             <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
@@ -3032,6 +3015,23 @@ export default function EquationOutput({
                               </span>
                               <span className="whitespace-normal break-words">{item.text}</span>
                             </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Zone 2c : Notes méthodologiques & traçabilité (info hors screening/éditorial) */}
+                  {partitionedObservations.informativeNotes.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {t.step2.attentionInformativeSectionLabel}
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
+                        {partitionedObservations.informativeNotes.map((item, idx) => (
+                          <li key={`info-note-${idx}`} className="flex items-start gap-2">
+                            <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words">{item.text}</span>
                           </li>
                         ))}
                       </ul>
@@ -3054,22 +3054,34 @@ export default function EquationOutput({
                     if (visibleRecs.length === 0) return null;
                     return (
                       <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                        {visibleRecs.map((rec, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed"
-                          >
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                              {rec.owner === 'screening_stage' && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
-                                  {t.step2.ownerTagScreening}
-                                </span>
+                        {visibleRecs.map((rec, idx) => {
+                          const isActionRec =
+                            rec.owner === 'auto_patchable' || rec.owner === undefined;
+                          return (
+                            <div
+                              key={idx}
+                              className={`flex items-start gap-2 text-xs rounded-lg px-3 py-2 leading-relaxed border ${
+                                isActionRec
+                                  ? 'text-amber-900 bg-amber-50/70 border-amber-200/80'
+                                  : 'text-slate-700 bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              {isActionRec ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <Info className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
                               )}
-                              <span className="whitespace-normal break-words">{rec.text}</span>
+                              <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                                {rec.owner === 'screening_stage' && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
+                                    {t.step2.ownerTagScreening}
+                                  </span>
+                                )}
+                                <span className="whitespace-normal break-words">{rec.text}</span>
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     );
                   })()}

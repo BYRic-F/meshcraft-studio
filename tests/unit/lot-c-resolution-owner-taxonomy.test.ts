@@ -123,6 +123,9 @@ describe('Lot C · Taxonomie resolutionOwner & UI dédiée', () => {
     ).properties as Record<string, Record<string, unknown>>;
     expect(removableItemProps.axis.enum).toEqual(['P', 'I', 'C', 'O', 'NOT']);
     expect(removableItemProps.targetLabel.type).toBe('string');
+
+    expect(props.suggestedAxesToTest.type).toBe('array');
+    expect((props.suggestedAxesToTest.items as Record<string, unknown>).enum).toEqual(['C', 'O']);
   });
 
   it('(b) rétrocompatibilité : normalizeAuditObservations n injecte pas resolutionOwner par défaut et aiAuditAndCritiqueQuery accepte legacy string[] + format structuré', async () => {

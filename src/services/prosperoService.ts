@@ -14,6 +14,7 @@
  */
 
 import {
+  isMappedBlockActive,
   resolveEffectiveDateBounds,
   type MappedBlock,
   type PicoInputs,
@@ -330,7 +331,7 @@ interface ExtractDescriptorsOptions {
   readonly requireActiveAndInQuery?: boolean;
 }
 
-function extractValidatedDescriptorsFromBlocks(
+export function extractValidatedDescriptorsFromBlocks(
   blocks: readonly MappedBlock[],
   targetAxis?: 'P' | 'I' | 'C' | 'O',
   options?: ExtractDescriptorsOptions
@@ -348,13 +349,11 @@ function extractValidatedDescriptorsFromBlocks(
     // Règle d'exclusion stricte : ne jamais inclure les blocs NOT
     if (axisUpper === 'NOT') continue;
     if (targetAxis && axisUpper !== targetAxis) continue;
+    if (!isMappedBlockActive(block)) continue;
 
     if (requireParity && options?.activePico) {
       const axisKey = axisUpper.toLowerCase() as 'p' | 'i' | 'c' | 'o';
       if (options.activePico[axisKey] === false) continue;
-    }
-    if (requireParity && block.structuredAxis && block.structuredAxis.active === false) {
-      continue;
     }
 
     const excludedOnly = getCochraneExcludedOnlyDescriptors(block);

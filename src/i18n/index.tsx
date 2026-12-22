@@ -85,7 +85,6 @@ export interface TranslationDictionary {
     readonly addBtn: string;
     readonly noExplodeLabel: string;
     readonly majorTopicLabel: string;
-    readonly rebuildQueryBtn: string;
     readonly equationColumnTitle: string;
     readonly pubmedHitsLabel: string;
     readonly auditScoreLabel: string;
@@ -146,7 +145,7 @@ export interface TranslationDictionary {
     readonly editorialDecisionBadge: string;
     readonly editorialDecisionPanelTitle: string;
     readonly editorialDecisionPanelHint: string;
-    readonly ownerTagEditorial: string;
+    readonly editorialDecisionReadyHint: string;
     readonly ownerTagScreening: string;
     readonly axisActiveLabel: string;
     readonly axisDisabledLabel: string;
@@ -177,6 +176,7 @@ export interface TranslationDictionary {
     readonly editorialSuggestedPharmaChip: string;
     readonly attentionAutoPatchSectionLabel: string;
     readonly attentionScreeningSectionLabel: string;
+    readonly attentionInformativeSectionLabel: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -205,7 +205,6 @@ export interface TranslationDictionary {
     readonly pharmaSnapshotTraceIntlBadge: string;
     readonly pharmaSnapshotStaleWarning: string;
     readonly pharmaScopeHint: string;
-    readonly applyEditedQueryBtn: string;
     readonly pubmedCountStaleBadge: string;
     readonly pubmedRecountingBeforeStep3: string;
     readonly pubmedRecountRequiredForStep3: string;
@@ -770,7 +769,6 @@ export const frDictionary: TranslationDictionary = {
     addBtn: 'Ajouter',
     noExplodeLabel: 'Sans explosion (:NoExp)',
     majorTopicLabel: 'Sujet majeur ([Majr])',
-    rebuildQueryBtn: 'Recalculer les équations & Relancer PubMed',
     equationColumnTitle: 'Équations booléennes & Audit méthodologique',
     pubmedHitsLabel: 'Notices PubMed identifiées',
     auditScoreLabel: 'Statut PRESS',
@@ -848,7 +846,7 @@ export const frDictionary: TranslationDictionary = {
     editorialDecisionBadge: 'Affinage auto terminé · décision méthodologique requise',
     editorialDecisionPanelTitle: 'Décision méthodologique requise (étape 2 · cadrage PICO ou périmètre)',
     editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. périmètre des interventions, comparateurs, classes thérapeutiques ou critères de jugement) et ne sont pas modifiés automatiquement par l’IA.',
-    ownerTagEditorial: 'Arbitrage chercheur',
+    editorialDecisionReadyHint: 'Si le compromis actuel vous convient, votre équation est prête à être copiée ou sauvegardée.',
     ownerTagScreening: 'Dépouillement',
     axisActiveLabel: 'Actif',
     axisDisabledLabel: 'Désactivé',
@@ -880,6 +878,7 @@ export const frDictionary: TranslationDictionary = {
     editorialSuggestedPharmaChip: '+ {label} ({count} DCI)',
     attentionAutoPatchSectionLabel: 'Ajustements techniques suggérés',
     attentionScreeningSectionLabel: 'Points de vigilance au dépouillement',
+    attentionInformativeSectionLabel: 'Notes méthodologiques & traçabilité',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -908,7 +907,6 @@ export const frDictionary: TranslationDictionary = {
     pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + OMS ATC · {month}',
     pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
     pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
-    applyEditedQueryBtn: 'Recalculer le volume PubMed',
     pubmedCountStaleBadge: 'Volume à recalculer',
     pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
     pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
@@ -1481,7 +1479,6 @@ export const enDictionary: TranslationDictionary = {
     addBtn: 'Add',
     noExplodeLabel: 'No Explosion (:NoExp)',
     majorTopicLabel: 'Major Topic ([Majr])',
-    rebuildQueryBtn: 'Rebuild Equations & Rerun PubMed',
     equationColumnTitle: 'Boolean Queries & Methodological Audit',
     pubmedHitsLabel: 'PubMed records retrieved',
     auditScoreLabel: 'PRESS Status',
@@ -1559,7 +1556,7 @@ export const enDictionary: TranslationDictionary = {
     editorialDecisionBadge: 'Auto-refinement complete · methodological decision required',
     editorialDecisionPanelTitle: 'Methodological decision required (Step 2 · PICO scope or criteria)',
     editorialDecisionPanelHint: "These choices belong to the researcher's scientific scope (e.g. intervention, comparator, drug class, or outcome boundaries) and are not modified automatically by AI.",
-    ownerTagEditorial: 'Researcher decision',
+    editorialDecisionReadyHint: 'If the current trade-off suits your review, your query is ready to be copied or saved.',
     ownerTagScreening: 'Screening',
     axisActiveLabel: 'Active',
     axisDisabledLabel: 'Disabled',
@@ -1591,6 +1588,7 @@ export const enDictionary: TranslationDictionary = {
     editorialSuggestedPharmaChip: '+ {label} ({count} INNs)',
     attentionAutoPatchSectionLabel: 'Suggested technical adjustments',
     attentionScreeningSectionLabel: 'Screening-stage watchpoints',
+    attentionInformativeSectionLabel: 'Methodological notes & traceability',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',
@@ -1619,7 +1617,6 @@ export const enDictionary: TranslationDictionary = {
     pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + WHO ATC · {month}',
     pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
     pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
-    applyEditedQueryBtn: 'Recalculate PubMed volume',
     pubmedCountStaleBadge: 'Count out of date',
     pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
     pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',
