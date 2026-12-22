@@ -66,6 +66,7 @@ import {
   sanitizePicoConcept,
   stripInlineExclusionClauses,
   inferDeterministicAxisQualification,
+  isComparatorDeactivationRecommendationText,
   isOutcomeDeactivationRecommendationText,
   stripIatrogenicTermsFromOutcome
 } from './localAiService';
@@ -651,6 +652,29 @@ export function canShowDeactivateOutcomeEditorialShortcut(params: {
     return false;
   }
   return params.editorialDecisionTexts.some((txt) => isOutcomeDeactivationRecommendationText(txt));
+}
+
+/**
+ * Détermine de façon déterministe si le raccourci « Désactiver l'axe C pour tester »
+ * doit être affiché dans l'encart ambre « Décision méthodologique requise ».
+ */
+export function canShowDeactivateComparatorEditorialShortcut(params: {
+  readonly blocks: readonly MappedBlock[];
+  readonly editorialDecisionTexts: readonly string[];
+}): boolean {
+  const cBlock = params.blocks.find((b) => b.picoType === 'C');
+  if (!cBlock || !isMappedBlockActive(cBlock)) {
+    return false;
+  }
+  const activePositiveCount = params.blocks.filter(
+    (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+  ).length;
+  if (activePositiveCount <= 1) {
+    return false;
+  }
+  return params.editorialDecisionTexts.some((txt) =>
+    isComparatorDeactivationRecommendationText(txt)
+  );
 }
 
 /**
@@ -2353,11 +2377,29 @@ const EDITORIAL_PHARMA_MENTION_RE =
  */
 export function isLikelyPharmaAxisBlock(block: MappedBlock | undefined): boolean {
   if (!block) return false;
-  if (block.isPharmacologicalSubstance) return true;
-  if (block.axisRole === 'therapeutic_class' || block.axisRole === 'drug_inn_list') {
+  if (getGenericPlaceholderDescriptorIds(block).length > 0) {
     return true;
   }
-  if (getGenericPlaceholderDescriptorIds(block).length > 0) {
+
+  // Priorité absolue aux Tree Numbers officiels NLM : si tous les descripteurs MeSH résolus
+  // du bloc possèdent des Tree Numbers non vides et qu'AUCUN n'appartient à la branche D
+  // (Chemicals and Drugs), le bloc est non pharmacologique (ex. E01 Ultrasonography, E04 chirurgie,
+  // F04 psychothérapie), indépendamment du `kind` LLM ou de la regex textuelle.
+  const resolvedMeshDescriptors = (block.descriptors || []).filter(
+    (d) => Boolean(d.meshId && !d.meshId.startsWith('Concept-') && d.meshId !== 'Custom')
+  );
+  if (
+    resolvedMeshDescriptors.length > 0 &&
+    resolvedMeshDescriptors.every((d) => (d.treeNumbers?.length ?? 0) > 0)
+  ) {
+    const hasBranchD = resolvedMeshDescriptors.some((d) =>
+      (d.treeNumbers ?? []).some((tn) => /^D\d/i.test(tn.trim()))
+    );
+    return hasBranchD;
+  }
+
+  if (block.isPharmacologicalSubstance) return true;
+  if (block.axisRole === 'therapeutic_class' || block.axisRole === 'drug_inn_list') {
     return true;
   }
   if (

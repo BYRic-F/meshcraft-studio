@@ -23,7 +23,9 @@ import {
 import {
   buildQuerySyntax,
   buildEffectivePipelineSettings,
+  canShowDeactivateComparatorEditorialShortcut,
   canShowDeactivateOutcomeEditorialShortcut,
+  isLikelyPharmaAxisBlock,
   isMappedBlockActive,
   isPubMedCountStaleForResult,
   recompileBlockMutation,
@@ -882,6 +884,14 @@ export default function EquationOutput({
       }),
     [editableBlocks, editorialDecisionItems]
   );
+  const showDisableComparatorShortcut = useMemo(
+    () =>
+      canShowDeactivateComparatorEditorialShortcut({
+        blocks: editableBlocks,
+        editorialDecisionTexts: editorialDecisionItems
+      }),
+    [editableBlocks, editorialDecisionItems]
+  );
   const activePositiveBlockCount = editableBlocks.filter(
     (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
   ).length;
@@ -1717,9 +1727,16 @@ export default function EquationOutput({
                       </div>
                     )}
 
-                  {/* Sélecteur local bilingue de classes thérapeutiques BDPM/ATC (axes I et C uniquement) */}
+                  {/* Sélecteur local bilingue de classes thérapeutiques BDPM/ATC (mis en avant uniquement si axe pharmacologique ou tiroir/picker ouvert) */}
                   {(block.picoType === 'I' || block.picoType === 'C') && (() => {
                     const isPickerOpen = Boolean(openPharmaClassPickerByBlock[bIdx]);
+                    const hasOpenPharmaContext =
+                      isLikelyPharmaAxisBlock(block) ||
+                      (effectivePharmaMatchesByBlock[bIdx]?.length ?? 0) > 0 ||
+                      (effectiveExcludedSuperclassesByBlock[bIdx]?.length ?? 0) > 0;
+                    if (!hasOpenPharmaContext && !isPickerOpen) {
+                      return null;
+                    }
                     const searchQuery = pharmaClassQueryByBlock[bIdx] || '';
                     const searchResults = pharmaClassResultsByBlock[bIdx] || [];
                     const genericIds = getGenericPlaceholderDescriptorIds(block);
@@ -1964,6 +1981,25 @@ export default function EquationOutput({
                         </div>
                       );
                     })()}
+
+                  {/* Lien discret en bas de carte pour les axes I/C non pharmacologiques (comparaisons mixtes) */}
+                  {(block.picoType === 'I' || block.picoType === 'C') &&
+                    !openPharmaClassPickerByBlock[bIdx] &&
+                    !isLikelyPharmaAxisBlock(block) &&
+                    (effectivePharmaMatchesByBlock[bIdx]?.length ?? 0) === 0 &&
+                    (effectiveExcludedSuperclassesByBlock[bIdx]?.length ?? 0) === 0 && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => handleTogglePharmaClassPicker(bIdx)}
+                          className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <Pill className="w-3 h-3 shrink-0" />
+                          <span>{t.step2.addPharmaClassBtn}</span>
+                        </button>
+                      </div>
+                    )}
                 </div>
               );
             })}
@@ -2809,6 +2845,7 @@ export default function EquationOutput({
                         verifiedRemovableConcepts.length > 0 ||
                         showAddPharmaClassShortcut ||
                         showDisableOutcomeShortcut ||
+                        showDisableComparatorShortcut ||
                         onBackToStep1) && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           {activeIBlockIdx >= 0 &&
@@ -2870,6 +2907,17 @@ export default function EquationOutput({
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
                             >
                               <span>{t.step2.editorialShortcutDisableOutcomeBtn}</span>
+                            </button>
+                          )}
+
+                          {showDisableComparatorShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={() => handleToggleAxisActive('C', false)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <span>{t.step2.editorialShortcutDisableComparatorBtn}</span>
                             </button>
                           )}
 

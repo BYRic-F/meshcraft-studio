@@ -153,6 +153,7 @@ export interface TranslationDictionary {
     readonly axisExcludedFromQueryBadge: string;
     readonly axisCannotDisableLastTooltip: string;
     readonly editorialShortcutDisableOutcomeBtn: string;
+    readonly editorialShortcutDisableComparatorBtn: string;
     readonly editorialShortcutEditPicoBtn: string;
     readonly editorialShortcutAddPharmaClassBtn: string;
     readonly removeDescriptorTooltip: string;
@@ -845,8 +846,8 @@ export const frDictionary: TranslationDictionary = {
     patchNoChangesCompliantNotice: 'Aucun ajustement automatique supplémentaire applicable.',
     patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
     editorialDecisionBadge: 'Affinage auto terminé · décision méthodologique requise',
-    editorialDecisionPanelTitle: 'Décision méthodologique requise (étape 2 · sélection de classes ou critères)',
-    editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. sélection de classes thérapeutiques / tiroirs BDPM ou ajustement PICO) et ne sont pas modifiés automatiquement par l’IA.',
+    editorialDecisionPanelTitle: 'Décision méthodologique requise (étape 2 · cadrage PICO ou périmètre)',
+    editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. périmètre des interventions, comparateurs, classes thérapeutiques ou critères de jugement) et ne sont pas modifiés automatiquement par l’IA.',
     ownerTagEditorial: 'Arbitrage chercheur',
     ownerTagScreening: 'Dépouillement',
     axisActiveLabel: 'Actif',
@@ -854,6 +855,7 @@ export const frDictionary: TranslationDictionary = {
     axisExcludedFromQueryBadge: 'Exclu de l’équation',
     axisCannotDisableLastTooltip: 'Impossible de désactiver le dernier axe clinique actif.',
     editorialShortcutDisableOutcomeBtn: 'Désactiver l’axe O pour tester',
+    editorialShortcutDisableComparatorBtn: 'Désactiver l’axe C pour tester',
     editorialShortcutEditPicoBtn: 'Modifier le PICO (Étape 1)',
     editorialShortcutAddPharmaClassBtn: '+ Ajouter une classe thérapeutique (BDPM/ATC)',
     removeDescriptorTooltip: 'Retirer ce descripteur de l’axe',
@@ -1555,8 +1557,8 @@ export const enDictionary: TranslationDictionary = {
     patchNoChangesCompliantNotice: 'No additional automatic adjustment applicable.',
     patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
     editorialDecisionBadge: 'Auto-refinement complete · methodological decision required',
-    editorialDecisionPanelTitle: 'Methodological decision required (Step 2 · class or criteria selection)',
-    editorialDecisionPanelHint: 'These decisions belong to the researcher’s protocol scope (e.g. therapeutic class selection / BDPM drawers or PICO scope) and are not altered automatically by AI.',
+    editorialDecisionPanelTitle: 'Methodological decision required (Step 2 · PICO scope or criteria)',
+    editorialDecisionPanelHint: "These choices belong to the researcher's scientific scope (e.g. intervention, comparator, drug class, or outcome boundaries) and are not modified automatically by AI.",
     ownerTagEditorial: 'Researcher decision',
     ownerTagScreening: 'Screening',
     axisActiveLabel: 'Active',
@@ -1564,6 +1566,7 @@ export const enDictionary: TranslationDictionary = {
     axisExcludedFromQueryBadge: 'Excluded from query',
     axisCannotDisableLastTooltip: 'Cannot disable the last active clinical axis.',
     editorialShortcutDisableOutcomeBtn: 'Disable axis O to test',
+    editorialShortcutDisableComparatorBtn: 'Disable C axis to test',
     editorialShortcutEditPicoBtn: 'Edit PICO (Step 1)',
     editorialShortcutAddPharmaClassBtn: '+ Add therapeutic class (BDPM/ATC)',
     removeDescriptorTooltip: 'Remove this descriptor from axis',

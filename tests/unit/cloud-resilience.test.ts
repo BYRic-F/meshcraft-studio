@@ -245,7 +245,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
     it('OpenAI reasoning (429 + 503 -> 200) : cascade de fallback reasoning -> premier secours avec retries 503 et zéro temperature', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const firstFallback = getRoleModelConfig('audit_press').fallbacks[0];
+      const firstFallback = getRoleModelConfig('extract_pico').fallbacks[0];
       saveAiConfig({
         provider: 'openai',
         apiKey: 'sk-test-openai-reasoning',

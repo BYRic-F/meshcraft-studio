@@ -1949,6 +1949,21 @@ export function isOutcomeDeactivationRecommendationText(text: string): boolean {
   );
 }
 
+const COMPARATOR_DEACTIVATION_MENTION_RE =
+  /(?:d[ée]sactiv(?:er|ation)|retir(?:er|ait)|supprim(?:er|ession)|enlev(?:er|ement)|omettre|omission|sans\s+(?:l['’]\s*)?|without\s+(?:the\s+)?|deactivat(?:e|ing|ion)|remov(?:e|ing|al)\s+(?:of\s+)?|drop(?:ping)?\s+(?:the\s+)?|test(?:er)?\s+une\s+version\s+sans\s+(?:l['’]\s*)?|test(?:ing)?\s+(?:a\s+)?(?:query|version)\s+without\s+(?:the\s+)?)(?:[a-zàâäéèêëîïôöùûü'’\s-]{0,28})?\b(?:axe\s+c(?:\s*\(comparateur\))?|axe\s+comparateur|bloc\s+c|axis\s+c|comparator\s+(?:axis|block)|comparateur|comparator)\b/i;
+
+const COMPARATOR_AXIS_BEFORE_DEACTIVATE_RE =
+  /\b(?:axe\s+c|axe\s+comparateur|bloc\s+c|axis\s+c|comparator\s+(?:axis|block)|comparateur|comparator)\b(?:[^.;!\n]{0,45})\b(?:d[ée]sactiv\w*|retir\w*|supprim\w*|enlev\w*|deactivat\w*|remov\w*|drop\w*|hors\s+[ée]quation)/i;
+
+export function isComparatorDeactivationRecommendationText(text: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  return (
+    COMPARATOR_DEACTIVATION_MENTION_RE.test(clean) ||
+    COMPARATOR_AXIS_BEFORE_DEACTIVATE_RE.test(clean)
+  );
+}
+
 /**
  * Garde déterministe post-audit : au-delà du seuil de 2 500 notices, l'Affineur est bloqué
  * par garde-fou sur `deactivate_axis('O')`. Toute observation ou recommandation taguée
@@ -2208,9 +2223,13 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
   }
 
   const auditRoleConfig = getRoleModelConfig('audit_press');
+  const explicitAuditOverride =
+    config.reasoningModel && config.reasoningModel !== DEFAULT_REASONING_MODEL
+      ? config.reasoningModel
+      : undefined;
   const { primary: primaryModel, fallbacks: auditFallbacks } = buildRoleModelCascade(
     'audit_press',
-    config.reasoningModel
+    explicitAuditOverride
   );
   let structuredResult: OpenAiStructuredResult<{
     observations?: unknown[];
@@ -2230,7 +2249,7 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
         reasoningEffort: auditRoleConfig.reasoningEffort,
         maxCompletionTokens: auditRoleConfig.maxCompletionTokens,
         timeoutMs: auditRoleConfig.timeoutMs,
-        promptCacheKey: 'meshcraft:audit:v1'
+        promptCacheKey: 'meshcraft:audit:v2'
       },
       (raw) =>
         extractJsonFromLlmResponse<{
@@ -2707,9 +2726,13 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
   }
 
   const patchRoleConfig = getRoleModelConfig('patch_ast');
+  const explicitPatchOverride =
+    config.reasoningModel && config.reasoningModel !== DEFAULT_REASONING_MODEL
+      ? config.reasoningModel
+      : undefined;
   const { primary: primaryModel, fallbacks: patchFallbacks } = buildRoleModelCascade(
     'patch_ast',
-    config.reasoningModel
+    explicitPatchOverride
   );
   let structuredResult: OpenAiStructuredResult<{
     rationaleFr?: unknown;
