@@ -35,6 +35,7 @@ import {
   getGenericPlaceholderDescriptorIds,
   removeDescriptorOrGroupFromBlock,
   resolveVerifiedRemovableConcepts,
+  shouldShowAddPharmaClassShortcut,
   toggleDescriptorQualifierOnBlock,
   getActivePharmaExpansionForClass,
   getSiblingCoveredInnTermsForClass,
@@ -888,11 +889,6 @@ export default function EquationOutput({
     (b) => b.picoType === 'I' && isMappedBlockActive(b)
   );
   const activeIBlock = activeIBlockIdx >= 0 ? editableBlocks[activeIBlockIdx] : undefined;
-  const showAddPharmaClassShortcut =
-    activeIBlockIdx >= 0 &&
-    ((effectivePharmaMatchesByBlock[activeIBlockIdx]?.length ?? 0) === 0 ||
-      (effectiveExcludedSuperclassesByBlock[activeIBlockIdx]?.length ?? 0) > 0 ||
-      getGenericPlaceholderDescriptorIds(editableBlocks[activeIBlockIdx]).length > 0);
 
   const verifiedRemovableConcepts = useMemo(
     () => resolveVerifiedRemovableConcepts(editableBlocks, critiqueSuggestedRemovableProp, 3),
@@ -920,6 +916,18 @@ export default function EquationOutput({
     critiqueSuggestedPharmaHintsProp && critiqueSuggestedPharmaHintsProp.length > 0 && activeIBlock
       ? verifiedSuggestedPharmaClasses
       : [];
+
+  const showAddPharmaClassShortcut = shouldShowAddPharmaClassShortcut({
+    activeIBlock,
+    verifiedPharmaHintsCount: effectiveVerifiedPharmaSuggestions.length,
+    excludedSuperclassesCount:
+      activeIBlockIdx >= 0
+        ? (effectiveExcludedSuperclassesByBlock[activeIBlockIdx]?.length ?? 0)
+        : 0,
+    pharmaMatchesCount:
+      activeIBlockIdx >= 0 ? (effectivePharmaMatchesByBlock[activeIBlockIdx]?.length ?? 0) : 0,
+    editorialDecisionTexts: editorialDecisionItems
+  });
 
   const compiledFromBlocksPubMed = useMemo(
     () =>

@@ -2318,11 +2318,16 @@ export function toggleDescriptorOptionOnBlock(
   };
 }
 
-export const GENERIC_PLACEHOLDER_MESH_IDS = new Set<string>(['D004364']);
+export const GENERIC_PLACEHOLDER_MESH_IDS = new Set<string>([
+  'D004364', // Pharmaceutical Preparations
+  'D011307', // Prescription Drugs
+  'D009585' // Nonprescription Drugs
+]);
 
 /**
  * Retourne les identifiants MeSH des descripteurs génériques de remplissage présents sur un bloc
- * (ex. `D004364` *Pharmaceutical Preparations*) éligibles au remplacement lors de l'ajout d'une classe BDPM/ATC.
+ * (ex. `D004364` *Pharmaceutical Preparations*, `D011307` *Prescription Drugs*, `D009585` *Nonprescription Drugs*)
+ * éligibles au remplacement lors de l'ajout d'une classe BDPM/ATC.
  */
 export function getGenericPlaceholderDescriptorIds(block: MappedBlock): string[] {
   const out: string[] = [];
@@ -2333,6 +2338,79 @@ export function getGenericPlaceholderDescriptorIds(block: MappedBlock): string[]
     }
   }
   return out;
+}
+
+const LIKELY_PHARMA_AXIS_TEXT_RE =
+  /\b(?:m[ée]dicaments?|pharmacoth[ée]rap\w*|pharmacolog\w*|chimioth[ée]rap\w*|antibioth[ée]rap\w*|antihypertens\w*|antipsychot\w*|antid[ée]press\w*|anticoagul\w*|antiagr[ée]g\w*|antalg\w*|analg[ée]s\w*|statin\w*|cortico[ïi]d\w*|inhibiteurs?|antagonistes?|agonistes?|bloqueurs?|drugs?|medications?|pharmaceuticals?|pharmacotherapy|chemotherapy|antibiotics?)\b/i;
+
+const EDITORIAL_PHARMA_MENTION_RE =
+  /\b(?:classes?\s+th[ée]rapeutiques?|classes?\s+m[ée]dicamenteuses?|dci|substances?\s+actives?|mol[ée]cules?|m[ée]dicaments?|drug\s+class(?:es)?|therapeutic\s+class(?:es)?|inn|pharmacolog\w*)\b/i;
+
+/**
+ * Détermine si un bloc (généralement l'axe `I`) porte un signal pharmacologique réel
+ * (Tree Number NLM `D*`, rôle/kind médicamenteux ou signal lexical pharmacologique explicite),
+ * afin de ne pas traiter une chirurgie, psychothérapie, rééducation ou imagerie comme un axe médicament.
+ */
+export function isLikelyPharmaAxisBlock(block: MappedBlock | undefined): boolean {
+  if (!block) return false;
+  if (block.isPharmacologicalSubstance) return true;
+  if (block.axisRole === 'therapeutic_class' || block.axisRole === 'drug_inn_list') {
+    return true;
+  }
+  if (getGenericPlaceholderDescriptorIds(block).length > 0) {
+    return true;
+  }
+  if (
+    (block.descriptors || []).some((d) =>
+      (d.treeNumbers ?? []).some((tn) => /^D\d/i.test(tn.trim()))
+    )
+  ) {
+    return true;
+  }
+  if (
+    block.structuredAxis?.groups.some(
+      (g) => !g.excludedByCochraneDefault && (g.kind === 'drug_class' || g.kind === 'drug_inn')
+    )
+  ) {
+    return true;
+  }
+  const textSample = `${block.originalText || ''} ${block.descriptor || ''}`.trim();
+  return textSample.length > 0 && LIKELY_PHARMA_AXIS_TEXT_RE.test(textSample);
+}
+
+/**
+ * Détermine si le raccourci `+ Ajouter une classe thérapeutique (BDPM/ATC)` doit être affiché
+ * dans l'encart ambre « Décision méthodologique requise ».
+ * Ne se déclenche JAMAIS uniquement parce que `pharmaMatches.length === 0` (évite tout faux positif
+ * sur les questions chirurgicales, psychothérapeutiques, rééducatives ou diagnostiques).
+ */
+export function shouldShowAddPharmaClassShortcut(params: {
+  readonly activeIBlock?: MappedBlock;
+  readonly verifiedPharmaHintsCount?: number;
+  readonly excludedSuperclassesCount?: number;
+  readonly pharmaMatchesCount?: number;
+  readonly editorialDecisionTexts?: readonly string[];
+}): boolean {
+  const { activeIBlock } = params;
+  if (!activeIBlock || !isMappedBlockActive(activeIBlock)) {
+    return false;
+  }
+  if ((params.verifiedPharmaHintsCount ?? 0) > 0) {
+    return true;
+  }
+  if ((params.excludedSuperclassesCount ?? 0) > 0) {
+    return true;
+  }
+  if (getGenericPlaceholderDescriptorIds(activeIBlock).length > 0) {
+    return true;
+  }
+  if (
+    (params.pharmaMatchesCount ?? 0) > 0 &&
+    (params.editorialDecisionTexts ?? []).some((txt) => EDITORIAL_PHARMA_MENTION_RE.test(txt))
+  ) {
+    return true;
+  }
+  return isLikelyPharmaAxisBlock(activeIBlock);
 }
 
 function cloneBlockDescriptorMetadataMap(block: MappedBlock): Map<string, MeshDescriptorItem> {

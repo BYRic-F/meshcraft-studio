@@ -1792,7 +1792,17 @@ const INPUT_TERM_NOISE_WORDS = new Set<string>([
   'major', 'minor', 'recurrent', 'refractory', 'valvular', 'nonvalvular', 'randomise',
   'randomises', 'randomisee', 'randomisees', 'randomized', 'clinical', 'clinicale',
   'utilise', 'utilises', 'utilisee', 'utilisees',
-  'commercialise', 'commercialises', 'commercialisee', 'commercialisees'
+  'commercialise', 'commercialises', 'commercialisee', 'commercialisees',
+  'prescrit', 'prescrits', 'prescrite', 'prescrites',
+  'disponible', 'disponibles',
+  'recommande', 'recommandes', 'recommandee', 'recommandees',
+  'administre', 'administres', 'administree', 'administrees',
+  'dispense', 'dispenses', 'dispensee', 'dispensees',
+  'rembourse', 'rembourses', 'remboursee', 'remboursees',
+  'presentant', 'beneficiant', 'recevant', 'souffrant',
+  'atteint', 'atteints', 'atteinte', 'atteintes',
+  'expose', 'exposes', 'exposee', 'exposees',
+  'actuellement', 'couramment', 'frequemment'
 ]);
 
 const INN_OR_COGNATE_SUFFIX_RE = /(?:ine|ines|ol|ols|ide|ides|ate|ates|mab|mabs|mabe|mabes|nib|nibs|tinib|tinibs|tinibe|tinibes|vir|virs|stat|stats|pril|prils|prile|priles|sartan|sartans|sartane|sartanes|statin|statins|statine|statines|xaban|xabans|xabane|xabanes|gatran|gatrans|gatrane|gatranes|dipine|zine|mycine|cilline|prazole|prazoles|prazol|prazols|gliptine|gliptines|gliptin|gliptins|gliflozin|gliflozins|gliflozine|gliflozines|glutide|lukast|triptan|coxib|pamine)$/i;

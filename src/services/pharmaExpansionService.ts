@@ -1388,6 +1388,56 @@ const PHARMA_HINT_GENERIC_STOPWORDS = new Set<string>([
   'recepteurs',
   'receptor',
   'receptors',
+  'derivative',
+  'derivatives',
+  'derive',
+  'derives',
+  'compound',
+  'compounds',
+  'compose',
+  'composes',
+  'analog',
+  'analogs',
+  'analogue',
+  'analogues',
+  'substitute',
+  'substitutes',
+  'substitut',
+  'substituts',
+  'therapeutics',
+  'therapies',
+  'stimulant',
+  'stimulants',
+  'depressant',
+  'depressants',
+  'releaser',
+  'releasers',
+  'sensitizer',
+  'sensitizers',
+  'supplement',
+  'supplements',
+  'oral',
+  'oraux',
+  'orales',
+  'topical',
+  'topiques',
+  'systemic',
+  'systemiques',
+  'selective',
+  'selectifs',
+  'selectives',
+  'direct',
+  'directs',
+  'directes',
+  'central',
+  'centraux',
+  'peripheral',
+  'peripheriques',
+  'acting',
+  'channel',
+  'canaux',
+  'pump',
+  'pompe',
   'classe',
   'classes',
   'class',
@@ -1533,7 +1583,15 @@ export function resolveVerifiedPharmaHints(
     const hintFolded = foldPharmaText(rawHint);
     if (hintFolded.length < 2) continue;
 
-    const candidates = searchPharmaClassesSync(rawHint, 5, effectiveArtifact);
+    let candidates = searchPharmaClassesSync(rawHint, 5, effectiveArtifact);
+    if (candidates.length === 0) {
+      const discriminantTokens = hintFolded
+        .split(' ')
+        .filter((t) => t.length >= 2 && !PHARMA_HINT_GENERIC_STOPWORDS.has(t));
+      if (discriminantTokens.length > 0) {
+        candidates = searchPharmaClassesSync(discriminantTokens.join(' '), 5, effectiveArtifact);
+      }
+    }
     for (const candidate of candidates) {
       const dedupKey = (
         candidate.meshUi || (candidate.atc4Key ? `ATC4:${candidate.atc4Key}` : '')
