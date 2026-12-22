@@ -1467,9 +1467,10 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
    - TAXONOMIE OBLIGATOIRE DU PROPRIÉTAIRE DE RÉSOLUTION (\`resolutionOwner\`) POUR CHAQUE OBSERVATION ET CHAQUE RECOMMANDATION :
      * \`"auto_patchable"\` : défaut structurel ou terminologique corrigeable directement par les 7 opérations AST de l'Affineur (\`add_group\`, \`add_synonyms\`, \`remove_synonyms\`, \`update_broader_root\`, \`set_axis_operator\`, \`remove_group\`, \`deactivate_axis\`).
      * \`"user_editorial_decision"\` : choix de périmètre scientifique/clinique hors portée de l'Affineur (ex. définir a priori la liste de classes thérapeutiques ou de substances actives sur un axe I générique via l'Étape 2 / tiroirs BDPM, ou arbitrer entre sensibilité large et spécificité stricte).
+     * SEUIL DE DÉSACTIVATION DE L'AXE O (2 500 notices) : l'Affineur n'est autorisé à exécuter \`deactivate_axis("O")\` QUE lorsque le volume PubMed est strictement inférieur à 2 500 notices. Dès que le volume PubMed est >= 2 500 notices, toute observation ou recommandation suggérant de désactiver, retirer ou tester une version sans l'axe O DOIT impérativement être classée en \`resolutionOwner: "user_editorial_decision"\` (JAMAIS en \`"auto_patchable"\`).
      * \`"screening_stage"\` : critère relevant du dépouillement titre/résumé ou texte intégral (pays / commercialisation en France, contexte de soins primaires, tranches d'âge/population, filtres méthodologiques).
      * \`"none"\` : constat positif (\`severity: "ok"\`), confirmation ou note purement informative sans action attendue.
-   - INTERDICTION EN RÉ-AUDIT : ne requalifie JAMAIS un constat \`user_editorial_decision\`, une opération précédemment bloquée par garde-fou ou un terme élagué par subsomption comme un « warning antérieur non résolu » ; conserve-le sobrement comme un arbitrage chercheur en attente (\`resolutionOwner: "user_editorial_decision"\`).
+   - INTERDICTION EN RÉ-AUDIT & PHRASING DES ARBITRAGES OUVERTS : ne requalifie JAMAIS un constat \`user_editorial_decision\`, une opération précédemment bloquée par garde-fou ou un terme élagué par subsomption comme un « warning antérieur non résolu » / « Le warning antérieur … reste non résolu » / « The previous warning … remains unresolved » ; utilise exclusivement une formulation neutre d'arbitrage ouvert (ex. « Arbitrage éditorial toujours ouvert… ») avec \`resolutionOwner: "user_editorial_decision"\`.
 
 7. INTERDICTION STRICTE D'HALLUCINER DES DESCRIPTEURS [Mesh] (Conformité NLM / HeTOP) :
    - Ne cite et ne recommande JAMAIS une chaîne '...'[Mesh] ou "..."[Mesh] comme descripteur NLM existant à ajouter si elle ne figure PAS dans la liste des descripteurs MeSH validés fournis dans le contexte, ou si le terme figure dans les échecs de résolution (0 résultat NLM).
@@ -1906,6 +1907,76 @@ export function reconcileAuditWithQuery(
   };
 }
 
+const OUTCOME_DEACTIVATION_MENTION_RE =
+  /(?:d[ée]sactiv(?:er|ation)|retir(?:er|ait)|supprim(?:er|ession)|enlev(?:er|ement)|omettre|omission|sans\s+(?:l['’]\s*)?|without\s+(?:the\s+)?|deactivat(?:e|ing|ion)|remov(?:e|ing|al)\s+(?:of\s+)?|drop(?:ping)?\s+(?:the\s+)?|test(?:er)?\s+une\s+version\s+sans\s+(?:l['’]\s*)?|test(?:ing)?\s+(?:a\s+)?(?:query|version)\s+without\s+(?:the\s+)?)(?:[a-zàâäéèêëîïôöùûü'’\s-]{0,28})?\b(?:axe\s+o|bloc\s+o|axis\s+o|outcome\s+(?:axis|block)|crit[èe]re(?:s)?\s+de\s+jugement|\bo\b(?:\s*\(outcome\))?)/i;
+
+const OUTCOME_AXIS_BEFORE_DEACTIVATE_RE =
+  /\b(?:axe\s+o|bloc\s+o|axis\s+o|outcome\s+(?:axis|block)|crit[èe]re(?:s)?\s+de\s+jugement)\b(?:[^.;!\n]{0,45})\b(?:d[ée]sactiv\w*|retir\w*|supprim\w*|enlev\w*|deactivat\w*|remov\w*|drop\w*|hors\s+[ée]quation)/i;
+
+export function isOutcomeDeactivationRecommendationText(text: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return false;
+  return (
+    OUTCOME_DEACTIVATION_MENTION_RE.test(clean) ||
+    OUTCOME_AXIS_BEFORE_DEACTIVATE_RE.test(clean)
+  );
+}
+
+/**
+ * Garde déterministe post-audit : au-delà du seuil de 2 500 notices, l'Affineur est bloqué
+ * par garde-fou sur `deactivate_axis('O')`. Toute observation ou recommandation taguée
+ * `auto_patchable` qui suggère de désactiver/retirer l'axe O est reclassée en
+ * `user_editorial_decision` afin d'éviter un appel LLM d'affinage garanti no-op.
+ */
+export function enforceAuditResolutionOwnerGuardrails(
+  audit: {
+    readonly observations: readonly AuditObservationItem[];
+    readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
+  },
+  articleCount: number
+): {
+  readonly observations: AuditObservationItem[];
+  readonly structuredRecommendations?: StructuredAuditRecommendation[];
+} {
+  if (!Number.isFinite(articleCount) || articleCount < 2500) {
+    return {
+      observations: [...audit.observations],
+      ...(audit.structuredRecommendations !== undefined
+        ? { structuredRecommendations: [...audit.structuredRecommendations] }
+        : {})
+    };
+  }
+
+  const nextObservations = audit.observations.map((obs) => {
+    if (
+      obs.resolutionOwner === 'auto_patchable' &&
+      isOutcomeDeactivationRecommendationText(obs.text)
+    ) {
+      return { ...obs, resolutionOwner: 'user_editorial_decision' as const };
+    }
+    return obs;
+  });
+
+  const nextStructuredRecommendations = audit.structuredRecommendations
+    ? audit.structuredRecommendations.map((rec) => {
+        if (
+          rec.resolutionOwner === 'auto_patchable' &&
+          isOutcomeDeactivationRecommendationText(rec.text)
+        ) {
+          return { ...rec, resolutionOwner: 'user_editorial_decision' as const };
+        }
+        return rec;
+      })
+    : undefined;
+
+  return {
+    observations: nextObservations,
+    ...(nextStructuredRecommendations !== undefined
+      ? { structuredRecommendations: nextStructuredRecommendations }
+      : {})
+  };
+}
+
 /**
  * AGENT D'AUDIT MÉTHODOLOGIQUE : Évaluation qualitative selon PRESS 2015, PRISMA-S et Cochrane Handbook
  */
@@ -2016,7 +2087,7 @@ ${postCommitBlock}${cumulativeHistoryBlock}${
 - Ne reproche JAMAIS l'absence littérale d'un terme absorbé par subsomption de troncature (listé dans \`prunedBySubsumption\` ou \`subsumedTerms\`) ni la fusion d'un groupe sur le même descripteur MeSH.
 - Vérifie en priorité si les warnings précédents ont été corrigés.
 - Ne signale en "warning" QUE d'éventuels warnings précédents non résolus ou une régression réelle introduite par l'affinage (ex. perte d'un concept ou DCI présent précédemment, chute brutale de sensibilité).
-- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (y compris lors d'un tour antérieur listé dans l'historique cumulé). Ne requalifie JAMAIS un constat \`user_editorial_decision\` ni un terme élagué par subsomption comme un « warning antérieur non résolu » : laisse les décisions éditoriales en \`resolutionOwner: "user_editorial_decision"\` et les remarques générales de dépouillement en \`severity: "info"\` + \`resolutionOwner: "screening_stage"\`.
+- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (y compris lors d'un tour antérieur listé dans l'historique cumulé). Ne formule JAMAIS un constat \`user_editorial_decision\` ni un terme élagué par subsomption comme « Le warning antérieur … reste non résolu » ou « The previous warning … remains unresolved » : utilise une formulation neutre d'arbitrage ouvert (ex. « Arbitrage éditorial toujours ouvert… ») avec \`resolutionOwner: "user_editorial_decision"\`, et classe les remarques générales de dépouillement en \`severity: "info"\` + \`resolutionOwner: "screening_stage"\`.
 `
       : '';
 
@@ -2191,12 +2262,22 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     typeof obs === 'string' ? { severity: 'info', text: obs } : obs
   );
 
+  const guarded = enforceAuditResolutionOwnerGuardrails(
+    {
+      observations: reconciledObservations,
+      ...(reconciled.structuredRecommendations && reconciled.structuredRecommendations.length > 0
+        ? { structuredRecommendations: reconciled.structuredRecommendations }
+        : {})
+    },
+    articleCount
+  );
+
   return {
     score: 0,
-    observations: reconciledObservations,
+    observations: guarded.observations,
     recommendations: reconciled.recommendations,
-    ...(reconciled.structuredRecommendations && reconciled.structuredRecommendations.length > 0
-      ? { structuredRecommendations: reconciled.structuredRecommendations }
+    ...(guarded.structuredRecommendations && guarded.structuredRecommendations.length > 0
+      ? { structuredRecommendations: guarded.structuredRecommendations }
       : {}),
     source: 'openai',
     evaluatorModel: structuredResult.modelUsed

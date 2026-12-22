@@ -1969,8 +1969,8 @@ export default function EquationOutput({
                         </div>
 
                         {preview.appliedOps.length === 0 ? (
-                          <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <div className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                            <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             <span>
                               {preview.rejectedOps.length > 0 ||
                               (pendingRefinement.droppedMalformedOps?.length ?? 0) > 0
