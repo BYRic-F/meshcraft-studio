@@ -143,6 +143,11 @@ export interface TranslationDictionary {
     readonly patchNoAppliedOpsNotice: string;
     readonly patchNoChangesCompliantNotice: string;
     readonly patchStabilizedBadge: string;
+    readonly editorialDecisionBadge: string;
+    readonly editorialDecisionPanelTitle: string;
+    readonly editorialDecisionPanelHint: string;
+    readonly ownerTagEditorial: string;
+    readonly ownerTagScreening: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -811,6 +816,11 @@ export const frDictionary: TranslationDictionary = {
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
     patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
     patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
+    editorialDecisionBadge: 'Affinage auto terminé · décision méthodologique requise',
+    editorialDecisionPanelTitle: 'Décision méthodologique requise (étape 2 · sélection de classes ou critères)',
+    editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. sélection de classes thérapeutiques / tiroirs BDPM ou ajustement PICO) et ne sont pas modifiés automatiquement par l’IA.',
+    ownerTagEditorial: 'Arbitrage chercheur',
+    ownerTagScreening: 'Dépouillement',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -1487,6 +1497,11 @@ export const enDictionary: TranslationDictionary = {
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
     patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
     patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
+    editorialDecisionBadge: 'Auto-refinement complete · methodological decision required',
+    editorialDecisionPanelTitle: 'Methodological decision required (Step 2 · class or criteria selection)',
+    editorialDecisionPanelHint: 'These decisions belong to the researcher’s protocol scope (e.g. therapeutic class selection / BDPM drawers or PICO scope) and are not altered automatically by AI.',
+    ownerTagEditorial: 'Researcher decision',
+    ownerTagScreening: 'Screening',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',

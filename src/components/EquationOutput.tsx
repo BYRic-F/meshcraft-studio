@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
   Check,
@@ -58,8 +58,10 @@ import {
 import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
+  resolveRefinementCtaState,
   shouldDisplayStrategyConverged,
-  type MeshDescriptorItem
+  type MeshDescriptorItem,
+  type StructuredAuditRecommendation
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
@@ -96,6 +98,7 @@ export interface EquationOutputProps {
       readonly pressAlertCount?: number;
       readonly observations: readonly AuditObservationEntry[];
       readonly recommendations: readonly string[];
+      readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
       readonly pressBreakdown?: readonly PressCriterionScore[];
       readonly evaluatorModel?: string;
     };
@@ -659,6 +662,44 @@ export default function EquationOutput({
     isAiAuditStale,
     isPubMedQueryModified
   });
+  const refinementCta = resolveRefinementCtaState({
+    computedPressStatus,
+    isStrategyConverged,
+    isPatchStabilized: Boolean(isPatchStabilized),
+    isAiAuditStale: Boolean(isAiAuditStale),
+    isPubMedQueryModified,
+    refinementCount,
+    hitCount,
+    pubmedError,
+    observations: rawObservations,
+    structuredRecommendations: resultData?.critiqueReport?.structuredRecommendations
+  });
+  const critiqueObservationsProp = resultData?.critiqueReport?.observations;
+  const critiqueStructuredRecsProp = resultData?.critiqueReport?.structuredRecommendations;
+  const editorialDecisionItems = useMemo(() => {
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const obs of critiqueObservationsProp ?? []) {
+      const norm = normalizeAuditObservation(obs);
+      if (norm?.resolutionOwner === 'user_editorial_decision') {
+        const key = norm.text.trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push(norm.text);
+        }
+      }
+    }
+    for (const rec of critiqueStructuredRecsProp ?? []) {
+      if (rec.resolutionOwner === 'user_editorial_decision' && rec.text.trim()) {
+        const key = rec.text.trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push(rec.text.trim());
+        }
+      }
+    }
+    return items;
+  }, [critiqueObservationsProp, critiqueStructuredRecsProp]);
 
   return (
     <section className="space-y-6">
@@ -1597,12 +1638,7 @@ export default function EquationOutput({
               (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  {onPreviewAuditRefinement && isStrategyConverged ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>{t.step2.strategyConvergedBadge}</span>
-                    </span>
-                  ) : isAiAuditStale && !isPubMedQueryModified && onRunAiAudit ? (
+                  {refinementCta.state === 're_audit' && onRunAiAudit ? (
                     <button
                       type="button"
                       disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
@@ -1612,7 +1648,17 @@ export default function EquationOutput({
                       <RefreshCw className={`w-3.5 h-3.5 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
                       <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
                     </button>
-                  ) : onPreviewAuditRefinement && isPatchStabilized && !isPubMedQueryModified ? (
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'converged_green' ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{t.step2.strategyConvergedBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'editorial_decision_required' ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>{t.step2.editorialDecisionBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'stabilized_neutral' ? (
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
                       <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span>{t.step2.patchStabilizedBadge}</span>
@@ -2154,12 +2200,40 @@ export default function EquationOutput({
                   </div>
                 </div>
 
+                {editorialDecisionItems.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>{t.step2.editorialDecisionPanelTitle}</span>
+                    </div>
+                    <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                      {t.step2.editorialDecisionPanelHint}
+                    </p>
+                    <ul className="space-y-1 pt-0.5">
+                      {editorialDecisionItems.map((itemText, idx) => (
+                        <li
+                          key={`editorial-${idx}`}
+                          className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-300"
+                        >
+                          {itemText}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
                   {(resultData.critiqueReport.observations || []).map((obs, idx) => {
                     const normalized = normalizeAuditObservation(obs);
                     if (!normalized) return null;
                     const isWarning = normalized.severity === 'warning';
                     const isInfo = normalized.severity === 'info';
+                    const ownerTag =
+                      normalized.resolutionOwner === 'user_editorial_decision'
+                        ? t.step2.ownerTagEditorial
+                        : normalized.resolutionOwner === 'screening_stage'
+                          ? t.step2.ownerTagScreening
+                          : null;
                     return (
                       <li key={idx} className="flex items-start gap-2">
                         {isWarning ? (
@@ -2169,32 +2243,63 @@ export default function EquationOutput({
                         ) : (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                         )}
-                        <span
-                          className={`whitespace-normal break-words ${
-                            isWarning
-                              ? 'text-amber-900 font-medium'
-                              : isInfo
-                                ? 'text-slate-600'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {normalized.text}
-                        </span>
+                        <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                          {ownerTag && (
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${
+                                normalized.resolutionOwner === 'user_editorial_decision'
+                                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {ownerTag}
+                            </span>
+                          )}
+                          <span
+                            className={`whitespace-normal break-words ${
+                              isWarning
+                                ? 'text-amber-900 font-medium'
+                                : isInfo
+                                  ? 'text-slate-600'
+                                  : 'text-slate-700'
+                            }`}
+                          >
+                            {normalized.text}
+                          </span>
+                        </div>
                       </li>
                     );
                   })}
                 </ul>
 
-                {(resultData.critiqueReport.recommendations || []).length > 0 && (
-                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                    {(resultData.critiqueReport.recommendations || []).map((rec, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        <span className="whitespace-normal break-words">{rec}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {(() => {
+                  const structuredRecs = resultData.critiqueReport.structuredRecommendations;
+                  const visibleRecs: Array<{ text: string; owner?: 'auto_patchable' | 'user_editorial_decision' | 'screening_stage' | 'none' }> =
+                    structuredRecs && structuredRecs.length > 0
+                      ? structuredRecs
+                          .filter((r) => r.resolutionOwner !== 'user_editorial_decision')
+                          .map((r) => ({ text: r.text, owner: r.resolutionOwner }))
+                      : (resultData.critiqueReport.recommendations || []).map((text) => ({ text }));
+
+                  if (visibleRecs.length === 0) return null;
+                  return (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                      {visibleRecs.map((rec, idx) => (
+                        <div key={idx} className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                            {rec.owner === 'screening_stage' && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
+                                {t.step2.ownerTagScreening}
+                              </span>
+                            )}
+                            <span className="whitespace-normal break-words">{rec.text}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}

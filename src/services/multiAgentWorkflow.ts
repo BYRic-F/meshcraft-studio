@@ -978,6 +978,9 @@ async function evaluateQueryPressAndAudit(params: {
           pressAlertCount: finalized.pressAlertCount,
           observations: aiCritique.observations,
           recommendations: aiCritique.recommendations,
+          ...(aiCritique.structuredRecommendations
+            ? { structuredRecommendations: aiCritique.structuredRecommendations }
+            : {}),
           source: aiCritique.source,
           evaluatorModel: aiCritique.evaluatorModel
         };

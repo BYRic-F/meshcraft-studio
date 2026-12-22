@@ -1072,6 +1072,9 @@ function MeSHcraftStudioShell() {
           pressAlertCount: finalized.pressAlertCount,
           observations: critique.observations,
           recommendations: critique.recommendations,
+          ...(critique.structuredRecommendations
+            ? { structuredRecommendations: critique.structuredRecommendations }
+            : {}),
           source: aiConfig.provider,
           evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
         };

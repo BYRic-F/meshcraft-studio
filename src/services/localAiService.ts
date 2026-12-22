@@ -10,9 +10,12 @@
 import {
   AuditObservationEntry,
   AuditObservationItem,
+  AuditResolutionOwner,
   CritiqueReport,
   StratifiedTitleSample,
+  StructuredAuditRecommendation,
   normalizeAuditObservations,
+  normalizeAuditResolutionOwner,
   stripLeadingObservationEmojis
 } from './rustEngineService';
 import {
@@ -635,7 +638,7 @@ const PICO_NORMALIZE_CONCEPTS_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   }
 };
 
-const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
+export const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   name: 'press_audit_critique',
   schema: {
     type: 'object',
@@ -648,12 +651,30 @@ const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
           additionalProperties: false,
           properties: {
             severity: { type: 'string', enum: ['ok', 'info', 'warning'] },
-            text: { type: 'string' }
+            text: { type: 'string' },
+            resolutionOwner: {
+              type: 'string',
+              enum: ['auto_patchable', 'user_editorial_decision', 'screening_stage', 'none']
+            }
           },
-          required: ['severity', 'text']
+          required: ['severity', 'text', 'resolutionOwner']
         }
       },
-      recommendations: { type: 'array', items: { type: 'string' } }
+      recommendations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            text: { type: 'string' },
+            resolutionOwner: {
+              type: 'string',
+              enum: ['auto_patchable', 'user_editorial_decision', 'screening_stage', 'none']
+            }
+          },
+          required: ['text', 'resolutionOwner']
+        }
+      }
     },
     required: ['observations', 'recommendations']
   }
@@ -1375,6 +1396,12 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
      * "info" : toute remarque de dépouillement / vigilance au screening ou suggestion facultative.
      * "warning" : UNIQUEMENT un défaut objectif et corrigible dans l'équation (concept clinique majeur ou DCI explicite manquant, bruit massif sur une troncature ambiguë, opérateur NOT destructif sur études mixtes, formule chimique IUPAC brute en [tiab]).
    - FILTRES MÉTHODOLOGIQUES DE TYPE DE PUBLICATION ([pt]) HORS PÉRIMÈTRE D'AFFINAGE : les filtres méthodologiques de type de publication sélectionnés par l'utilisateur à l'Étape 1 ("Randomized Controlled Trial"[pt], "Systematic Review"[pt], "Meta-Analysis"[pt]) relèvent d'un choix de périmètre utilisateur hors périmètre d'affinage automatique de l'AST. Toute remarque sur leur sensibilité vis-à-vis des notices récentes / In-Process non encore indexées [pt] doit impérativement être classée exclusivement en "info", JAMAIS en "warning" ni en « warning antérieur non résolu ».
+   - TAXONOMIE OBLIGATOIRE DU PROPRIÉTAIRE DE RÉSOLUTION (\`resolutionOwner\`) POUR CHAQUE OBSERVATION ET CHAQUE RECOMMANDATION :
+     * \`"auto_patchable"\` : défaut structurel ou terminologique corrigeable directement par les 7 opérations AST de l'Affineur (\`add_group\`, \`add_synonyms\`, \`remove_synonyms\`, \`update_broader_root\`, \`set_axis_operator\`, \`remove_group\`, \`deactivate_axis\`).
+     * \`"user_editorial_decision"\` : choix de périmètre scientifique/clinique hors portée de l'Affineur (ex. définir a priori la liste de classes thérapeutiques ou de substances actives sur un axe I générique via l'Étape 2 / tiroirs BDPM, ou arbitrer entre sensibilité large et spécificité stricte).
+     * \`"screening_stage"\` : critère relevant du dépouillement titre/résumé ou texte intégral (pays / commercialisation en France, contexte de soins primaires, tranches d'âge/population, filtres méthodologiques).
+     * \`"none"\` : constat positif (\`severity: "ok"\`), confirmation ou note purement informative sans action attendue.
+   - INTERDICTION EN RÉ-AUDIT : ne requalifie JAMAIS un constat \`user_editorial_decision\`, une opération précédemment bloquée par garde-fou ou un terme élagué par subsomption comme un « warning antérieur non résolu » ; conserve-le sobrement comme un arbitrage chercheur en attente (\`resolutionOwner: "user_editorial_decision"\`).
 
 7. INTERDICTION STRICTE D'HALLUCINER DES DESCRIPTEURS [Mesh] (Conformité NLM / HeTOP) :
    - Ne cite et ne recommande JAMAIS une chaîne '...'[Mesh] ou "..."[Mesh] comme descripteur NLM existant à ajouter si elle ne figure PAS dans la liste des descripteurs MeSH validés fournis dans le contexte, ou si le terme figure dans les échecs de résolution (0 résultat NLM).
@@ -1583,10 +1610,18 @@ function formatPrunedTermWithAbsorbingStem(
  * dans l'équation PubMed et l'inventaire compilé, afin d'éliminer les suggestions d'ajout redondantes.
  */
 export function reconcileAuditWithQuery(
-  audit: { observations: AuditObservationEntry[]; recommendations: string[] },
+  audit: {
+    observations: AuditObservationEntry[];
+    recommendations: string[];
+    structuredRecommendations?: readonly StructuredAuditRecommendation[];
+  },
   pubmedQuery: string,
   compiledInventory?: readonly CompiledAxisInventory[]
-): { observations: AuditObservationEntry[]; recommendations: string[] } {
+): {
+  observations: AuditObservationEntry[];
+  recommendations: string[];
+  structuredRecommendations?: StructuredAuditRecommendation[];
+} {
   const coveredTerms = new Set<string>();
   const coveredStems = new Set<string>();
   const prunedSubsumedSet = new Set<string>();
@@ -1790,10 +1825,16 @@ export function reconcileAuditWithQuery(
   const filteredRecommendations = audit.recommendations.filter(
     (rec) => !shouldDropRedundantAddText(rec)
   );
+  const filteredStructuredRecommendations = audit.structuredRecommendations
+    ? audit.structuredRecommendations.filter((rec) => !shouldDropRedundantAddText(rec.text))
+    : undefined;
 
   return {
     observations: filteredObservations,
-    recommendations: filteredRecommendations
+    recommendations: filteredRecommendations,
+    ...(filteredStructuredRecommendations !== undefined
+      ? { structuredRecommendations: filteredStructuredRecommendations }
+      : {})
   };
 }
 
@@ -1907,7 +1948,7 @@ ${postCommitBlock}${cumulativeHistoryBlock}${
 - Ne reproche JAMAIS l'absence littérale d'un terme absorbé par subsomption de troncature (listé dans \`prunedBySubsumption\` ou \`subsumedTerms\`) ni la fusion d'un groupe sur le même descripteur MeSH.
 - Vérifie en priorité si les warnings précédents ont été corrigés.
 - Ne signale en "warning" QUE d'éventuels warnings précédents non résolus ou une régression réelle introduite par l'affinage (ex. perte d'un concept ou DCI présent précédemment, chute brutale de sensibilité).
-- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (y compris lors d'un tour antérieur listé dans l'historique cumulé). Les remarques générales de dépouillement doivent impérativement être classées en "info".
+- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (y compris lors d'un tour antérieur listé dans l'historique cumulé). Ne requalifie JAMAIS un constat \`user_editorial_decision\` ni un terme élagué par subsomption comme un « warning antérieur non résolu » : laisse les décisions éditoriales en \`resolutionOwner: "user_editorial_decision"\` et les remarques générales de dépouillement en \`severity: "info"\` + \`resolutionOwner: "screening_stage"\`.
 `
       : '';
 
@@ -2045,16 +2086,34 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
   }
 
   const normalizedObservations = normalizeAuditObservations(parsed.observations);
-  const cleanRecommendations = Array.isArray(parsed.recommendations)
-    ? parsed.recommendations
-        .map((r) => stripLeadingObservationEmojis(String(r || '')))
-        .filter((r) => r.length > 0)
-    : [];
+  const cleanRecommendations: string[] = [];
+  const structuredRecommendations: StructuredAuditRecommendation[] = [];
+  if (Array.isArray(parsed.recommendations)) {
+    for (const rawRec of parsed.recommendations) {
+      if (typeof rawRec === 'string') {
+        const clean = stripLeadingObservationEmojis(rawRec.trim());
+        if (clean) {
+          cleanRecommendations.push(clean);
+        }
+      } else if (rawRec && typeof rawRec === 'object') {
+        const recObj = rawRec as Record<string, unknown>;
+        const clean = stripLeadingObservationEmojis(
+          typeof recObj.text === 'string' ? recObj.text.trim() : ''
+        );
+        if (!clean) continue;
+        cleanRecommendations.push(clean);
+        const owner: AuditResolutionOwner =
+          normalizeAuditResolutionOwner(recObj.resolutionOwner) ?? 'user_editorial_decision';
+        structuredRecommendations.push({ text: clean, resolutionOwner: owner });
+      }
+    }
+  }
 
   const reconciled = reconcileAuditWithQuery(
     {
       observations: normalizedObservations,
-      recommendations: cleanRecommendations
+      recommendations: cleanRecommendations,
+      ...(structuredRecommendations.length > 0 ? { structuredRecommendations } : {})
     },
     pubmedQuery,
     compiledInventory
@@ -2068,6 +2127,9 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     score: 0,
     observations: reconciledObservations,
     recommendations: reconciled.recommendations,
+    ...(reconciled.structuredRecommendations && reconciled.structuredRecommendations.length > 0
+      ? { structuredRecommendations: reconciled.structuredRecommendations }
+      : {}),
     source: 'openai',
     evaluatorModel: structuredResult.modelUsed
   };
@@ -2357,15 +2419,29 @@ export async function aiProposeQueryPatch(
       }
     : undefined;
 
+  const actionableObservations = normalizeAuditObservations(auditReport.observations)
+    .filter(
+      (o) => o.resolutionOwner === 'auto_patchable' || o.resolutionOwner === undefined
+    )
+    .map((o) => ({
+      severity: o.severity,
+      text: truncateUntrustedText(o.text, 500),
+      ...(o.resolutionOwner ? { resolutionOwner: o.resolutionOwner } : {})
+    }));
+
+  const actionableRecommendations =
+    auditReport.structuredRecommendations && auditReport.structuredRecommendations.length > 0
+      ? auditReport.structuredRecommendations
+          .filter((r) => r.resolutionOwner === 'auto_patchable')
+          .map((r) => truncateUntrustedText(r.text, 500))
+      : auditReport.recommendations.map((r) => truncateUntrustedText(r, 500));
+
   const untrustedContextBlock = buildUntrustedRecordsBlock({
     structuredAxes: structuredAxesPayload,
     deterministicPressAlerts,
     auditScore: auditReport.score,
-    observations: normalizeAuditObservations(auditReport.observations).map((o) => ({
-      severity: o.severity,
-      text: truncateUntrustedText(o.text, 500)
-    })),
-    recommendations: auditReport.recommendations.map((r) => truncateUntrustedText(r, 500)),
+    observations: actionableObservations,
+    recommendations: actionableRecommendations,
     ...(previousIterationMemory ? { previousIterationMemory } : {})
   });
 
@@ -2397,6 +2473,7 @@ RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
    - Si un synonyme libre trop large génère du bruit, utilise \`remove_synonyms\` sur le \`groupId\` concerné (sans jamais vider le groupe ni retirer la DCI canonique d'un groupe \`drug_inn\`).
    - Si le volume est très bas (\`< 15\` notices), ne resserre pas davantage l'équation ; si le volume est élevé (\`> 2 500\` notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une opération bloquée.
 7. MÉMOIRE DES ITÉRATIONS PRÉCÉDENTES (si \`previousIterationMemory\` est fourni) : Ne repropose JAMAIS une opération déjà listée dans \`appliedOps\`, ni une opération précédemment bloquée dans \`rejectedOps\`, ni une modification équivalente sur un groupe listé dans \`rolledBackGroupIds\` (cliquet anti-régression MeSH), ni aucune opération déjà tentée/bloquée/rolled-back dans \`cumulativeHistory\`. Si \`postCommitSummary.queryChanged\` vaut \`false\` et qu'aucune autre amélioration légitime n'existe, renvoie \`operations: []\`.
+8. PÉRIMÈTRE STRICT (\`auto_patchable\` uniquement) : Ne tente JAMAIS de patch cosmétique pour répondre à une décision éditoriale chercheur (\`user_editorial_decision\`, ex. inventer arbitrairement une liste de classes thérapeutiques non choisies par l'utilisateur) ni à un critère de dépouillement (\`screening_stage\`). S'il ne reste aucun défaut AST actionnable dans \`observations\` / \`recommendations\`, renvoie \`operations: []\`.
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}
 

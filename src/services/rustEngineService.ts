@@ -1464,12 +1464,37 @@ export interface PressAuditInput {
 
 export type AuditObservationSeverity = 'ok' | 'info' | 'warning';
 
+export type AuditResolutionOwner =
+  | 'auto_patchable'
+  | 'user_editorial_decision'
+  | 'screening_stage'
+  | 'none';
+
+export interface StructuredAuditRecommendation {
+  readonly text: string;
+  readonly resolutionOwner: AuditResolutionOwner;
+}
+
 export interface AuditObservationItem {
   readonly severity: AuditObservationSeverity;
   readonly text: string;
+  readonly resolutionOwner?: AuditResolutionOwner;
 }
 
 export type AuditObservationEntry = string | AuditObservationItem;
+
+const VALID_AUDIT_RESOLUTION_OWNERS = new Set<AuditResolutionOwner>([
+  'auto_patchable',
+  'user_editorial_decision',
+  'screening_stage',
+  'none'
+]);
+
+export function normalizeAuditResolutionOwner(raw: unknown): AuditResolutionOwner | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().toLowerCase() as AuditResolutionOwner;
+  return VALID_AUDIT_RESOLUTION_OWNERS.has(cleaned) ? cleaned : undefined;
+}
 
 const LEADING_OBSERVATION_EMOJI_RE = /^(?:(?:✅|⚠️|⚠|❌|🔴|💡)[\uFE0F\s]*)+/u;
 
@@ -1517,7 +1542,9 @@ export function normalizeAuditObservation(entry: unknown): AuditObservationItem 
             : 'ok';
     }
     const cleanText = stripLeadingObservationEmojis(rawText);
-    return cleanText ? { severity, text: cleanText } : null;
+    if (!cleanText) return null;
+    const resolutionOwner = normalizeAuditResolutionOwner(record.resolutionOwner);
+    return resolutionOwner ? { severity, text: cleanText, resolutionOwner } : { severity, text: cleanText };
   }
 
   return null;
@@ -1537,6 +1564,7 @@ export interface CritiqueReport {
   score: number;
   observations: AuditObservationEntry[];
   recommendations: string[];
+  readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
   pressBreakdown?: readonly PressCriterionScore[];
   pressStatus?: PressStatusLevel;
   pressAlertCount?: number;
@@ -2213,6 +2241,114 @@ export function shouldDisplayStrategyConverged(params: {
   if (params.pressStatus === 'revision_required') return false;
   if (params.isAiAuditStale || params.isPubMedQueryModified) return false;
   return params.pressStatus === 'compliant' || params.refinementCount >= 2;
+}
+
+export type RefinementCtaState =
+  | 're_audit'
+  | 'converged_green'
+  | 'editorial_decision_required'
+  | 'stabilized_neutral'
+  | 'optimize';
+
+export interface RefinementCtaStateResult {
+  readonly state: RefinementCtaState;
+  readonly autoPatchableWarningCount: number;
+  readonly editorialDecisionCount: number;
+}
+
+/**
+ * Sélecteur pur d'état de la barre d'actions d'affinage à l'Étape 2 :
+ * sépare la conformité PRESS verte, l'attente de décision méthodologique chercheur
+ * (`user_editorial_decision`), la stabilisation neutre (no-op / fin d'itérations) et le CTA d'affinage.
+ */
+export function resolveRefinementCtaState(params: {
+  readonly computedPressStatus: PressStatusLevel;
+  readonly isStrategyConverged: boolean;
+  readonly isPatchStabilized: boolean;
+  readonly isAiAuditStale: boolean;
+  readonly isPubMedQueryModified: boolean;
+  readonly refinementCount: number;
+  readonly hitCount: number;
+  readonly pubmedError?: string | null;
+  readonly observations: readonly AuditObservationEntry[];
+  readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
+}): RefinementCtaStateResult {
+  const normalizedObs = normalizeAuditObservations(params.observations);
+  const autoPatchableWarningCount = normalizedObs.filter(
+    (obs) =>
+      obs.severity === 'warning' &&
+      (obs.resolutionOwner === 'auto_patchable' || obs.resolutionOwner === undefined)
+  ).length;
+
+  const editorialTexts = new Set<string>();
+  for (const obs of normalizedObs) {
+    if (obs.resolutionOwner === 'user_editorial_decision') {
+      editorialTexts.add(obs.text.trim().toLowerCase());
+    }
+  }
+  for (const rec of params.structuredRecommendations ?? []) {
+    if (rec.resolutionOwner === 'user_editorial_decision' && rec.text.trim()) {
+      editorialTexts.add(rec.text.trim().toLowerCase());
+    }
+  }
+  const editorialDecisionCount = editorialTexts.size;
+
+  if (params.isAiAuditStale && !params.isPubMedQueryModified) {
+    return {
+      state: 're_audit',
+      autoPatchableWarningCount,
+      editorialDecisionCount
+    };
+  }
+
+  const hasBlockingCondition =
+    Boolean(params.pubmedError && params.pubmedError.trim().length > 0) ||
+    params.hitCount <= 0 ||
+    params.computedPressStatus === 'revision_required' ||
+    params.isPubMedQueryModified;
+
+  if (
+    !hasBlockingCondition &&
+    params.computedPressStatus === 'compliant' &&
+    params.isStrategyConverged &&
+    editorialDecisionCount === 0
+  ) {
+    return {
+      state: 'converged_green',
+      autoPatchableWarningCount,
+      editorialDecisionCount
+    };
+  }
+
+  if (
+    !hasBlockingCondition &&
+    editorialDecisionCount > 0 &&
+    (autoPatchableWarningCount === 0 || params.refinementCount >= 2)
+  ) {
+    return {
+      state: 'editorial_decision_required',
+      autoPatchableWarningCount,
+      editorialDecisionCount
+    };
+  }
+
+  if (
+    !hasBlockingCondition &&
+    (params.isPatchStabilized ||
+      (params.isStrategyConverged && params.computedPressStatus !== 'compliant'))
+  ) {
+    return {
+      state: 'stabilized_neutral',
+      autoPatchableWarningCount,
+      editorialDecisionCount
+    };
+  }
+
+  return {
+    state: 'optimize',
+    autoPatchableWarningCount,
+    editorialDecisionCount
+  };
 }
 
 export type MultiBaseAuditTarget = 'embase' | 'cochrane';
