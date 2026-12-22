@@ -722,6 +722,7 @@ function MeSHcraftStudioShell() {
       );
       if (pubmedChanged) {
         setIsAiAuditStale(true);
+        setLastNoOpPatchFingerprint(null);
       }
       setResultData((prev) => {
         if (!prev) return prev;

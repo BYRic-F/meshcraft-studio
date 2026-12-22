@@ -154,6 +154,16 @@ export interface TranslationDictionary {
     readonly axisCannotDisableLastTooltip: string;
     readonly editorialShortcutDisableOutcomeBtn: string;
     readonly editorialShortcutEditPicoBtn: string;
+    readonly editorialShortcutAddPharmaClassBtn: string;
+    readonly removeDescriptorTooltip: string;
+    readonly cannotRemoveLastDescriptorTooltip: string;
+    readonly addQualifierBtn: string;
+    readonly qualifiersPickerTitle: string;
+    readonly addPharmaClassBtn: string;
+    readonly pharmaClassSearchPlaceholder: string;
+    readonly pharmaClassReplaceGenericLabel: string;
+    readonly pharmaClassNoResults: string;
+    readonly pharmaClassMoleculesCount: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -833,6 +843,16 @@ export const frDictionary: TranslationDictionary = {
     axisCannotDisableLastTooltip: 'Impossible de désactiver le dernier axe clinique actif.',
     editorialShortcutDisableOutcomeBtn: 'Désactiver l’axe O pour tester',
     editorialShortcutEditPicoBtn: 'Modifier le PICO (Étape 1)',
+    editorialShortcutAddPharmaClassBtn: '+ Ajouter une classe thérapeutique (BDPM/ATC)',
+    removeDescriptorTooltip: 'Retirer ce descripteur de l’axe',
+    cannotRemoveLastDescriptorTooltip: 'Impossible de retirer le dernier terme émettable de cet axe.',
+    addQualifierBtn: '+ Qualif.',
+    qualifiersPickerTitle: 'Sous-descripteurs MeSH autorisés (NLM)',
+    addPharmaClassBtn: '+ Ajouter une classe thérapeutique (BDPM/ATC)',
+    pharmaClassSearchPlaceholder: 'Classe FR/EN, code ATC4 ou DCI (ex. antipsychotiques, N05A, haloperidol)...',
+    pharmaClassReplaceGenericLabel: 'Remplacer le descripteur générique actuel ({label})',
+    pharmaClassNoResults: 'Aucune classe BDPM/ATC correspondante.',
+    pharmaClassMoleculesCount: '{count} DCI FR',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -1520,6 +1540,16 @@ export const enDictionary: TranslationDictionary = {
     axisCannotDisableLastTooltip: 'Cannot disable the last active clinical axis.',
     editorialShortcutDisableOutcomeBtn: 'Disable axis O to test',
     editorialShortcutEditPicoBtn: 'Edit PICO (Step 1)',
+    editorialShortcutAddPharmaClassBtn: '+ Add therapeutic class (BDPM/ATC)',
+    removeDescriptorTooltip: 'Remove this descriptor from axis',
+    cannotRemoveLastDescriptorTooltip: 'Cannot remove the last emittable term on this axis.',
+    addQualifierBtn: '+ Qualif.',
+    qualifiersPickerTitle: 'Allowed MeSH subheadings (NLM)',
+    addPharmaClassBtn: '+ Add therapeutic class (BDPM/ATC)',
+    pharmaClassSearchPlaceholder: 'FR/EN class, ATC4 code, or INN (e.g. antipsychotics, N05A, haloperidol)...',
+    pharmaClassReplaceGenericLabel: 'Replace current generic descriptor ({label})',
+    pharmaClassNoResults: 'No matching BDPM/ATC class.',
+    pharmaClassMoleculesCount: '{count} FR INNs',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',

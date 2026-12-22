@@ -127,6 +127,7 @@ export interface PharmaBlockResolutionInput {
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: { readonly meshUi: string };
   readonly innExpansionsByClass?: Readonly<Record<string, { readonly meta: { readonly meshUi: string } }>>;
+  readonly attachedPharmaClassKeys?: readonly string[];
   readonly selectedQualifiers?: readonly string[];
   readonly structuredAxis?: {
     readonly groups: ReadonlyArray<{
@@ -698,13 +699,23 @@ export function lookupPharmaClassesForBlockSync(
     return results;
   }
 
-  // 2. Clés secondaires ATC4 explicitement déjà persistées sur le bloc / ses groupes
+  // 2. Clés secondaires ATC4 / classes explicitement déjà persistées ou rattachées au bloc
   const candidateAtc4Codes = new Set<string>();
   const addIfAvailable = (code: string | null) => {
     if (code && atc4Map[code] && !coveredAtc4s.has(code)) {
       candidateAtc4Codes.add(code);
     }
   };
+
+  for (const attachedKey of block.attachedPharmaClassKeys ?? []) {
+    const meshKey = normalizeMeshUiKey(attachedKey);
+    if (meshKey) {
+      const foundMesh = lookupPharmaClassByMeshIdSync(artifact, meshKey);
+      if (foundMesh) addResult(foundMesh);
+      continue;
+    }
+    addIfAvailable(normalizeAtc4Code(attachedKey));
+  }
 
   addIfAvailable(normalizeAtc4Code(block.innExpansionMeta?.meshUi));
   for (const key of Object.keys(block.innExpansionsByClass ?? {})) {
@@ -1058,6 +1069,302 @@ export function isPharmaSnapshotStale(
 ): boolean {
   const age = getPharmaSnapshotAgeDays(generatedAt, now);
   return age !== null && age > thresholdDays;
+}
+
+interface PharmaSearchCatalogEntry {
+  readonly result: PharmaClassLookupResult;
+  readonly meshUiFolded: string;
+  readonly atcCodesFolded: readonly string[];
+  readonly labelFrFolded: string;
+  readonly meshLabelFolded: string;
+  readonly allFrLabelsFolded: readonly string[];
+  readonly allEnLabelsFolded: readonly string[];
+  readonly innsFolded: readonly string[];
+  readonly isMeshPrimary: boolean;
+}
+
+const searchCatalogCache = new WeakMap<PharmaIndexArtifact, readonly PharmaSearchCatalogEntry[]>();
+
+function buildPharmaSearchCatalog(
+  artifact: PharmaIndexArtifact
+): readonly PharmaSearchCatalogEntry[] {
+  const cached = searchCatalogCache.get(artifact);
+  if (cached) return cached;
+
+  const entries: PharmaSearchCatalogEntry[] = [];
+  const atc4Map = artifact.atc4Classes ?? {};
+
+  // 1. Les 310 classes MeSH Dxxxxxx, enrichies des libellés FR de leurs sous-classes ATC4 associées
+  for (const meshUi of Object.keys(artifact.classes)) {
+    const base = lookupPharmaClassByMeshIdSync(artifact, meshUi);
+    if (!base) continue;
+
+    const frLabels: string[] = [];
+    const enLabels: string[] = [base.meshLabel];
+    const seenFr = new Set<string>();
+    const seenEn = new Set<string>([foldPharmaText(base.meshLabel)]);
+
+    for (const code of base.atcCodes) {
+      const atcEntry = atc4Map[code.trim().toUpperCase()];
+      if (!atcEntry) continue;
+      if (atcEntry.labelFr) {
+        const foldedFr = foldPharmaText(atcEntry.labelFr);
+        if (foldedFr && !seenFr.has(foldedFr)) {
+          seenFr.add(foldedFr);
+          frLabels.push(atcEntry.labelFr);
+        }
+      }
+      if (atcEntry.labelEn) {
+        const foldedEn = foldPharmaText(atcEntry.labelEn);
+        if (foldedEn && !seenEn.has(foldedEn)) {
+          seenEn.add(foldedEn);
+          enLabels.push(atcEntry.labelEn);
+        }
+      }
+    }
+
+    const displayLabelFr = frLabels.slice(0, 2).join(' / ') || undefined;
+    const enrichedResult: PharmaClassLookupResult = displayLabelFr
+      ? { ...base, labelFr: displayLabelFr }
+      : base;
+
+    const inns = new Set<string>();
+    for (const m of base.molecules) {
+      inns.add(foldPharmaText(m.inn));
+      for (const alias of m.aliases) {
+        const f = foldPharmaText(alias);
+        if (f) inns.add(f);
+      }
+    }
+    for (const intl of base.internationalInns) {
+      const f = foldPharmaText(intl);
+      if (f) inns.add(f);
+    }
+
+    entries.push({
+      result: enrichedResult,
+      meshUiFolded: foldPharmaText(base.meshUi),
+      atcCodesFolded: base.atcCodes.map((c) => foldPharmaText(c)).filter(Boolean),
+      labelFrFolded: foldPharmaText(displayLabelFr || ''),
+      meshLabelFolded: foldPharmaText(base.meshLabel),
+      allFrLabelsFolded: frLabels.map(foldPharmaText).filter(Boolean),
+      allEnLabelsFolded: enLabels.map(foldPharmaText).filter(Boolean),
+      innsFolded: Array.from(inns).filter(Boolean),
+      isMeshPrimary: true
+    });
+  }
+
+  // 2. Les sous-classes ATC4 non déjà couvertes par un linkedMeshUi présent dans classes
+  for (const [code, rawAtc] of Object.entries(atc4Map)) {
+    const linkedUi = rawAtc.linkedMeshUi?.trim().toUpperCase();
+    if (linkedUi && artifact.classes[linkedUi]) {
+      continue;
+    }
+    const atcResult = lookupPharmaClassByAtc4Sync(artifact, code);
+    if (!atcResult) continue;
+
+    const inns = new Set<string>();
+    for (const m of atcResult.molecules) {
+      inns.add(foldPharmaText(m.inn));
+      for (const alias of m.aliases) {
+        const f = foldPharmaText(alias);
+        if (f) inns.add(f);
+      }
+    }
+    for (const intl of atcResult.internationalInns) {
+      const f = foldPharmaText(intl);
+      if (f) inns.add(f);
+    }
+
+    entries.push({
+      result: atcResult,
+      meshUiFolded: foldPharmaText(atcResult.meshUi),
+      atcCodesFolded: [foldPharmaText(code)],
+      labelFrFolded: foldPharmaText(atcResult.labelFr || ''),
+      meshLabelFolded: foldPharmaText(atcResult.meshLabel),
+      allFrLabelsFolded: atcResult.labelFr ? [foldPharmaText(atcResult.labelFr)] : [],
+      allEnLabelsFolded: [foldPharmaText(atcResult.meshLabel)],
+      innsFolded: Array.from(inns).filter(Boolean),
+      isMeshPrimary: false
+    });
+  }
+
+  searchCatalogCache.set(artifact, entries);
+  return entries;
+}
+
+/**
+ * Variantes morphologiques purement génériques (cognats biomédicaux FR ↔ EN, zéro dictionnaire en dur)
+ * permettant à une saisie francophone plurielle/adjectivale (ex. `antipsychotiques`, `inhibiteurs`,
+ * `anticoagulants`) de matcher les libellés officiels NLM/OMS sans liste de traductions codée en dur.
+ */
+function expandGenericBiomedicalTokenVariants(tok: string): readonly string[] {
+  const variants = new Set<string>([tok]);
+  if (tok.length >= 6) {
+    if (/iques?$/.test(tok)) {
+      variants.add(tok.replace(/iques?$/, 'ic'));
+    }
+    if (/eurs?$/.test(tok)) {
+      variants.add(tok.replace(/eurs?$/, 'or'));
+    }
+    if (/antes?$/.test(tok)) {
+      variants.add(tok.replace(/antes?$/, 'ant'));
+    }
+    if (/[^sui]s$/.test(tok)) {
+      variants.add(tok.slice(0, -1));
+    }
+  }
+  return Array.from(variants);
+}
+
+/**
+ * Recherche locale bilingue (FR/EN, code ATC4, MeSH UI, DCI / alias) sur un artefact BDPM/ATC chargé.
+ * Zéro appel réseau.
+ */
+export function searchPharmaClassesInArtifactSync(
+  artifact: PharmaIndexArtifact,
+  query: string,
+  limit = 12
+): readonly PharmaClassLookupResult[] {
+  const foldedQuery = foldPharmaText(query);
+  if (!foldedQuery || limit <= 0) {
+    return [];
+  }
+  const tokens = foldedQuery.split(' ').filter((t) => t.length >= 2);
+  if (tokens.length === 0) {
+    return [];
+  }
+  const tokenVariantGroups = tokens.map(expandGenericBiomedicalTokenVariants);
+
+  const catalog = buildPharmaSearchCatalog(artifact);
+  const scored: Array<{ readonly result: PharmaClassLookupResult; readonly score: number }> = [];
+
+  for (const entry of catalog) {
+    const tokenMatchesEntry = (variants: readonly string[]): boolean =>
+      variants.some(
+        (tok) =>
+          entry.meshUiFolded.includes(tok) ||
+          entry.atcCodesFolded.some((c) => c.includes(tok)) ||
+          entry.allFrLabelsFolded.some((l) => l.includes(tok)) ||
+          entry.allEnLabelsFolded.some((l) => l.includes(tok)) ||
+          entry.innsFolded.some((inn) => inn.includes(tok))
+      );
+
+    if (!tokenVariantGroups.every(tokenMatchesEntry)) {
+      continue;
+    }
+
+    let score = 0;
+    if (
+      entry.meshUiFolded === foldedQuery ||
+      entry.atcCodesFolded.some((c) => c === foldedQuery)
+    ) {
+      score += 1000;
+      if (entry.atcCodesFolded.length === 1) {
+        score += 40;
+      }
+    } else if (entry.atcCodesFolded.some((c) => c.startsWith(foldedQuery))) {
+      score += 650;
+    }
+
+    if (entry.meshLabelFolded === foldedQuery || entry.labelFrFolded === foldedQuery) {
+      score += 650;
+    } else if (
+      entry.allFrLabelsFolded.some((l) => l === foldedQuery) ||
+      entry.allEnLabelsFolded.some((l) => l === foldedQuery)
+    ) {
+      score += 420;
+    } else if (
+      entry.meshLabelFolded.startsWith(foldedQuery) ||
+      entry.labelFrFolded.startsWith(foldedQuery)
+    ) {
+      score += 380;
+    } else if (
+      entry.allFrLabelsFolded.some((l) => l.startsWith(foldedQuery)) ||
+      entry.allEnLabelsFolded.some((l) => l.startsWith(foldedQuery))
+    ) {
+      score += 260;
+    } else if (
+      entry.meshLabelFolded.includes(foldedQuery) ||
+      entry.labelFrFolded.includes(foldedQuery)
+    ) {
+      score += 220;
+    } else if (
+      entry.allFrLabelsFolded.some((l) => l.includes(foldedQuery)) ||
+      entry.allEnLabelsFolded.some((l) => l.includes(foldedQuery))
+    ) {
+      score += 170;
+    }
+
+    if (entry.innsFolded.some((inn) => inn === foldedQuery)) {
+      score += 180;
+    } else if (entry.innsFolded.some((inn) => inn.startsWith(foldedQuery))) {
+      score += 110;
+    } else if (entry.innsFolded.some((inn) => inn.includes(foldedQuery))) {
+      score += 70;
+    }
+
+    if (entry.isMeshPrimary) {
+      score += 15;
+    }
+    if (entry.atcCodesFolded.length === 1) {
+      score += 20;
+    }
+    score += Math.min(15, entry.result.molecules.length);
+
+    scored.push({ result: entry.result, score });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.result.meshLabel.localeCompare(b.result.meshLabel);
+  });
+
+  return scored.slice(0, limit).map((item) => item.result);
+}
+
+/**
+ * Helper synchrone utilisant l'artefact BDPM/ATC en cache (après `loadPharmaIndex()`) ou fourni explicitement.
+ * Zéro appel réseau.
+ */
+export function searchPharmaClassesSync(
+  query: string,
+  limit = 12,
+  artifact?: PharmaIndexArtifact
+): readonly PharmaClassLookupResult[] {
+  const effectiveArtifact = artifact ?? cachedArtifact;
+  if (!effectiveArtifact) {
+    return [];
+  }
+  return searchPharmaClassesInArtifactSync(effectiveArtifact, query, limit);
+}
+
+/**
+ * Recherche locale bilingue avec chargement paresseux automatique de l'index BDPM/ATC (0 appel réseau).
+ */
+export async function searchPharmaClasses(
+  query: string,
+  limit = 12
+): Promise<readonly PharmaClassLookupResult[]> {
+  const artifact = await loadPharmaIndex();
+  return searchPharmaClassesInArtifactSync(artifact, query, limit);
+}
+
+/**
+ * Enregistre de façon pure la clé d'une classe BDPM/ATC (`Dxxxxxx` ou `ATC4:XXXXX`) sur la liste
+ * `attachedPharmaClassKeys` d'un bloc afin que `lookupPharmaClassesForBlock` ouvre immédiatement
+ * son tiroir DCI (y compris pour une sous-classe `atc4_secondary` sans `linkedMeshUi`).
+ */
+export function registerAttachedPharmaClassKey(
+  existingKeys: readonly string[] | undefined,
+  cls: Pick<PharmaClassLookupResult, 'meshUi' | 'atc4Key'>
+): string[] {
+  const key = (cls.meshUi || (cls.atc4Key ? `ATC4:${cls.atc4Key}` : '')).trim().toUpperCase();
+  const base = (existingKeys ?? []).map((k) => k.trim().toUpperCase()).filter(Boolean);
+  if (!key || base.includes(key)) {
+    return base;
+  }
+  return [...base, key];
 }
 
 /**

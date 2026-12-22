@@ -47,6 +47,7 @@ export interface MeshDescriptorItem {
   noExp?: boolean;
   isMajor?: boolean;
   qualifiers?: string[];
+  excludedQualifiers?: string[];
   allowedSubheadings?: string[];
   treeNumbers?: string[];
   isPharmacologicalSubstance?: boolean;
@@ -79,6 +80,7 @@ export interface MeshDescriptorNodeRust {
   readonly meshId: string;
   readonly allowedSubheadings?: readonly string[];
   readonly selectedSubheadings?: readonly string[];
+  readonly excludedQualifiers?: readonly string[];
   readonly treeNumbers?: readonly string[];
   readonly isPharmacologicalSubstance?: boolean;
   readonly noExp?: boolean;
@@ -527,6 +529,12 @@ function resolveActiveSubheadingsRust(
   node: MeshDescriptorNodeRust,
   impliedSubheadings: readonly string[]
 ): string[] {
+  const excludedSet = new Set(
+    (node.excludedQualifiers ?? [])
+      .map((sh) => normalizeSubheadingComparisonKey(sh))
+      .filter(Boolean)
+  );
+
   const explicitSelected: string[] = [];
   const seenKeys = new Set<string>();
   for (const sh of node.selectedSubheadings ?? []) {
@@ -544,7 +552,7 @@ function resolveActiveSubheadingsRust(
     if (!/^D\d+$/i.test(node.meshId.trim())) {
       return [];
     }
-    return explicitSelected;
+    return explicitSelected.filter((sh) => !excludedSet.has(sh));
   }
 
   if (node.allowedSubheadings.length === 0) {
@@ -560,7 +568,29 @@ function resolveActiveSubheadingsRust(
     }
   }
   const allowedSet = new Set(node.allowedSubheadings.map((s) => normalizeSubheadingComparisonKey(s)));
-  return combined.filter((sh) => allowedSet.has(sh));
+  return combined.filter((sh) => allowedSet.has(sh) && !excludedSet.has(sh));
+}
+
+/**
+ * Calcule la liste exacte des qualificateurs actifs pour un descripteur MeSH dans l'UI,
+ * en appliquant la même logique que `resolveActiveSubheadingsRust` (union des qualificateurs
+ * explicites + implicites, filtrée par `allowedSubheadings` et soustraite de `excludedQualifiers`).
+ */
+export function resolveEffectiveDescriptorQualifiers(
+  desc: Pick<MeshDescriptorItem, 'descriptor' | 'meshId' | 'qualifiers' | 'excludedQualifiers' | 'allowedSubheadings'>,
+  blockSelectedQualifiers: readonly string[] = [],
+  blockImpliedSubheadings: readonly string[] = []
+): string[] {
+  return resolveActiveSubheadingsRust(
+    {
+      descriptor: desc.descriptor,
+      meshId: desc.meshId,
+      allowedSubheadings: desc.allowedSubheadings,
+      selectedSubheadings: [...(desc.qualifiers ?? []), ...blockSelectedQualifiers],
+      excludedQualifiers: desc.excludedQualifiers
+    },
+    blockImpliedSubheadings
+  );
 }
 
 export function subheadingToCentralCodeRust(subheading: string): string | null {
@@ -1384,6 +1414,9 @@ export function compileStructuredAxisRust(
               ? undefined
               : [],
         selectedSubheadings: combinedSubheadings,
+        ...(meta.excludedQualifiers && meta.excludedQualifiers.length > 0
+          ? { excludedQualifiers: [...meta.excludedQualifiers] }
+          : {}),
         treeNumbers: meta.treeNumbers ?? [],
         isPharmacologicalSubstance: Boolean(meta.isPharmacologicalSubstance),
         noExp: Boolean(meta.noExp || options?.noExplode),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -17,7 +17,8 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  Pill
+  Pill,
+  Search
 } from 'lucide-react';
 import {
   buildQuerySyntax,
@@ -30,6 +31,10 @@ import {
   removeEntryTermFromBlock,
   toggleBlockActiveState,
   toggleDescriptorOptionOnBlock,
+  addPharmaClassToBlock,
+  getGenericPlaceholderDescriptorIds,
+  removeDescriptorOrGroupFromBlock,
+  toggleDescriptorQualifierOnBlock,
   getActivePharmaExpansionForClass,
   getSiblingCoveredInnTermsForClass,
   updateBlockPharmaExpansion,
@@ -55,12 +60,18 @@ import {
   isPubMedGetUrlTooLong,
   lookupExcludedSuperclassesForDescriptors,
   lookupPharmaClassesForBlock,
+  searchPharmaClasses,
   type ExcludedPharmaSuperclassInfo,
   type PharmaClassLookupResult
 } from '../services/pharmaExpansionService';
-import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
+import {
+  AuditRefinementResult,
+  inferDeterministicAxisQualification,
+  isPassiveComparatorConcept
+} from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
+  resolveEffectiveDescriptorQualifiers,
   resolveRefinementCtaState,
   shouldDisplayStrategyConverged,
   type MeshDescriptorItem,
@@ -70,6 +81,37 @@ import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
 import ProsperoPrepPanel from './ProsperoPrepPanel';
 import { useTranslation } from '../i18n';
+
+const PRIORITY_MESH_QUALIFIERS: readonly string[] = [
+  'chemically induced',
+  'adverse effects',
+  'drug therapy',
+  'therapeutic use',
+  'etiology',
+  'toxicity',
+  'prevention and control',
+  'therapy',
+  'diagnosis',
+  'epidemiology',
+  'mortality',
+  'pharmacology'
+];
+
+function sortSubheadingsClinically(subheadings: readonly string[]): string[] {
+  const unique = Array.from(
+    new Set(subheadings.map((s) => s.trim().toLowerCase()).filter(Boolean))
+  );
+  const priorityMap = new Map<string, number>();
+  PRIORITY_MESH_QUALIFIERS.forEach((sh, idx) => priorityMap.set(sh, idx));
+  return unique.sort((a, b) => {
+    const pa = priorityMap.get(a);
+    const pb = priorityMap.get(b);
+    if (pa !== undefined && pb !== undefined) return pa - pb;
+    if (pa !== undefined) return -1;
+    if (pb !== undefined) return 1;
+    return a.localeCompare(b);
+  });
+}
 
 export interface QuerySyncPayload {
   readonly mappedBlocks?: MappedBlock[];
@@ -197,6 +239,20 @@ export default function EquationOutput({
     Record<string, boolean>
   >({});
   const [customInnInputs, setCustomInnInputs] = useState<Record<string, string>>({});
+  const [openQualifierPickerKey, setOpenQualifierPickerKey] = useState<string | null>(null);
+  const [openPharmaClassPickerByBlock, setOpenPharmaClassPickerByBlock] = useState<
+    Record<number, boolean>
+  >({});
+  const [pharmaClassQueryByBlock, setPharmaClassQueryByBlock] = useState<Record<number, string>>(
+    {}
+  );
+  const [pharmaClassResultsByBlock, setPharmaClassResultsByBlock] = useState<
+    Record<number, readonly PharmaClassLookupResult[]>
+  >({});
+  const [replaceGenericByBlock, setReplaceGenericByBlock] = useState<Record<number, boolean>>({});
+  const blockRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const pharmaSearchInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const pharmaSearchSeqRef = useRef<Record<number, number>>({});
 
   if (resultData !== syncedResultData) {
     const blocksChanged = resultData?.mappedBlocks !== syncedResultData?.mappedBlocks;
@@ -224,6 +280,11 @@ export default function EquationOutput({
     }
     if (isExternalBlocksChange) {
       setExpandedSynonymsByBlock({});
+      setOpenQualifierPickerKey(null);
+      setOpenPharmaClassPickerByBlock({});
+      setPharmaClassQueryByBlock({});
+      setPharmaClassResultsByBlock({});
+      setReplaceGenericByBlock({});
     }
   }
 
@@ -335,6 +396,86 @@ export default function EquationOutput({
       idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b
     );
     commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleRemoveDescriptor = (blockIdx: number, desc: MeshDescriptorItem) => {
+    const block = editableBlocks[blockIdx];
+    if (!block) return;
+    const result = removeDescriptorOrGroupFromBlock(block, desc.meshId || desc.descriptor);
+    if (!result.removed) return;
+    setOpenQualifierPickerKey(null);
+    const updatedBlocks = editableBlocks.map((b, idx) => (idx === blockIdx ? result.block : b));
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleToggleQualifier = (
+    blockIdx: number,
+    desc: MeshDescriptorItem,
+    qualifier: string
+  ) => {
+    const updatedBlocks = editableBlocks.map((b, idx) =>
+      idx === blockIdx
+        ? toggleDescriptorQualifierOnBlock(b, desc.meshId || desc.descriptor, qualifier)
+        : b
+    );
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleTogglePharmaClassPicker = (blockIdx: number) => {
+    const nextOpen = !openPharmaClassPickerByBlock[blockIdx];
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [blockIdx]: nextOpen }));
+    if (nextOpen) {
+      setTimeout(() => {
+        pharmaSearchInputRefs.current[blockIdx]?.focus();
+      }, 40);
+    }
+  };
+
+  const handlePharmaClassSearchChange = (blockIdx: number, query: string) => {
+    setPharmaClassQueryByBlock((prev) => ({ ...prev, [blockIdx]: query }));
+    const nextSeq = (pharmaSearchSeqRef.current[blockIdx] || 0) + 1;
+    pharmaSearchSeqRef.current[blockIdx] = nextSeq;
+    if (query.trim().length < 2) {
+      setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: [] }));
+      return;
+    }
+    void searchPharmaClasses(query, 12).then((results) => {
+      if (pharmaSearchSeqRef.current[blockIdx] === nextSeq) {
+        setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: results }));
+      }
+    });
+  };
+
+  const handleSelectPharmaClassToAdd = (blockIdx: number, cls: PharmaClassLookupResult) => {
+    const block = editableBlocks[blockIdx];
+    if (!block) return;
+    const genericIds = getGenericPlaceholderDescriptorIds(block);
+    const shouldReplaceGeneric = replaceGenericByBlock[blockIdx] ?? true;
+    const nextBlock = addPharmaClassToBlock(
+      block,
+      cls,
+      shouldReplaceGeneric && genericIds.length > 0
+        ? { replaceGenericDescriptorIds: genericIds }
+        : undefined
+    );
+    const updatedBlocks = editableBlocks.map((b, idx) => (idx === blockIdx ? nextBlock : b));
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [blockIdx]: false }));
+    setPharmaClassQueryByBlock((prev) => ({ ...prev, [blockIdx]: '' }));
+    setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: [] }));
+    setOpenPharmaDrawers((prev) => ({ ...prev, [`${blockIdx}-${cls.meshUi}`]: true }));
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleOpenPharmaClassPickerFromEditorial = () => {
+    const targetIdx = editableBlocks.findIndex(
+      (b) => b.picoType === 'I' && isMappedBlockActive(b)
+    );
+    if (targetIdx < 0) return;
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [targetIdx]: true }));
+    blockRefs.current['I']?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => {
+      pharmaSearchInputRefs.current[targetIdx]?.focus();
+    }, 100);
   };
 
   const handleToggleAxisActive = (picoType: MappedBlock['picoType'], nextActive: boolean) => {
@@ -727,6 +868,14 @@ export default function EquationOutput({
   const activePositiveBlockCount = editableBlocks.filter(
     (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
   ).length;
+  const activeIBlockIdx = editableBlocks.findIndex(
+    (b) => b.picoType === 'I' && isMappedBlockActive(b)
+  );
+  const showAddPharmaClassShortcut =
+    activeIBlockIdx >= 0 &&
+    ((effectivePharmaMatchesByBlock[activeIBlockIdx]?.length ?? 0) === 0 ||
+      (effectiveExcludedSuperclassesByBlock[activeIBlockIdx]?.length ?? 0) > 0 ||
+      getGenericPlaceholderDescriptorIds(editableBlocks[activeIBlockIdx]).length > 0);
 
   return (
     <section className="space-y-6">
@@ -894,6 +1043,9 @@ export default function EquationOutput({
               return (
                 <div
                   key={`${block.picoType}-${bIdx}`}
+                  ref={(el) => {
+                    blockRefs.current[block.picoType] = el;
+                  }}
                   className={`p-3.5 rounded-xl border space-y-2.5 transition-opacity ${
                     !blockActive
                       ? 'bg-slate-50/40 border-slate-200/80 opacity-60'
@@ -959,57 +1111,183 @@ export default function EquationOutput({
                         desc.meshId === 'Concept-Libre' ||
                         desc.meshId === 'Custom' ||
                         desc.meshId.startsWith('Concept-');
+                      const canRemoveDesc = removeDescriptorOrGroupFromBlock(
+                        block,
+                        desc.meshId || desc.descriptor
+                      ).removed;
+                      const allowedSubheadings = desc.allowedSubheadings || [];
+                      const showQualifierControls =
+                        !isNot && !isFreeTextConcept && allowedSubheadings.length > 0;
+                      const deterministicImplied = showQualifierControls
+                        ? inferDeterministicAxisQualification(
+                            block.picoType,
+                            block.originalText || block.descriptor
+                          ).impliedSubheadings
+                        : [];
+                      const blockImpliedSubheadings = showQualifierControls
+                        ? Array.from(
+                            new Set([...(block.impliedSubheadings || []), ...deterministicImplied])
+                          )
+                        : [];
+                      const activeQualifiers = showQualifierControls
+                        ? resolveEffectiveDescriptorQualifiers(
+                            desc,
+                            block.selectedQualifiers || [],
+                            blockImpliedSubheadings
+                          )
+                        : [];
+                      const qualifierPickerKey = `${bIdx}-${dIdx}`;
+                      const isQualifierPickerOpen = openQualifierPickerKey === qualifierPickerKey;
 
                       return (
                         <div
                           key={`${desc.meshId}-${dIdx}`}
-                          className="p-2 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2"
+                          className="p-2 rounded-lg bg-white border border-slate-200 space-y-1.5"
                         >
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            {isFreeTextConcept ? (
-                              <>
-                                <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">
-                                  {t.step2.freeTextConceptBadge}
-                                </span>
-                                <span className="text-xs font-bold text-slate-900 font-mono break-words">
-                                  "{desc.descriptor}"[tiab]
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold shrink-0">
-                                  {desc.meshId}
-                                </span>
-                                <span className="text-xs font-bold text-slate-900 font-mono break-words">
-                                  "{desc.descriptor}"[Mesh]
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          {!isFreeTextConcept && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              {isFreeTextConcept ? (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">
+                                    {t.step2.freeTextConceptBadge}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900 font-mono break-words">
+                                    "{desc.descriptor}"[tiab]
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold shrink-0">
+                                    {desc.meshId}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900 font-mono break-words">
+                                    "{desc.descriptor}"[Mesh]
+                                  </span>
+                                </>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5">
+                              {!isFreeTextConcept && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleDescriptorOption(bIdx, dIdx, 'noExp')}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                      desc.noExp
+                                        ? 'bg-amber-50 border-amber-400 text-amber-800'
+                                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    :NoExp
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleDescriptorOption(bIdx, dIdx, 'isMajor')}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                      desc.isMajor
+                                        ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    [Majr]
+                                  </button>
+                                  {showQualifierControls && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOpenQualifierPickerKey(
+                                          isQualifierPickerOpen ? null : qualifierPickerKey
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                        isQualifierPickerOpen || activeQualifiers.length > 0
+                                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {t.step2.addQualifierBtn}
+                                    </button>
+                                  )}
+                                </>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => toggleDescriptorOption(bIdx, dIdx, 'noExp')}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                                  desc.noExp
-                                    ? 'bg-amber-50 border-amber-400 text-amber-800'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                disabled={!canRemoveDesc || Boolean(isUpdatingQuery || isRefiningAudit)}
+                                title={
+                                  canRemoveDesc
+                                    ? t.step2.removeDescriptorTooltip
+                                    : t.step2.cannotRemoveLastDescriptorTooltip
+                                }
+                                aria-label={
+                                  canRemoveDesc
+                                    ? t.step2.removeDescriptorTooltip
+                                    : t.step2.cannotRemoveLastDescriptorTooltip
+                                }
+                                onClick={() => handleRemoveDescriptor(bIdx, desc)}
+                                className={`p-1 rounded border transition-colors ${
+                                  !canRemoveDesc || isUpdatingQuery || isRefiningAudit
+                                    ? 'border-slate-100 text-slate-300 cursor-not-allowed'
+                                    : 'border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 cursor-pointer'
                                 }`}
                               >
-                                :NoExp
+                                <X className="w-3 h-3" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleDescriptorOption(bIdx, dIdx, 'isMajor')}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                                  desc.isMajor
-                                    ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
-                                }`}
-                              >
-                                [Majr]
-                              </button>
+                            </div>
+                          </div>
+
+                          {showQualifierControls && activeQualifiers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {activeQualifiers.map((sh) => (
+                                <span
+                                  key={sh}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-mono text-emerald-800"
+                                >
+                                  <span>/{sh}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleQualifier(bIdx, desc, sh)}
+                                    className="text-emerald-600 hover:text-rose-600 cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {showQualifierControls && isQualifierPickerOpen && (
+                            <div className="p-2 rounded-md bg-slate-50 border border-slate-200 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-semibold text-slate-600">
+                                  {t.step2.qualifiersPickerTitle}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenQualifierPickerKey(null)}
+                                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                                {sortSubheadingsClinically(allowedSubheadings).map((sh) => {
+                                  const isActive = activeQualifiers.includes(sh);
+                                  return (
+                                    <button
+                                      key={sh}
+                                      type="button"
+                                      onClick={() => handleToggleQualifier(bIdx, desc, sh)}
+                                      className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                                        isActive
+                                          ? 'bg-emerald-600 border-emerald-600 text-white font-semibold'
+                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      /{sh}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1390,6 +1668,136 @@ export default function EquationOutput({
                         })}
                       </div>
                     )}
+
+                  {/* Sélecteur local bilingue de classes thérapeutiques BDPM/ATC (axes I et C uniquement) */}
+                  {(block.picoType === 'I' || block.picoType === 'C') && (() => {
+                    const isPickerOpen = Boolean(openPharmaClassPickerByBlock[bIdx]);
+                    const searchQuery = pharmaClassQueryByBlock[bIdx] || '';
+                    const searchResults = pharmaClassResultsByBlock[bIdx] || [];
+                    const genericIds = getGenericPlaceholderDescriptorIds(block);
+                    const genericDescriptorLabel =
+                      genericIds.length > 0
+                        ? (block.descriptors || []).find((d) => genericIds.includes(d.meshId))
+                            ?.descriptor || genericIds[0]
+                        : '';
+                    const shouldReplaceGeneric = replaceGenericByBlock[bIdx] ?? true;
+
+                    return (
+                      <div className="pt-1 space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => handleTogglePharmaClassPicker(bIdx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-800 text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          <Pill className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>{t.step2.addPharmaClassBtn}</span>
+                        </button>
+
+                        {isPickerOpen && (
+                          <div className="p-2.5 rounded-lg border border-indigo-200 bg-white space-y-2 shadow-2xs">
+                            <div className="flex items-center gap-1.5">
+                              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <input
+                                ref={(el) => {
+                                  pharmaSearchInputRefs.current[bIdx] = el;
+                                }}
+                                type="text"
+                                value={searchQuery}
+                                onChange={(e) =>
+                                  handlePharmaClassSearchChange(bIdx, e.target.value)
+                                }
+                                placeholder={t.step2.pharmaClassSearchPlaceholder}
+                                className="flex-1 rounded-md border border-slate-200 bg-slate-50/60 focus:bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenPharmaClassPickerByBlock((prev) => ({
+                                    ...prev,
+                                    [bIdx]: false
+                                  }))
+                                }
+                                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {genericIds.length > 0 && (
+                              <label className="flex items-start gap-1.5 text-[11px] text-amber-900 bg-amber-50/70 border border-amber-200 rounded-md px-2 py-1.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={shouldReplaceGeneric}
+                                  onChange={(e) =>
+                                    setReplaceGenericByBlock((prev) => ({
+                                      ...prev,
+                                      [bIdx]: e.target.checked
+                                    }))
+                                  }
+                                  className="mt-0.5 rounded border-amber-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                />
+                                <span>
+                                  {t.step2.pharmaClassReplaceGenericLabel.replace(
+                                    '{label}',
+                                    genericDescriptorLabel
+                                  )}
+                                </span>
+                              </label>
+                            )}
+
+                            {searchQuery.trim().length >= 2 && (
+                              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-md border border-slate-200">
+                                {searchResults.length === 0 ? (
+                                  <div className="px-2.5 py-2 text-[11px] text-slate-500">
+                                    {t.step2.pharmaClassNoResults}
+                                  </div>
+                                ) : (
+                                  searchResults.map((cls) => {
+                                    const primaryLabel = cls.labelFr || cls.meshLabel;
+                                    const showSecondaryMeshLabel =
+                                      Boolean(cls.labelFr) &&
+                                      cls.labelFr!.toLowerCase() !== cls.meshLabel.toLowerCase();
+                                    const codeBadge = cls.atcCodes[0] || cls.meshUi;
+                                    return (
+                                      <button
+                                        key={cls.meshUi}
+                                        type="button"
+                                        onClick={() => handleSelectPharmaClassToAdd(bIdx, cls)}
+                                        className="w-full px-2.5 py-1.5 text-left hover:bg-indigo-50/60 transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-semibold text-slate-800 break-words">
+                                            {primaryLabel}
+                                          </div>
+                                          {showSecondaryMeshLabel && (
+                                            <div className="text-[10px] font-mono text-slate-500 break-words">
+                                              {cls.meshLabel}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-600">
+                                            {codeBadge}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                                            {t.step2.pharmaClassMoleculesCount.replace(
+                                              '{count}',
+                                              String(cls.molecules.length)
+                                            )}
+                                          </span>
+                                        </div>
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Synonymes [TiAb] */}
                   {(() => {
@@ -2287,8 +2695,19 @@ export default function EquationOutput({
                         </li>
                       ))}
                     </ul>
-                    {(showDisableOutcomeShortcut || onBackToStep1) && (
+                    {(showDisableOutcomeShortcut || showAddPharmaClassShortcut || onBackToStep1) && (
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-200/70">
+                        {showAddPharmaClassShortcut && (
+                          <button
+                            type="button"
+                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                            onClick={handleOpenPharmaClassPickerFromEditorial}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <Pill className="w-3 h-3" />
+                            <span>{t.step2.editorialShortcutAddPharmaClassBtn}</span>
+                          </button>
+                        )}
                         {showDisableOutcomeShortcut && (
                           <button
                             type="button"

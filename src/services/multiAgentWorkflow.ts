@@ -4,6 +4,7 @@ import {
   finalizePressStatus,
   compileAxisBlockRust,
   compileStructuredAxisRust,
+  resolveEffectiveDescriptorQualifiers,
   quoteEmbaseLiteralRust,
   sanitizeEmbaseLiteralRust,
   CompiledAxisOutputRust,
@@ -29,6 +30,7 @@ import {
   QueryPatchProposal,
   PatchApplicationResult,
   getNormalizedInnExpansionsByClass,
+  isValidEnglishSearchTerm,
   summarizeInnExpansionsByClass
 } from '../types/structuredQuery';
 import {
@@ -39,6 +41,7 @@ import {
 import {
   lookupPharmaClassesForBlock,
   lookupPharmaClassesForDescriptors,
+  registerAttachedPharmaClassKey,
   shouldOfferPharmaExpansionForClass,
   type PharmaClassLookupResult
 } from './pharmaExpansionService';
@@ -122,6 +125,7 @@ export interface MappedBlock {
   readonly expandedInnTerms?: readonly string[];
   readonly innExpansionMeta?: InnExpansionMeta;
   readonly innExpansionsByClass?: Readonly<Record<string, InnClassExpansionEntry>>;
+  readonly attachedPharmaClassKeys?: readonly string[];
   truncationTerms?: string[];
   selectedQualifiers?: string[];
   allowedSubheadings?: string[];
@@ -219,6 +223,9 @@ export function buildAxisCompilationPayload(
     selectedSubheadings: isNotBlock
       ? []
       : [...(d.qualifiers ?? []), ...(block.selectedQualifiers ?? [])],
+    ...(d.excludedQualifiers && d.excludedQualifiers.length > 0
+      ? { excludedQualifiers: [...d.excludedQualifiers] }
+      : {}),
     treeNumbers: d.treeNumbers ?? [],
     isPharmacologicalSubstance: Boolean(d.isPharmacologicalSubstance ?? block.isPharmacologicalSubstance),
     noExp: Boolean(d.noExp || settings.noExplode),
@@ -1551,6 +1558,9 @@ function buildDescriptorNodeMetadataMap(
     meshId: item.meshId,
     allowedSubheadings: item.allowedSubheadings,
     selectedSubheadings: item.qualifiers,
+    ...(item.excludedQualifiers && item.excludedQualifiers.length > 0
+      ? { excludedQualifiers: [...item.excludedQualifiers] }
+      : {}),
     treeNumbers: item.treeNumbers,
     isPharmacologicalSubstance: item.isPharmacologicalSubstance,
     noExp: item.noExp,
@@ -1578,7 +1588,12 @@ function buildDescriptorNodeMetadataMap(
       ...(existing ?? toNode(item)),
       noExp: Boolean(item.noExp),
       isMajor: Boolean(item.isMajor),
-      selectedSubheadings: item.qualifiers ?? existing?.selectedSubheadings
+      selectedSubheadings: item.qualifiers ?? existing?.selectedSubheadings,
+      ...(item.excludedQualifiers !== undefined
+        ? { excludedQualifiers: [...item.excludedQualifiers] }
+        : existing?.excludedQualifiers
+          ? { excludedQualifiers: [...existing.excludedQualifiers] }
+          : {})
     });
   }
 
@@ -2288,6 +2303,467 @@ export function toggleDescriptorOptionOnBlock(
     ...(existingMeta ?? targetDesc),
     [field]: updatedDesc[field]
   });
+
+  return {
+    ...block,
+    descriptors: nextDescriptors,
+    descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
+  };
+}
+
+export const GENERIC_PLACEHOLDER_MESH_IDS = new Set<string>(['D004364']);
+
+/**
+ * Retourne les identifiants MeSH des descripteurs génériques de remplissage présents sur un bloc
+ * (ex. `D004364` *Pharmaceutical Preparations*) éligibles au remplacement lors de l'ajout d'une classe BDPM/ATC.
+ */
+export function getGenericPlaceholderDescriptorIds(block: MappedBlock): string[] {
+  const out: string[] = [];
+  for (const desc of block.descriptors || []) {
+    const normId = (desc.meshId || '').trim().toUpperCase();
+    if (GENERIC_PLACEHOLDER_MESH_IDS.has(normId) && !out.includes(normId)) {
+      out.push(normId);
+    }
+  }
+  return out;
+}
+
+function cloneBlockDescriptorMetadataMap(block: MappedBlock): Map<string, MeshDescriptorItem> {
+  const map = new Map<string, MeshDescriptorItem>();
+  if (block.descriptorMetadata) {
+    const rawEntries: Iterable<readonly [string, MeshDescriptorItem]> =
+      block.descriptorMetadata instanceof Map
+        ? block.descriptorMetadata.entries()
+        : Object.entries(block.descriptorMetadata as Readonly<Record<string, MeshDescriptorItem>>);
+    for (const [key, item] of rawEntries) {
+      if (item && typeof item === 'object') {
+        map.set(key, { ...item });
+      }
+    }
+  }
+  for (const desc of block.descriptors || []) {
+    if (desc.descriptor && !map.has(desc.descriptor)) {
+      map.set(desc.descriptor, { ...desc });
+    }
+  }
+  return map;
+}
+
+function normalizeQualifierComparisonKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s*&\s*/g, ' and ')
+    .replace(/\s+/g, ' ');
+}
+
+function generateNextBlockGroupId(
+  picoType: MappedBlock['picoType'],
+  groups: readonly ConceptGroup[]
+): string {
+  const prefix = picoType.toLowerCase();
+  const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  let maxNum = 0;
+  const existing = new Set<string>();
+  for (const g of groups) {
+    existing.add(g.id.toLowerCase());
+    const m = re.exec(g.id);
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  let next = maxNum + 1;
+  while (existing.has(`${prefix}-${next}`)) next += 1;
+  return `${prefix}-${next}`;
+}
+
+/**
+ * Ajoute une classe thérapeutique issue de l'index BDPM/ATC (`Dxxxxxx` ou `ATC4:XXXXX`)
+ * sur un bloc `I` ou `C`, enregistre sa clé pour ouvrir immédiatement son tiroir BDPM,
+ * et remplace optionnellement les descripteurs génériques spécifiés (ex. `D004364`).
+ */
+export function addPharmaClassToBlock(
+  block: MappedBlock,
+  cls: PharmaClassLookupResult,
+  options?: { readonly replaceGenericDescriptorIds?: readonly string[] }
+): MappedBlock {
+  const replaceIds = new Set(
+    (options?.replaceGenericDescriptorIds ?? []).map((id) => id.trim().toUpperCase()).filter(Boolean)
+  );
+  const replacedDescLabels = new Set<string>();
+  for (const desc of block.descriptors || []) {
+    if (replaceIds.has((desc.meshId || '').trim().toUpperCase())) {
+      replacedDescLabels.add(desc.descriptor.trim().toLowerCase());
+    }
+  }
+
+  let nextDescriptors = (block.descriptors || []).filter(
+    (d) => !replaceIds.has((d.meshId || '').trim().toUpperCase())
+  );
+  const nextMetaMap = cloneBlockDescriptorMetadataMap(block);
+  for (const [key, item] of Array.from(nextMetaMap.entries())) {
+    if (
+      replaceIds.has((item.meshId || '').trim().toUpperCase()) ||
+      replacedDescLabels.has(key.trim().toLowerCase())
+    ) {
+      nextMetaMap.delete(key);
+    }
+  }
+
+  const isValidMeshUi = /^D\d{6,}$/i.test((cls.meshUi || '').trim());
+  const normalizedUi = cls.meshUi.trim().toUpperCase();
+  const cleanLabelEn = (cls.meshLabel || '').trim();
+  const cleanLabelLower = cleanLabelEn.toLowerCase();
+
+  if (isValidMeshUi && cleanLabelEn) {
+    const alreadyPresent = nextDescriptors.some(
+      (d) =>
+        d.meshId.trim().toUpperCase() === normalizedUi ||
+        d.descriptor.trim().toLowerCase() === cleanLabelLower
+    );
+    if (!alreadyPresent) {
+      const newDesc: MeshDescriptorItem = {
+        descriptor: cleanLabelEn,
+        meshId: normalizedUi,
+        noExp: false,
+        isMajor: false,
+        qualifiers: [],
+        isPharmacologicalSubstance: false
+      };
+      nextDescriptors = [...nextDescriptors, newDesc];
+      nextMetaMap.set(cleanLabelEn, newDesc);
+    }
+  }
+
+  const candidateFreeTerms = isValidEnglishSearchTerm(cleanLabelLower)
+    ? [cleanLabelLower]
+    : cls.molecules.slice(0, 3).map((m) => m.inn).filter((t) => isValidEnglishSearchTerm(t));
+
+  let nextStructuredAxis: StructuredAxis | undefined = block.structuredAxis;
+  if (block.structuredAxis) {
+    const filteredGroups = block.structuredAxis.groups
+      .map((g) => {
+        if (replacedDescLabels.size === 0) return g;
+        const remainingMesh = g.meshDescriptors.filter(
+          (md) => !replacedDescLabels.has(md.trim().toLowerCase())
+        );
+        const hadReplacedMesh = remainingMesh.length !== g.meshDescriptors.length;
+        if (!hadReplacedMesh) return g;
+        const remainingFree = g.freeTermsEn.filter(
+          (ft) => !replacedDescLabels.has(ft.trim().toLowerCase())
+        );
+        const stillHasOwnContent =
+          remainingMesh.length > 0 ||
+          (g.scrTerms?.length ?? 0) > 0 ||
+          (g.expandedInnTerms?.length ?? 0) > 0;
+        if (!stillHasOwnContent) {
+          return null;
+        }
+        return {
+          ...g,
+          meshDescriptors: remainingMesh,
+          freeTermsEn: remainingFree,
+          resolutionState:
+            remainingMesh.length > 0
+              ? ('mesh' as const)
+              : g.scrTerms.length > 0
+                ? ('supplementary_concept' as const)
+                : ('free_text' as const)
+        };
+      })
+      .filter((g): g is ConceptGroup => g !== null);
+
+    const alreadyHasGroup = filteredGroups.some(
+      (g) =>
+        (isValidMeshUi &&
+          g.meshDescriptors.some((md) => md.trim().toLowerCase() === cleanLabelLower)) ||
+        (g.conceptEn || '').trim().toLowerCase() === cleanLabelLower
+    );
+
+    const nextGroups = alreadyHasGroup
+      ? filteredGroups
+      : [
+          ...filteredGroups,
+          {
+            id: generateNextBlockGroupId(block.picoType, filteredGroups),
+            labelFr: (cls.labelFr || cleanLabelEn || normalizedUi).trim(),
+            conceptEn: cleanLabelEn || normalizedUi,
+            kind: 'drug_class' as const,
+            meshDescriptors: isValidMeshUi && cleanLabelEn ? [cleanLabelEn] : [],
+            scrTerms: [],
+            freeTermsEn: candidateFreeTerms,
+            resolutionState: isValidMeshUi && cleanLabelEn ? ('mesh' as const) : ('free_text' as const)
+          }
+        ];
+
+    nextStructuredAxis = {
+      ...block.structuredAxis,
+      active: block.structuredAxis.active,
+      groups: nextGroups
+    };
+  }
+
+  const nextEntryTerms = nextStructuredAxis
+    ? Array.from(
+        new Set(
+          nextStructuredAxis.groups
+            .filter((g) => !g.excludedByCochraneDefault)
+            .flatMap((g) => [...g.freeTermsEn, ...g.scrTerms])
+        )
+      )
+    : Array.from(
+        new Set([
+          ...(block.entryTerms || []).filter(
+            (t) => !replacedDescLabels.has(t.trim().toLowerCase())
+          ),
+          ...candidateFreeTerms
+        ])
+      );
+
+  const nextAttachedKeys = registerAttachedPharmaClassKey(block.attachedPharmaClassKeys, cls);
+  const primaryDesc = nextDescriptors[0];
+
+  return {
+    ...block,
+    descriptor: primaryDesc?.descriptor || cleanLabelEn || block.descriptor,
+    meshId: primaryDesc?.meshId || (isValidMeshUi ? normalizedUi : block.meshId),
+    descriptors: nextDescriptors,
+    entryTerms: nextEntryTerms,
+    attachedPharmaClassKeys: nextAttachedKeys,
+    ...(nextStructuredAxis ? { structuredAxis: nextStructuredAxis } : {}),
+    descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
+  };
+}
+
+export interface RemoveDescriptorOrGroupResult {
+  readonly block: MappedBlock;
+  readonly removed: boolean;
+  readonly blockedReason?: 'last_emittable_term';
+}
+
+/**
+ * Retire un descripteur MeSH (et son groupe associé s'il devient vide) d'un bloc,
+ * en bloquant proprement (`blockedReason: 'last_emittable_term'`) si cela viderait
+ * totalement l'axe de tout terme émettable.
+ */
+export function removeDescriptorOrGroupFromBlock(
+  block: MappedBlock,
+  descriptorIdOrMeshLabel: string
+): RemoveDescriptorOrGroupResult {
+  const needle = (descriptorIdOrMeshLabel || '').trim().toLowerCase();
+  if (!needle) {
+    return { block, removed: false };
+  }
+
+  const targetDesc = (block.descriptors || []).find(
+    (d) =>
+      d.meshId.trim().toLowerCase() === needle || d.descriptor.trim().toLowerCase() === needle
+  );
+  if (!targetDesc) {
+    return { block, removed: false };
+  }
+
+  const targetMeshIdLower = targetDesc.meshId.trim().toLowerCase();
+  const targetLabelLower = targetDesc.descriptor.trim().toLowerCase();
+
+  const nextDescriptors = (block.descriptors || []).filter(
+    (d) =>
+      !(
+        d.meshId.trim().toLowerCase() === targetMeshIdLower &&
+        d.descriptor.trim().toLowerCase() === targetLabelLower
+      )
+  );
+
+  const nextMetaMap = cloneBlockDescriptorMetadataMap(block);
+  for (const [key, item] of Array.from(nextMetaMap.entries())) {
+    if (
+      key.trim().toLowerCase() === targetLabelLower ||
+      (item.meshId.trim().toLowerCase() === targetMeshIdLower &&
+        item.descriptor.trim().toLowerCase() === targetLabelLower)
+    ) {
+      nextMetaMap.delete(key);
+    }
+  }
+
+  let nextStructuredAxis: StructuredAxis | undefined = block.structuredAxis;
+  let nextEntryTerms = [...(block.entryTerms || [])];
+
+  if (block.structuredAxis) {
+    const nextGroups = block.structuredAxis.groups
+      .map((g) => {
+        const remainingMesh = g.meshDescriptors.filter(
+          (md) => md.trim().toLowerCase() !== targetLabelLower
+        );
+        if (remainingMesh.length === g.meshDescriptors.length) {
+          return g;
+        }
+        const remainingFree = g.freeTermsEn.filter(
+          (ft) => ft.trim().toLowerCase() !== targetLabelLower
+        );
+        const stillEmittableGroup =
+          remainingMesh.length > 0 ||
+          (g.scrTerms?.length ?? 0) > 0 ||
+          (g.expandedInnTerms?.length ?? 0) > 0 ||
+          (remainingFree.length > 0 && nextDescriptors.length > 0);
+        if (!stillEmittableGroup) {
+          return null;
+        }
+        return {
+          ...g,
+          meshDescriptors: remainingMesh,
+          freeTermsEn: remainingFree,
+          resolutionState:
+            remainingMesh.length > 0
+              ? ('mesh' as const)
+              : g.scrTerms.length > 0
+                ? ('supplementary_concept' as const)
+                : ('free_text' as const)
+        };
+      })
+      .filter((g): g is ConceptGroup => g !== null);
+
+    const hasEmittableInAxis = nextGroups.some(
+      (g) =>
+        !g.excludedByCochraneDefault &&
+        (g.meshDescriptors.length > 0 ||
+          g.scrTerms.length > 0 ||
+          g.freeTermsEn.length > 0 ||
+          (g.expandedInnTerms?.length ?? 0) > 0)
+    );
+
+    if (!hasEmittableInAxis) {
+      return {
+        block,
+        removed: false,
+        blockedReason: 'last_emittable_term'
+      };
+    }
+
+    nextStructuredAxis = {
+      ...block.structuredAxis,
+      groups: nextGroups
+    };
+    nextEntryTerms = Array.from(
+      new Set(
+        nextGroups
+          .filter((g) => !g.excludedByCochraneDefault)
+          .flatMap((g) => [...g.freeTermsEn, ...g.scrTerms])
+      )
+    );
+  } else {
+    nextEntryTerms = nextEntryTerms.filter((t) => t.trim().toLowerCase() !== targetLabelLower);
+    const hasEmittableLegacy =
+      nextDescriptors.length > 0 ||
+      nextEntryTerms.length > 0 ||
+      (block.expandedInnTerms?.length ?? 0) > 0;
+    if (!hasEmittableLegacy) {
+      return {
+        block,
+        removed: false,
+        blockedReason: 'last_emittable_term'
+      };
+    }
+  }
+
+  const nextAttachedKeys = (block.attachedPharmaClassKeys ?? []).filter(
+    (k) => k.trim().toLowerCase() !== targetMeshIdLower
+  );
+  const nextPrimary = nextDescriptors[0];
+
+  return {
+    removed: true,
+    block: {
+      ...block,
+      descriptor: nextPrimary?.descriptor || nextEntryTerms[0] || block.descriptor,
+      meshId: nextPrimary?.meshId || 'Concept-Libre',
+      descriptors: nextDescriptors,
+      entryTerms: nextEntryTerms,
+      ...(block.attachedPharmaClassKeys ? { attachedPharmaClassKeys: nextAttachedKeys } : {}),
+      ...(nextStructuredAxis ? { structuredAxis: nextStructuredAxis } : {}),
+      descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
+    }
+  };
+}
+
+/**
+ * Active ou désactive un sous-descripteur MeSH (`qualifier`, ex. `chemically induced`, `adverse effects`)
+ * sur un descripteur donné d'un `MappedBlock`.
+ * Si le qualificateur retiré provenait de `impliedSubheadings` ou de l'inférence déterministe,
+ * il est explicitement enregistré dans `excludedQualifiers` afin que `resolveActiveSubheadingsRust`
+ * respecte le choix du chercheur après recompilation PubMed / Embase.com / Cochrane CENTRAL.
+ */
+export function toggleDescriptorQualifierOnBlock(
+  block: MappedBlock,
+  descriptorIdOrLabel: string,
+  rawQualifier: string
+): MappedBlock {
+  const qualKey = normalizeQualifierComparisonKey(rawQualifier);
+  const needle = (descriptorIdOrLabel || '').trim().toLowerCase();
+  if (!qualKey || !needle) {
+    return block;
+  }
+
+  const targetIdx = (block.descriptors || []).findIndex(
+    (d) =>
+      d.meshId.trim().toLowerCase() === needle || d.descriptor.trim().toLowerCase() === needle
+  );
+  if (targetIdx < 0) {
+    return block;
+  }
+
+  const targetDesc = block.descriptors[targetIdx];
+  const inferred = inferDeterministicAxisQualification(
+    block.picoType,
+    block.originalText || block.descriptor
+  );
+  const effectiveImplied = Array.from(
+    new Set([...(block.impliedSubheadings ?? []), ...inferred.impliedSubheadings])
+  );
+  const currentlyActive = resolveEffectiveDescriptorQualifiers(
+    targetDesc,
+    block.selectedQualifiers ?? [],
+    effectiveImplied
+  );
+  const isCurrentlyActive = currentlyActive.includes(qualKey);
+
+  const prevQuals = (targetDesc.qualifiers ?? []).map(normalizeQualifierComparisonKey).filter(Boolean);
+  const prevExcluded = (targetDesc.excludedQualifiers ?? [])
+    .map(normalizeQualifierComparisonKey)
+    .filter(Boolean);
+
+  let nextQuals: string[];
+  let nextExcluded: string[];
+
+  if (isCurrentlyActive) {
+    nextQuals = prevQuals.filter((q) => q !== qualKey);
+    nextExcluded = Array.from(new Set([...prevExcluded, qualKey]));
+  } else {
+    nextQuals = Array.from(new Set([...prevQuals, qualKey]));
+    nextExcluded = prevExcluded.filter((q) => q !== qualKey);
+  }
+
+  const updatedDesc: MeshDescriptorItem = {
+    ...targetDesc,
+    qualifiers: nextQuals,
+    ...(nextExcluded.length > 0 ? { excludedQualifiers: nextExcluded } : {})
+  };
+  if (nextExcluded.length === 0 && 'excludedQualifiers' in updatedDesc) {
+    delete (updatedDesc as { excludedQualifiers?: string[] }).excludedQualifiers;
+  }
+
+  const nextDescriptors = block.descriptors.map((d, idx) => (idx === targetIdx ? updatedDesc : d));
+  const nextMetaMap = cloneBlockDescriptorMetadataMap(block);
+  const existingMeta = nextMetaMap.get(targetDesc.descriptor);
+  const mergedMeta: MeshDescriptorItem = {
+    ...(existingMeta ?? targetDesc),
+    qualifiers: nextQuals,
+    ...(nextExcluded.length > 0 ? { excludedQualifiers: nextExcluded } : {})
+  };
+  if (nextExcluded.length === 0 && 'excludedQualifiers' in mergedMeta) {
+    delete (mergedMeta as { excludedQualifiers?: string[] }).excludedQualifiers;
+  }
+  nextMetaMap.set(targetDesc.descriptor, mergedMeta);
 
   return {
     ...block,
