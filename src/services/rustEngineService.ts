@@ -1707,6 +1707,7 @@ const INPUT_TERM_NOISE_WORDS = new Set<string>([
   'tolerance', 'evaluation', 'critere', 'criteres', 'jugement', 'principal', 'principale',
   'corporel', 'corporelle', 'restriction',
   'prevention', 'controle', 'induit', 'induite', 'induits', 'induites', 'chimiquement',
+  'medicamenteux', 'medicamenteuse', 'medicamenteuses',
   'association', 'associe', 'associee', 'associes', 'associees', 'comparaison', 'compare',
   'severity', 'severe', 'moderate', 'moderately', 'mild', 'acute', 'chronic', 'stable',
   'unstable', 'active', 'inactive', 'primary', 'secondary', 'general', 'overall', 'total',

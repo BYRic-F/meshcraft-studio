@@ -924,6 +924,54 @@ export function isUnrestrictedDemographicConcept(rawText: string): boolean {
   );
 }
 
+const POSTPOSED_DRUG_ADJECTIVE_FOLDED_RE = /\bmedicamenteu(?:x|se|ses)\b/;
+const POSTPOSED_DRUG_ADJECTIVE_RAW_RE = /\bm[ée]dicamenteu(?:x|se|ses)\b/gi;
+const NON_PATHOLOGICAL_PROCESS_HEAD_RE =
+  /\b(?:traitements?|therapies?|prises?\s+en\s+charge|observances?|adhesions?|inobservances?|consommations?|prescriptions?|deprescriptions?|erreurs?|interactions?|reponses?|recours|escalades?|ajustements?|adaptations?|conciliations?|bilans?|revues?|optimisations?|couts?|depenses?|fardeaux?|charges?|besoins?|effets?\s+indesirables?|iatrogenies?)\b/;
+
+function foldFrenchAsciiForQualification(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Détecte l'adjectif postposé « médicamenteux / médicamenteuse(s) » sur une clause d'Outcome (`O`)
+ * en excluant les noms têtes de processus, soins ou comportements non pathologiques
+ * (traitement, observance, erreur, interaction, conciliation, coût, effet indésirable, iatrogénie…).
+ */
+export function hasPostposedDrugInducedAdjective(clause: string): boolean {
+  const folded = foldFrenchAsciiForQualification(clause || '');
+  if (!folded) return false;
+
+  const match = POSTPOSED_DRUG_ADJECTIVE_FOLDED_RE.exec(folded);
+  if (!match || match.index === 0) {
+    return false;
+  }
+
+  const prefixBeforeAdjective = folded.slice(0, match.index).trim();
+  if (!/[a-z]{2,}/.test(prefixBeforeAdjective)) {
+    return false;
+  }
+
+  if (NON_PATHOLOGICAL_PROCESS_HEAD_RE.test(prefixBeforeAdjective)) {
+    return false;
+  }
+
+  return true;
+}
+
+const CAUSAL_CHEMICALLY_INDUCED_EXPLICIT_RE =
+  /\b(?:induit(?:e|s|es)?\s+chimiquement|chimiquement\s+induit(?:e|s|es)?|induit(?:e|s|es)?\s+par\s+(?:les?\s+|des?\s+|un[e]?\s+|certains?\s+)?(?:m[ée]dicaments?|substances?|traitements?)|d['’]origine\s+m[ée]dicamenteuse|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically[\s-]+induced|drug[\s-]+induced|medication[\s-]+induced|adverse\s+effect\s+of)\b/i;
+
+const CAUSAL_CHEMICALLY_INDUCED_STRIP_RE = new RegExp(
+  CAUSAL_CHEMICALLY_INDUCED_EXPLICIT_RE.source,
+  'gi'
+);
+
 /**
  * Inférence morphosyntaxique déterministe de la qualification d'un axe PICO/PECO
  */
@@ -1004,24 +1052,44 @@ export function inferDeterministicAxisQualification(
   }
 
   const causalChemicallyInducedPattern =
+    axisType === 'O' && CAUSAL_CHEMICALLY_INDUCED_EXPLICIT_RE.test(clean);
+
+  const outcomeClauses =
+    axisType === 'O'
+      ? clean
+          .split(/[,;]/)
+          .map((c) => c.trim())
+          .filter(Boolean)
+      : [];
+  const hasGuardedDrugInducedAdjective =
     axisType === 'O' &&
-    /\b(?:induit(?:e|s|es)?\s+chimiquement|chimiquement\s+induit(?:e|s|es)?|induit(?:e|s|es)?\s+par\s+(?:les?\s+|des?\s+|un[e]?\s+|certains?\s+)?(?:m[ée]dicaments?|substances?|traitements?)|d['’]origine\s+m[ée]dicamenteuse|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically[\s-]+induced|drug[\s-]+induced|medication[\s-]+induced|adverse\s+effect\s+of)\b/i.test(
-      clean
+    !causalChemicallyInducedPattern &&
+    outcomeClauses.some((clause) => hasPostposedDrugInducedAdjective(clause));
+
+  if (causalChemicallyInducedPattern || hasGuardedDrugInducedAdjective) {
+    const clauses = outcomeClauses.filter(
+      (c) =>
+        !/^(?:effets?\s+ind[ée]sirables?(?:\s+m[ée]dicamenteux)?|pharmacovigilance|iatrog[ée]nie)$/i.test(
+          c
+        )
     );
 
-  if (causalChemicallyInducedPattern) {
-    const clauses = clean
-      .split(/[,;]/)
-      .map(c => c.trim())
-      .filter(c => !/^(?:effets?\s+ind[ée]sirables?(?:\s+m[ée]dicamenteux)?|pharmacovigilance|iatrog[ée]nie)$/i.test(c));
-
     const strippedClauses = (clauses.length > 0 ? clauses : [clean])
-      .map(c =>
-        c
-          .replace(/\b(?:induit(?:e|s|es)?\s+chimiquement|chimiquement\s+induit(?:e|s|es)?|induit(?:e|s|es)?\s+par\s+(?:les?\s+|des?\s+|un[e]?\s+|certains?\s+)?(?:m[ée]dicaments?|substances?|traitements?)|d['’]origine\s+m[ée]dicamenteuse|secondaires?\s+(?:[àa]\s+la\s+prise\s+de\s+m[ée]dicaments?|aux\s+m[ée]dicaments?)|chemically[\s-]+induced|drug[\s-]+induced|medication[\s-]+induced|adverse\s+effect\s+of)\b/gi, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-      )
+      .map((c) => {
+        if (CAUSAL_CHEMICALLY_INDUCED_EXPLICIT_RE.test(c)) {
+          return c
+            .replace(CAUSAL_CHEMICALLY_INDUCED_STRIP_RE, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+        if (hasPostposedDrugInducedAdjective(c)) {
+          return c
+            .replace(POSTPOSED_DRUG_ADJECTIVE_RAW_RE, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        }
+        return c;
+      })
       .filter(Boolean);
 
     const coreConcept = strippedClauses.join(', ') || clean;
