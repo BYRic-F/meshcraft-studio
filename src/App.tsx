@@ -18,6 +18,8 @@ import {
   applyIncrementalPatchPipeline,
   applyLocalQueryUpdateToResult,
   applyManualAiAuditReportToResult,
+  applyAxisToggleToReviewState,
+  isMappedBlockActive,
   resolveFreshReviewSettings,
   resolvePostCommitNoOpFingerprint,
   resolveManualAuditContext,
@@ -731,6 +733,35 @@ function MeSHcraftStudioShell() {
     []
   );
 
+  const handleToggleAxisActive = useCallback(
+    (picoType: MappedBlock['picoType'], nextActive: boolean) => {
+      const currentResult = resultDataRef.current ?? resultData;
+      if (!currentResult || isBusyStep2) return;
+      const outcome = applyAxisToggleToReviewState({
+        currentResult,
+        picoInputs,
+        currentSettings: settings,
+        picoType,
+        nextActive
+      });
+      if (!outcome.changed) return;
+
+      hasUserEditedRef.current = true;
+      setHasUnsavedStep2Edits(true);
+      setJustSavedStep2(false);
+      setIsAiAuditStale(true);
+      setLastNoOpPatchFingerprint(null);
+      setSettings(outcome.nextSettings);
+      resultDataRef.current = outcome.nextResult;
+      setResultData(outcome.nextResult);
+      persistImmediateDraft({
+        resultData: outcome.nextResult,
+        settings: outcome.nextSettings
+      });
+    },
+    [resultData, isBusyStep2, picoInputs, settings, persistImmediateDraft]
+  );
+
   const handleUpdatePubMedQuery = async (
     newQuery: string,
     syncPayload?: {
@@ -825,11 +856,12 @@ function MeSHcraftStudioShell() {
       }
 
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
-      const totalSynonyms = (effectiveBlocks || []).reduce(
+      const activeMappedBlocks = (effectiveBlocks || []).filter((b) => isMappedBlockActive(b));
+      const totalSynonyms = activeMappedBlocks.reduce(
         (acc, b) => acc + (b.entryTerms?.length || 0),
         0
       );
-      const coreCount = (effectiveBlocks || []).filter((b) => b.picoType !== 'NOT').length;
+      const coreCount = activeMappedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
       const activeUserAxes = [
         ...(activeBlocks.p && picoInputs.p?.trim()
@@ -975,8 +1007,9 @@ function MeSHcraftStudioShell() {
     const pubmedQuery = freshResultData.pubmedQuery || '';
     const liveCount = effectiveLiveResult?.count ?? 0;
     const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
-    const totalSynonyms = effectiveBlocks.reduce((acc, b) => acc + (b.entryTerms?.length || 0), 0);
-    const coreCount = effectiveBlocks.filter((b) => b.picoType !== 'NOT').length;
+    const activeMappedBlocks = effectiveBlocks.filter((b) => isMappedBlockActive(b));
+    const totalSynonyms = activeMappedBlocks.reduce((acc, b) => acc + (b.entryTerms?.length || 0), 0);
+    const coreCount = activeMappedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
     const activeUserAxes = [
       ...(activeBlocks.p && picoInputs.p?.trim()
@@ -1738,6 +1771,7 @@ function MeSHcraftStudioShell() {
               }}
               onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
               onSyncBlocksAndQueries={handleSyncBlocksAndQueries}
+              onToggleAxisActive={handleToggleAxisActive}
               isUpdatingQuery={isUpdatingQuery}
               isPubMedCountStale={isPubMedCountStale}
               onRunAiAudit={() => { void handleRunManualAiAudit(); }}

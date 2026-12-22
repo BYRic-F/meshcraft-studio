@@ -1438,6 +1438,7 @@ export interface PressCriterionScore {
 
 export interface PressAuditBlockInput {
   readonly picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly active?: boolean;
   readonly meshId?: string;
   readonly originalText?: string;
   readonly descriptors: ReadonlyArray<{ readonly meshId: string; readonly descriptor?: string }>;
@@ -1986,7 +1987,10 @@ export function evaluatePressIndexDeterministic(input: PressAuditInput): Critiqu
   const breakdown: PressCriterionScore[] = [];
 
   // 1. Couverture MeSH / Concept-SCR officielle NLM sur les axes cliniques actifs (/25)
-  const coreBlocks = input.blocks.filter((b) => b.picoType !== 'NOT');
+  const activeBlocks = input.blocks.filter(
+    (b) => b.active !== false && b.structuredAxis?.active !== false
+  );
+  const coreBlocks = activeBlocks.filter((b) => b.picoType !== 'NOT');
   const axesWithOfficialMesh = coreBlocks.filter((b) => {
     const hasDescriptorOrScrId = b.descriptors.some((d) => {
       const id = (d.meshId || '').trim();

@@ -148,6 +148,12 @@ export interface TranslationDictionary {
     readonly editorialDecisionPanelHint: string;
     readonly ownerTagEditorial: string;
     readonly ownerTagScreening: string;
+    readonly axisActiveLabel: string;
+    readonly axisDisabledLabel: string;
+    readonly axisExcludedFromQueryBadge: string;
+    readonly axisCannotDisableLastTooltip: string;
+    readonly editorialShortcutDisableOutcomeBtn: string;
+    readonly editorialShortcutEditPicoBtn: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -821,6 +827,12 @@ export const frDictionary: TranslationDictionary = {
     editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. sélection de classes thérapeutiques / tiroirs BDPM ou ajustement PICO) et ne sont pas modifiés automatiquement par l’IA.',
     ownerTagEditorial: 'Arbitrage chercheur',
     ownerTagScreening: 'Dépouillement',
+    axisActiveLabel: 'Actif',
+    axisDisabledLabel: 'Désactivé',
+    axisExcludedFromQueryBadge: 'Exclu de l’équation',
+    axisCannotDisableLastTooltip: 'Impossible de désactiver le dernier axe clinique actif.',
+    editorialShortcutDisableOutcomeBtn: 'Désactiver l’axe O pour tester',
+    editorialShortcutEditPicoBtn: 'Modifier le PICO (Étape 1)',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -1502,6 +1514,12 @@ export const enDictionary: TranslationDictionary = {
     editorialDecisionPanelHint: 'These decisions belong to the researcher’s protocol scope (e.g. therapeutic class selection / BDPM drawers or PICO scope) and are not altered automatically by AI.',
     ownerTagEditorial: 'Researcher decision',
     ownerTagScreening: 'Screening',
+    axisActiveLabel: 'Active',
+    axisDisabledLabel: 'Disabled',
+    axisExcludedFromQueryBadge: 'Excluded from query',
+    axisCannotDisableLastTooltip: 'Cannot disable the last active clinical axis.',
+    editorialShortcutDisableOutcomeBtn: 'Disable axis O to test',
+    editorialShortcutEditPicoBtn: 'Edit PICO (Step 1)',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',

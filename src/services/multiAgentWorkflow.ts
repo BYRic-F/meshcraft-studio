@@ -62,6 +62,7 @@ import {
   sanitizePicoConcept,
   stripInlineExclusionClauses,
   inferDeterministicAxisQualification,
+  isOutcomeDeactivationRecommendationText,
   stripIatrogenicTermsFromOutcome
 } from './localAiService';
 
@@ -112,6 +113,7 @@ export interface PipelineSettings {
 
 export interface MappedBlock {
   picoType: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly active?: boolean;
   originalText: string;
   descriptor: string;
   meshId: string;
@@ -484,6 +486,163 @@ export function applyLocalQueryUpdateToResult(
   };
 
   return { nextResult, pubmedChanged };
+}
+
+/**
+ * Source de vérité unique pour savoir si un `MappedBlock` est actif dans l'équation compilée.
+ * L'absence de `active` vaut `true` (rétrocompatibilité D1/IndexedDB et tests existants).
+ */
+export function isMappedBlockActive(
+  block: Pick<MappedBlock, 'active' | 'structuredAxis'>
+): boolean {
+  return block.active !== false && block.structuredAxis?.active !== false;
+}
+
+export interface ToggleBlockActiveStateResult {
+  readonly blocks: MappedBlock[];
+  readonly changed: boolean;
+  readonly blockedReason?: 'last_positive_axis';
+}
+
+/**
+ * Active ou désactive de façon réversible un axe (`P`, `I`, `C`, `O`, `NOT`) en préservant
+ * intégralement ses descripteurs MeSH, synonymes, métadonnées et expansions BDPM.
+ * Interdit de désactiver le dernier axe positif actif (hors `NOT`).
+ */
+export function toggleBlockActiveState(
+  blocks: readonly MappedBlock[],
+  picoType: MappedBlock['picoType'],
+  nextActive: boolean
+): ToggleBlockActiveStateResult {
+  const targetIdx = blocks.findIndex((b) => b.picoType === picoType);
+  if (targetIdx < 0) {
+    return { blocks: [...blocks], changed: false };
+  }
+
+  const targetBlock = blocks[targetIdx];
+  const currentActive = isMappedBlockActive(targetBlock);
+  if (currentActive === nextActive) {
+    return { blocks: [...blocks], changed: false };
+  }
+
+  if (!nextActive && picoType !== 'NOT') {
+    const activePositiveCount = blocks.filter(
+      (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+    ).length;
+    if (activePositiveCount <= 1) {
+      return {
+        blocks: [...blocks],
+        changed: false,
+        blockedReason: 'last_positive_axis'
+      };
+    }
+  }
+
+  const nextBlocks = blocks.map((block, idx) => {
+    if (idx !== targetIdx) return block;
+    return {
+      ...block,
+      active: nextActive,
+      ...(block.structuredAxis
+        ? {
+            structuredAxis: {
+              ...block.structuredAxis,
+              active: nextActive
+            }
+          }
+        : {})
+    };
+  });
+
+  return {
+    blocks: nextBlocks,
+    changed: true
+  };
+}
+
+/**
+ * Applique un toggle d'axe en Étape 2 sur `resultData` et `settings` en synchronisant
+ * `settings.activePico` ET `resultData.picoFingerprint` dans le même cycle d'état afin
+ * d'éviter tout faux déclenchement de `isPicoStale` / retour forcé à l'Étape 1.
+ */
+export function applyAxisToggleToReviewState(params: {
+  readonly currentResult: PipelineExecutionResult;
+  readonly picoInputs: PicoInputs;
+  readonly currentSettings: PipelineSettings;
+  readonly picoType: MappedBlock['picoType'];
+  readonly nextActive: boolean;
+}): {
+  readonly changed: boolean;
+  readonly blockedReason?: 'last_positive_axis';
+  readonly nextSettings: PipelineSettings;
+  readonly nextResult: PipelineExecutionResult;
+} {
+  const toggled = toggleBlockActiveState(
+    params.currentResult.mappedBlocks,
+    params.picoType,
+    params.nextActive
+  );
+  if (!toggled.changed) {
+    return {
+      changed: false,
+      ...(toggled.blockedReason ? { blockedReason: toggled.blockedReason } : {}),
+      nextSettings: params.currentSettings,
+      nextResult: params.currentResult
+    };
+  }
+
+  const baseActivePico = params.currentSettings.activePico ?? {
+    p: true,
+    i: true,
+    c: false,
+    o: true,
+    not: false
+  };
+  const axisKey = params.picoType.toLowerCase() as 'p' | 'i' | 'c' | 'o' | 'not';
+  const nextActivePico = {
+    ...baseActivePico,
+    [axisKey]: params.nextActive
+  };
+
+  const nextSettings: PipelineSettings = {
+    ...params.currentSettings,
+    activePico: nextActivePico,
+    previousAudit: undefined
+  };
+
+  const rebuilt = recompileBlockMutation(toggled.blocks, nextSettings);
+  const { nextResult: updatedLocal } = applyLocalQueryUpdateToResult(params.currentResult, rebuilt);
+  const nextResult: PipelineExecutionResult = {
+    ...updatedLocal,
+    picoFingerprint: computePicoGenerationFingerprint(params.picoInputs, nextSettings)
+  };
+
+  return {
+    changed: true,
+    nextSettings,
+    nextResult
+  };
+}
+
+/**
+ * Détermine de façon déterministe si le raccourci « Désactiver l'axe O pour tester »
+ * doit être affiché dans l'encart ambre « Décision méthodologique requise ».
+ */
+export function canShowDeactivateOutcomeEditorialShortcut(params: {
+  readonly blocks: readonly MappedBlock[];
+  readonly editorialDecisionTexts: readonly string[];
+}): boolean {
+  const oBlock = params.blocks.find((b) => b.picoType === 'O');
+  if (!oBlock || !isMappedBlockActive(oBlock)) {
+    return false;
+  }
+  const activePositiveCount = params.blocks.filter(
+    (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+  ).length;
+  if (activePositiveCount <= 1) {
+    return false;
+  }
+  return params.editorialDecisionTexts.some((txt) => isOutcomeDeactivationRecommendationText(txt));
 }
 
 /**
@@ -1270,7 +1429,9 @@ export async function applyIncrementalPatchPipeline(
   );
 
   const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
-  const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
+  const activeCoreAxesCount = deduplicatedBlocks.filter(
+    (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+  ).length;
 
   const normalizeQueryForComparison = (raw: string): string => raw.trim().replace(/\s+/g, ' ');
   const queryChanged =
@@ -2406,6 +2567,7 @@ export async function resolveAllPharmaClassesByGroupIdFromBlocks(
   };
 
   for (const block of blocks) {
+    if (!isMappedBlockActive(block)) continue;
     if (block.picoType !== 'I' && block.picoType !== 'C') continue;
     const axis = block.structuredAxis;
     if (!axis || axis.groups.length === 0) continue;
@@ -2567,8 +2729,9 @@ export async function reconcileMappedBlocksWithPharmaIndex(
 export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: PipelineSettings) {
   const mode = settings.strategy || 'balanced';
   const useTrunc = settings.useTruncation !== false;
+  const activeBlocksOnly = mappedBlocks.filter((b) => isMappedBlockActive(b));
   const sanitizedBlocks = deduplicatePopulationOutcomeMeshOverlap(
-    deduplicateInterventionComparatorCollisions(mappedBlocks)
+    deduplicateInterventionComparatorCollisions(activeBlocksOnly)
   );
 
   const pubmedPositiveParts: string[] = [];

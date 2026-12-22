@@ -22,10 +22,13 @@ import {
 import {
   buildQuerySyntax,
   buildEffectivePipelineSettings,
+  canShowDeactivateOutcomeEditorialShortcut,
+  isMappedBlockActive,
   isPubMedCountStaleForResult,
   recompileBlockMutation,
   addEntryTermToBlock,
   removeEntryTermFromBlock,
+  toggleBlockActiveState,
   toggleDescriptorOptionOnBlock,
   getActivePharmaExpansionForClass,
   getSiblingCoveredInnTermsForClass,
@@ -122,6 +125,7 @@ export interface EquationOutputProps {
     readonly cochraneQuery: string;
     readonly compiledInventory?: CompiledAxisInventory[];
   }) => void;
+  readonly onToggleAxisActive?: (picoType: MappedBlock['picoType'], nextActive: boolean) => void;
   readonly isUpdatingQuery?: boolean;
   readonly isPubMedCountStale?: boolean;
   readonly onRunAiAudit?: () => void | Promise<void>;
@@ -149,6 +153,7 @@ export default function EquationOutput({
   onUpdatePubMedQuery,
   onUpdateSecondaryQuery,
   onSyncBlocksAndQueries,
+  onToggleAxisActive,
   isUpdatingQuery,
   isPubMedCountStale,
   onRunAiAudit,
@@ -330,6 +335,16 @@ export default function EquationOutput({
       idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b
     );
     commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleToggleAxisActive = (picoType: MappedBlock['picoType'], nextActive: boolean) => {
+    if (onToggleAxisActive) {
+      onToggleAxisActive(picoType, nextActive);
+      return;
+    }
+    const toggled = toggleBlockActiveState(editableBlocks, picoType, nextActive);
+    if (!toggled.changed) return;
+    commitLocalBlockMutation(toggled.blocks);
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
@@ -701,6 +716,18 @@ export default function EquationOutput({
     return items;
   }, [critiqueObservationsProp, critiqueStructuredRecsProp]);
 
+  const showDisableOutcomeShortcut = useMemo(
+    () =>
+      canShowDeactivateOutcomeEditorialShortcut({
+        blocks: editableBlocks,
+        editorialDecisionTexts: editorialDecisionItems
+      }),
+    [editableBlocks, editorialDecisionItems]
+  );
+  const activePositiveBlockCount = editableBlocks.filter(
+    (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+  ).length;
+
   return (
     <section className="space-y-6">
       {/* En-tête de l'étape 2 */}
@@ -862,26 +889,67 @@ export default function EquationOutput({
           <div className="space-y-3">
             {editableBlocks.map((block, bIdx) => {
               const isNot = block.picoType === 'NOT';
+              const blockActive = isMappedBlockActive(block);
+              const isLastPositiveActive = blockActive && !isNot && activePositiveBlockCount <= 1;
               return (
                 <div
                   key={`${block.picoType}-${bIdx}`}
-                  className={`p-3.5 rounded-xl border space-y-2.5 ${
-                    isNot ? 'bg-rose-50/30 border-rose-200' : 'bg-slate-50/60 border-slate-200'
+                  className={`p-3.5 rounded-xl border space-y-2.5 transition-opacity ${
+                    !blockActive
+                      ? 'bg-slate-50/40 border-slate-200/80 opacity-60'
+                      : isNot
+                        ? 'bg-rose-50/30 border-rose-200'
+                        : 'bg-slate-50/60 border-slate-200'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0">
                       <span
                         className={`px-2 py-0.5 rounded text-xs font-bold font-mono shrink-0 ${
-                          isNot ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-800'
+                          !blockActive
+                            ? 'bg-slate-200 text-slate-600'
+                            : isNot
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-indigo-100 text-indigo-800'
                         }`}
                       >
                         {block.picoType}
                       </span>
-                      <span className="text-xs font-semibold text-slate-800 whitespace-normal break-words leading-relaxed">
-                        {block.originalText}
-                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <span className="block text-xs font-semibold text-slate-800 whitespace-normal break-words leading-relaxed">
+                          {block.originalText}
+                        </span>
+                        {!blockActive && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold">
+                            {t.step2.axisExcludedFromQueryBadge}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={blockActive}
+                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isLastPositiveActive)}
+                      title={isLastPositiveActive ? t.step2.axisCannotDisableLastTooltip : undefined}
+                      onClick={() => handleToggleAxisActive(block.picoType, !blockActive)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors shrink-0 ${
+                        isLastPositiveActive
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700 opacity-60 cursor-not-allowed'
+                          : blockActive
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70 cursor-pointer'
+                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          blockActive ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {blockActive ? t.step2.axisActiveLabel : t.step2.axisDisabledLabel}
+                      </span>
+                    </button>
                   </div>
 
                   {/* Descripteurs officiels NLM Dxxxxxx ou Texte libre [tiab] */}
@@ -2219,6 +2287,31 @@ export default function EquationOutput({
                         </li>
                       ))}
                     </ul>
+                    {(showDisableOutcomeShortcut || onBackToStep1) && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-200/70">
+                        {showDisableOutcomeShortcut && (
+                          <button
+                            type="button"
+                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                            onClick={() => handleToggleAxisActive('O', false)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <span>{t.step2.editorialShortcutDisableOutcomeBtn}</span>
+                          </button>
+                        )}
+                        {onBackToStep1 && (
+                          <button
+                            type="button"
+                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                            onClick={onBackToStep1}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 disabled:opacity-60 border border-amber-300/80 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <ArrowLeft className="w-3 h-3" />
+                            <span>{t.step2.editorialShortcutEditPicoBtn}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
