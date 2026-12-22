@@ -185,14 +185,14 @@ describe('MICRO-LOT I — Bascule GPT-6.1-terra, fail-fast timeout & finitions h
     ).toBe(false);
   });
 
-  it('(d) getRoleModelConfig(audit_press) et getRoleModelConfig(patch_ast) utilisent gpt-6.1-terra, reasoningEffort=low et timeoutMs=45000', () => {
+  it('(d) getRoleModelConfig(audit_press) et getRoleModelConfig(patch_ast) utilisent gpt-6.1-terra avec leurs paramètres dédiés', () => {
     const auditCfg = getRoleModelConfig('audit_press');
     const patchCfg = getRoleModelConfig('patch_ast');
 
     expect(auditCfg.primary).toBe('gpt-6.1-terra');
     expect(auditCfg.fallbacks).toEqual(['gpt-6.2-sol', 'gpt-5.4', 'gpt-6-luna']);
-    expect(auditCfg.reasoningEffort).toBe('low');
-    expect(auditCfg.timeoutMs).toBe(45000);
+    expect(auditCfg.reasoningEffort).toBe('medium');
+    expect(auditCfg.timeoutMs).toBe(60000);
 
     expect(patchCfg.primary).toBe('gpt-6.1-terra');
     expect(patchCfg.fallbacks).toEqual(['gpt-6.2-sol', 'gpt-5.4', 'gpt-6-luna']);

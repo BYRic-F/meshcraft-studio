@@ -75,9 +75,9 @@
       "tier": "reasoning",
       "primary": "gpt-6.1-terra",
       "fallbacks": ["gpt-6.2-sol", "gpt-5.4", "gpt-6-luna"],
-      "reasoningEffort": "low",
+      "reasoningEffort": "medium",
       "maxCompletionTokens": 8192,
-      "timeoutMs": 45000
+      "timeoutMs": 60000
     },
     "patch_ast": {
       "tier": "reasoning",

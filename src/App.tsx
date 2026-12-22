@@ -1160,8 +1160,8 @@ function MeSHcraftStudioShell() {
             ...(critique.suggestedAxesToTest !== undefined
               ? { suggestedAxesToTest: critique.suggestedAxesToTest }
               : {}),
-            source: aiConfig.provider,
-            evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
+            source: critique.source ?? aiConfig.provider,
+            evaluatorModel: critique.evaluatorModel || resolveActiveModelForTask(aiConfig, 'reasoning')
           };
           const latestBeforeAuditCommit = resultDataRef.current ?? freshResultData;
           const auditedResult = applyManualAiAuditReportToResult(
