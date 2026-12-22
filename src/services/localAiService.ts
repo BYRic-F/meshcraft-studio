@@ -1395,6 +1395,15 @@ export interface PostCommitAuditSummary {
   readonly droppedMalformedOps?: readonly string[];
 }
 
+export interface AuditIterationHistoryEntry {
+  readonly iteration: number;
+  readonly queryChanged: boolean;
+  readonly appliedOps: readonly QueryPatchOp[];
+  readonly rejectedOps: readonly { readonly op: QueryPatchOp; readonly reason: string }[];
+  readonly rolledBackGroupIds: readonly string[];
+  readonly droppedMalformedOps?: readonly string[];
+}
+
 export interface PreviousAuditContext {
   readonly iteration: number;
   readonly previousWarnings: readonly string[];
@@ -1403,6 +1412,20 @@ export interface PreviousAuditContext {
   readonly rejectedOps?: readonly { readonly op: QueryPatchOp; readonly reason: string }[];
   readonly rolledBackGroupIds?: readonly string[];
   readonly postCommitSummary?: PostCommitAuditSummary;
+  readonly lastAuditedFingerprint?: string;
+  readonly history?: readonly AuditIterationHistoryEntry[];
+}
+
+export const MAX_CUMULATIVE_AUDIT_HISTORY = 5;
+
+export function appendCumulativeAuditHistory(
+  previousHistory: readonly AuditIterationHistoryEntry[] | undefined,
+  entry: AuditIterationHistoryEntry,
+  maxEntries: number = MAX_CUMULATIVE_AUDIT_HISTORY
+): AuditIterationHistoryEntry[] {
+  const safeMax = Math.max(1, Math.floor(maxEntries));
+  const combined = [...(previousHistory ?? []), entry];
+  return combined.slice(-safeMax);
 }
 
 export interface AxisMeshResolutionSummary {
@@ -1829,12 +1852,37 @@ export async function aiAuditAndCritiqueQuery(
       ].join('\n') + '\n'
     : '';
 
+  const historyEntries = previousAudit?.history ?? [];
+  const cumulativeHistoryBlock =
+    historyEntries.length >= 2
+      ? [
+          `HISTORIQUE CUMULÉ DES TOURS ANTÉRIEURS (${historyEntries.length} derniers tours) :`,
+          ...historyEntries.map((entry) => {
+            const rejectedSummary =
+              entry.rejectedOps.length > 0
+                ? `, bloquées=[${entry.rejectedOps
+                    .map((r) => `${r.op.op}: ${truncateUntrustedText(r.reason, 120)}`)
+                    .join(' ; ')}]`
+                : '';
+            const rollbackSummary =
+              entry.rolledBackGroupIds.length > 0
+                ? `, rollbacks=${JSON.stringify(entry.rolledBackGroupIds)}`
+                : '';
+            const droppedSummary =
+              entry.droppedMalformedOps && entry.droppedMalformedOps.length > 0
+                ? `, écartées_format=${entry.droppedMalformedOps.length}`
+                : '';
+            return `- Tour ${entry.iteration} : équation_modifiée=${entry.queryChanged ? 'OUI' : 'NON'}, appliquées=${entry.appliedOps.length}${rejectedSummary}${rollbackSummary}${droppedSummary}`;
+          })
+        ].join('\n') + '\n'
+      : '';
+
   const deltaSection =
     previousAudit && previousAudit.iteration >= 2
       ? `
 MODE AUDIT DELTA (ITÉRATION ${previousAudit.iteration}) :
 Un audit précédent (V${previousAudit.iteration - 1}) a déjà été effectué.
-${postCommitBlock}${
+${postCommitBlock}${cumulativeHistoryBlock}${
   previousAudit.changesSummary
     ? `Intention des modifications appliquées :\n${previousAudit.changesSummary}\n`
     : ''
@@ -1855,11 +1903,11 @@ ${postCommitBlock}${
     ? `Warnings signalés à l'itération précédente :\n${previousAudit.previousWarnings.map((w, i) => `${i + 1}. ${w}`).join('\n')}\n`
     : 'Aucun warning critique signalé précédemment.\n'
 }RÈGLE STRICTE EN MODE DELTA :
-- Appuie-toi impérativement sur le BILAN RÉEL POST-COMPILATION et l'inventaire compilé (y compris \`prunedBySubsumption\`) plutôt que sur l'intention brute de \`appliedOps\`.
+- Appuie-toi impérativement sur le BILAN RÉEL POST-COMPILATION, l'HISTORIQUE CUMULÉ et l'inventaire compilé (y compris \`prunedBySubsumption\`) plutôt que sur l'intention brute de \`appliedOps\`.
 - Ne reproche JAMAIS l'absence littérale d'un terme absorbé par subsomption de troncature (listé dans \`prunedBySubsumption\` ou \`subsumedTerms\`) ni la fusion d'un groupe sur le même descripteur MeSH.
 - Vérifie en priorité si les warnings précédents ont été corrigés.
 - Ne signale en "warning" QUE d'éventuels warnings précédents non résolus ou une régression réelle introduite par l'affinage (ex. perte d'un concept ou DCI présent précédemment, chute brutale de sensibilité).
-- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (les remarques générales de dépouillement doivent impérativement être classées en "info").
+- INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (y compris lors d'un tour antérieur listé dans l'historique cumulé). Les remarques générales de dépouillement doivent impérativement être classées en "info".
 `
       : '';
 
@@ -2035,12 +2083,26 @@ const VALID_PATCH_CONCEPT_KINDS = new Set<ConceptKind>([
   'outcome'
 ]);
 
-function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
-  if (!Array.isArray(rawOps)) return [];
-  const ops: QueryPatchOp[] = [];
+export interface ParsedQueryPatchOperationsResult {
+  readonly operations: QueryPatchOp[];
+  readonly droppedReasons: string[];
+}
 
-  for (const item of rawOps) {
-    if (!item || typeof item !== 'object') continue;
+export function parseQueryPatchOperationsWithDiagnostics(
+  rawOps: unknown
+): ParsedQueryPatchOperationsResult {
+  if (!Array.isArray(rawOps)) {
+    return { operations: [], droppedReasons: [] };
+  }
+  const ops: QueryPatchOp[] = [];
+  const droppedReasons: string[] = [];
+
+  for (let idx = 0; idx < rawOps.length; idx += 1) {
+    const item = rawOps[idx];
+    if (!item || typeof item !== 'object') {
+      droppedReasons.push(`Opération #${idx + 1} ignorée : objet JSON invalide.`);
+      continue;
+    }
     const raw = item as Record<string, unknown>;
     const op = raw.op;
 
@@ -2061,24 +2123,36 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
         : [];
 
       if (
-        typeof axis === 'string' &&
-        VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT') &&
-        labelFr.length > 0 &&
-        conceptEn.length > 0 &&
-        isValidEnglishSearchTerm(conceptEn) &&
-        typeof kind === 'string' &&
-        VALID_PATCH_CONCEPT_KINDS.has(kind as ConceptKind)
+        typeof axis !== 'string' ||
+        !VALID_PATCH_AXES.has(axis as 'P' | 'I' | 'C' | 'O' | 'NOT')
       ) {
-        ops.push({
-          op: 'add_group',
-          axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
-          labelFr,
-          conceptEn,
-          broaderMeshRoot,
-          kind: kind as ConceptKind,
-          freeTermsEn
-        });
+        droppedReasons.push(`add_group écarté : axe invalide (${String(axis ?? 'null')}).`);
+        continue;
       }
+      if (labelFr.length === 0) {
+        droppedReasons.push(`add_group (${axis}) écarté : labelFr manquant.`);
+        continue;
+      }
+      if (conceptEn.length === 0 || !isValidEnglishSearchTerm(conceptEn)) {
+        droppedReasons.push(
+          `add_group (${axis}) écarté : conceptEn invalide ou non anglais ("${conceptEn || String(raw.conceptEn ?? '')}").`
+        );
+        continue;
+      }
+      if (typeof kind !== 'string' || !VALID_PATCH_CONCEPT_KINDS.has(kind as ConceptKind)) {
+        droppedReasons.push(`add_group (${axis} / "${conceptEn}") écarté : kind invalide (${String(kind ?? 'null')}).`);
+        continue;
+      }
+
+      ops.push({
+        op: 'add_group',
+        axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
+        labelFr,
+        conceptEn,
+        broaderMeshRoot,
+        kind: kind as ConceptKind,
+        freeTermsEn
+      });
       continue;
     }
 
@@ -2090,13 +2164,21 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
             .map((t) => t.trim())
             .filter((t) => t.length > 0 && isValidEnglishSearchTerm(t))
         : [];
-      if (groupId.length > 0 && freeTermsEn.length > 0) {
-        ops.push({
-          op: 'add_synonyms',
-          groupId,
-          freeTermsEn
-        });
+      if (groupId.length === 0) {
+        droppedReasons.push('add_synonyms écarté : groupId manquant.');
+        continue;
       }
+      if (freeTermsEn.length === 0) {
+        droppedReasons.push(
+          `add_synonyms (${groupId}) écarté : aucun synonyme anglais valide dans freeTermsEn.`
+        );
+        continue;
+      }
+      ops.push({
+        op: 'add_synonyms',
+        groupId,
+        freeTermsEn
+      });
       continue;
     }
 
@@ -2108,13 +2190,17 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
             .map((t) => t.trim())
             .filter((t) => t.length > 0)
         : [];
-      if (groupId.length > 0 && freeTermsEn.length > 0) {
-        ops.push({
-          op: 'remove_synonyms',
-          groupId,
-          freeTermsEn
-        });
+      if (groupId.length === 0 || freeTermsEn.length === 0) {
+        droppedReasons.push(
+          `remove_synonyms écarté : groupId ou freeTermsEn manquant (${groupId || 'null'}).`
+        );
+        continue;
       }
+      ops.push({
+        op: 'remove_synonyms',
+        groupId,
+        freeTermsEn
+      });
       continue;
     }
 
@@ -2122,13 +2208,17 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
       const groupId = typeof raw.groupId === 'string' ? raw.groupId.trim() : '';
       const broaderMeshRoot =
         typeof raw.broaderMeshRoot === 'string' ? raw.broaderMeshRoot.trim() : '';
-      if (groupId.length > 0 && broaderMeshRoot.length > 0) {
-        ops.push({
-          op: 'update_broader_root',
-          groupId,
-          broaderMeshRoot
-        });
+      if (groupId.length === 0 || broaderMeshRoot.length === 0) {
+        droppedReasons.push(
+          `update_broader_root écarté : groupId ou broaderMeshRoot manquant (${groupId || 'null'}).`
+        );
+        continue;
       }
+      ops.push({
+        op: 'update_broader_root',
+        groupId,
+        broaderMeshRoot
+      });
       continue;
     }
 
@@ -2145,6 +2235,10 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
           axis: axis as 'P' | 'I' | 'C' | 'O' | 'NOT',
           operator
         });
+      } else {
+        droppedReasons.push(
+          `set_axis_operator écarté : axe (${String(axis ?? 'null')}) ou opérateur (${String(operator ?? 'null')}) invalide.`
+        );
       }
       continue;
     }
@@ -2158,6 +2252,10 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
           groupId,
           reason
         });
+      } else {
+        droppedReasons.push(
+          `remove_group écarté : groupId ou motif manquant (${groupId || 'null'}).`
+        );
       }
       continue;
     }
@@ -2171,11 +2269,22 @@ function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
           axis,
           reason
         });
+      } else {
+        droppedReasons.push(
+          `deactivate_axis écarté : axe non désactivable (${String(axis ?? 'null')}) ou motif manquant.`
+        );
       }
+      continue;
     }
+
+    droppedReasons.push(`Opération #${idx + 1} ignorée : type d'opération inconnu ("${String(op ?? 'null')}").`);
   }
 
-  return ops;
+  return { operations: ops, droppedReasons };
+}
+
+export function parseQueryPatchOperations(rawOps: unknown): QueryPatchOp[] {
+  return parseQueryPatchOperationsWithDiagnostics(rawOps).operations;
 }
 
 /**
@@ -2229,6 +2338,9 @@ export async function aiProposeQueryPatch(
     queryContextLines.length > 0 ? `\n${queryContextLines.join('\n')}\n` : '';
 
   const previousAudit = queryContext?.previousAudit;
+  const boundedHistory = previousAudit?.history
+    ? previousAudit.history.slice(-MAX_CUMULATIVE_AUDIT_HISTORY)
+    : [];
   const previousIterationMemory = previousAudit
     ? {
         iteration: previousAudit.iteration,
@@ -2237,7 +2349,11 @@ export async function aiProposeQueryPatch(
           : {}),
         appliedOps: previousAudit.appliedOps ?? [],
         rejectedOps: previousAudit.rejectedOps ?? [],
-        rolledBackGroupIds: previousAudit.rolledBackGroupIds ?? []
+        rolledBackGroupIds: previousAudit.rolledBackGroupIds ?? [],
+        ...(previousAudit.postCommitSummary
+          ? { postCommitSummary: previousAudit.postCommitSummary }
+          : {}),
+        ...(boundedHistory.length > 0 ? { cumulativeHistory: boundedHistory } : {})
       }
     : undefined;
 
@@ -2280,7 +2396,7 @@ RÈGLES IMPÉRATIVES POUR LES OPÉRATIONS ATOMIQUES :
    - \`deactivate_axis\` sur \`P\` ou \`I\` : STRICTEMENT INTERDIT.
    - Si un synonyme libre trop large génère du bruit, utilise \`remove_synonyms\` sur le \`groupId\` concerné (sans jamais vider le groupe ni retirer la DCI canonique d'un groupe \`drug_inn\`).
    - Si le volume est très bas (\`< 15\` notices), ne resserre pas davantage l'équation ; si le volume est élevé (\`> 2 500\` notices) alors que les axes et DCI verrouillés sont déjà précis, rappelle que les filtres méthodologiques et bornes temporelles relèvent des réglages UI (hors schéma AST) et renvoie \`operations: []\` avec un \`rationaleFr\` explicite plutôt que de tenter une opération bloquée.
-7. MÉMOIRE DES ITÉRATIONS PRÉCÉDENTES (si \`previousIterationMemory\` est fourni) : Ne repropose JAMAIS une opération déjà listée dans \`appliedOps\`, ni une opération précédemment bloquée dans \`rejectedOps\`, ni une modification équivalente sur un groupe listé dans \`rolledBackGroupIds\` (cliquet anti-régression MeSH). Si aucune autre amélioration légitime n'existe, renvoie \`operations: []\`.
+7. MÉMOIRE DES ITÉRATIONS PRÉCÉDENTES (si \`previousIterationMemory\` est fourni) : Ne repropose JAMAIS une opération déjà listée dans \`appliedOps\`, ni une opération précédemment bloquée dans \`rejectedOps\`, ni une modification équivalente sur un groupe listé dans \`rolledBackGroupIds\` (cliquet anti-régression MeSH), ni aucune opération déjà tentée/bloquée/rolled-back dans \`cumulativeHistory\`. Si \`postCommitSummary.queryChanged\` vaut \`false\` et qu'aucune autre amélioration légitime n'existe, renvoie \`operations: []\`.
 
 ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}
 
@@ -2340,9 +2456,14 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
       ? parsed.rationaleFr.trim()
       : 'Ajustement structurel ciblé selon les observations PRESS.';
 
+  const parsedOps = parseQueryPatchOperationsWithDiagnostics(parsed.operations);
+
   return {
     rationaleFr,
-    operations: parseQueryPatchOperations(parsed.operations)
+    operations: parsedOps.operations,
+    ...(parsedOps.droppedReasons.length > 0
+      ? { droppedMalformedOps: parsedOps.droppedReasons }
+      : {})
   };
 }
 
@@ -3295,6 +3416,7 @@ export interface AuditRefinementResult {
   readonly patchProposal?: QueryPatchProposal;
   readonly patchPreview?: PatchApplicationResult;
   readonly axisDiffs?: readonly AxisPatchDiffItem[];
+  readonly droppedMalformedOps?: readonly string[];
 }
 
 function sanitizeAtomicConceptList(raw: unknown): NormalizedAtomicConcept[] {

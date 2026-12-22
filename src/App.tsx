@@ -19,6 +19,8 @@ import {
   applyLocalQueryUpdateToResult,
   applyManualAiAuditReportToResult,
   resolveFreshReviewSettings,
+  resolvePostCommitNoOpFingerprint,
+  resolveManualAuditContext,
   computePicoGenerationFingerprint,
   computeRefinementStateFingerprint,
   isPubMedCountStaleForResult,
@@ -495,7 +497,10 @@ function MeSHcraftStudioShell() {
         explanation: proposal.rationaleFr,
         patchProposal: proposal,
         patchPreview,
-        axisDiffs
+        axisDiffs,
+        ...(proposal.droppedMalformedOps && proposal.droppedMalformedOps.length > 0
+          ? { droppedMalformedOps: proposal.droppedMalformedOps }
+          : {})
       };
     } catch (err: unknown) {
       if (pipelineEpochRef.current !== epoch) return null;
@@ -567,6 +572,9 @@ function MeSHcraftStudioShell() {
         iteration: nextCount + 1,
         previousWarnings,
         changesSummary: computedChangesSummary || t.step2.refineDefaultChangesSummary,
+        ...(settings.previousAudit?.history
+          ? { history: settings.previousAudit.history }
+          : {}),
         ...(preview.patchPreview
           ? {
               appliedOps: preview.patchPreview.appliedOps,
@@ -614,11 +622,20 @@ function MeSHcraftStudioShell() {
             rolledBackGroupIds: patchOutcome.rolledBackGroupIds,
             ...(patchOutcome.postCommitSummary
               ? { postCommitSummary: patchOutcome.postCommitSummary }
+              : {}),
+            ...(patchOutcome.auditHistory ? { history: patchOutcome.auditHistory } : {}),
+            ...(patchOutcome.lastAuditedFingerprint
+              ? { lastAuditedFingerprint: patchOutcome.lastAuditedFingerprint }
               : {})
           }
         };
+        const nextNoOpFingerprint = resolvePostCommitNoOpFingerprint({
+          queryChanged: patchOutcome.postCommitSummary?.queryChanged ?? true,
+          nextPubmedQuery: patchOutcome.result.pubmedQuery,
+          nextSettings: persistedSettings
+        });
         setRefinementCount(nextCount);
-        setLastNoOpPatchFingerprint(null);
+        setLastNoOpPatchFingerprint(nextNoOpFingerprint);
         setSettings(persistedSettings);
         resultDataRef.current = patchOutcome.result;
         setResultData(patchOutcome.result);
@@ -926,6 +943,8 @@ function MeSHcraftStudioShell() {
     const initialResultData = resultDataRef.current ?? resultData;
     if (!initialResultData || isBusyStep2 || isPicoStale) return;
 
+    const wasAuditStaleBeforeManualRun =
+      isAiAuditStale || isPubMedCountStaleForResult(initialResultData);
     const auditContextEpoch = reviewContextEpochRef.current;
     let recountedLiveResult: PubMedResponse | null = null;
     if (isPubMedCountStaleForResult(initialResultData)) {
@@ -1019,13 +1038,25 @@ function MeSHcraftStudioShell() {
           .map((d) => d.descriptor),
         unresolvedTerms: b.unresolvedMeshTerms ?? []
       }));
+      const currentAuditFingerprint = computeRefinementStateFingerprint(pubmedQuery, settings);
+      const manualAuditDecision = resolveManualAuditContext({
+        isAiAuditStale: wasAuditStaleBeforeManualRun,
+        currentFingerprint: currentAuditFingerprint,
+        previousAudit: settings.previousAudit
+      });
+      if (manualAuditDecision.shouldResetNoOpFingerprint) {
+        setLastNoOpPatchFingerprint(null);
+      }
+      if (manualAuditDecision.shouldResetPreviousAudit) {
+        setSettings((prev) => (prev.previousAudit ? { ...prev, previousAudit: undefined } : prev));
+      }
       const critique = await aiAuditAndCritiqueQuery(
         effectiveAuditPico,
         pubmedQuery,
         descriptorsList,
         liveCount,
         sampleTitles,
-        undefined,
+        manualAuditDecision.previousAuditToUse,
         effectiveLiveResult?.stratifiedSample,
         meshResolutionByAxis,
         effectiveCompiledInventory,

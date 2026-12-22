@@ -51,6 +51,8 @@ import {
   DEFAULT_REASONING_MODEL,
   PreviousAuditContext,
   PostCommitAuditSummary,
+  AuditIterationHistoryEntry,
+  appendCumulativeAuditHistory,
   ClinicalPicoExtractionResult,
   PicoSemanticQualifications,
   NormalizedPicoConceptsMap,
@@ -840,6 +842,8 @@ export interface ApplyIncrementalPatchPipelineOutput {
   readonly patchResult: PatchApplicationResult;
   readonly rolledBackGroupIds: string[];
   readonly postCommitSummary?: PostCommitAuditSummary;
+  readonly auditHistory?: readonly AuditIterationHistoryEntry[];
+  readonly lastAuditedFingerprint?: string;
 }
 
 async function evaluateQueryPressAndAudit(params: {
@@ -1295,13 +1299,30 @@ export async function applyIncrementalPatchPipeline(
     )
   );
 
+  const droppedMalformedOps =
+    proposal.droppedMalformedOps && proposal.droppedMalformedOps.length > 0
+      ? [...proposal.droppedMalformedOps]
+      : undefined;
+
   const postCommitSummary: PostCommitAuditSummary = {
     queryChanged,
     ...(mergedGroupLabels && mergedGroupLabels.length > 0
       ? { mergedGroupLabels: [...mergedGroupLabels] }
       : {}),
-    ...(subsumedTerms.length > 0 ? { subsumedTerms } : {})
+    ...(subsumedTerms.length > 0 ? { subsumedTerms } : {}),
+    ...(droppedMalformedOps ? { droppedMalformedOps } : {})
   };
+
+  const currentIterationNumber = settings.previousAudit?.iteration ?? 2;
+  const auditHistory = appendCumulativeAuditHistory(settings.previousAudit?.history, {
+    iteration: currentIterationNumber,
+    queryChanged,
+    appliedOps: patchResult.appliedOps,
+    rejectedOps: patchResult.rejectedOps,
+    rolledBackGroupIds,
+    ...(droppedMalformedOps ? { droppedMalformedOps } : {})
+  });
+  const lastAuditedFingerprint = computeRefinementStateFingerprint(pubmedQuery, settings);
 
   const enrichedPreviousAudit: PreviousAuditContext | undefined = settings.previousAudit
     ? {
@@ -1309,7 +1330,9 @@ export async function applyIncrementalPatchPipeline(
         appliedOps: patchResult.appliedOps,
         rejectedOps: patchResult.rejectedOps,
         rolledBackGroupIds,
-        postCommitSummary
+        postCommitSummary,
+        lastAuditedFingerprint,
+        history: auditHistory
       }
     : undefined;
   const auditSettings: PipelineSettings = enrichedPreviousAudit
@@ -1349,7 +1372,9 @@ export async function applyIncrementalPatchPipeline(
     },
     patchResult,
     rolledBackGroupIds,
-    postCommitSummary
+    postCommitSummary,
+    auditHistory,
+    lastAuditedFingerprint
   };
 }
 
@@ -1431,6 +1456,57 @@ export function computeRefinementStateFingerprint(
         }
       : { enabled: false }
   });
+}
+
+/**
+ * Calcule la nouvelle valeur de `lastNoOpPatchFingerprint` après un commit d'affinage :
+ * - si `queryChanged === false` (commit no-op après résolution NLM / fusion / compilation),
+ *   verrouille immédiatement l'empreinte de l'état courant (« Stratégie stabilisée ») ;
+ * - si `queryChanged === true`, réinitialise le verrou (`null`).
+ */
+export function resolvePostCommitNoOpFingerprint(params: {
+  readonly queryChanged: boolean;
+  readonly nextPubmedQuery: string;
+  readonly nextSettings: PipelineSettings;
+}): string | null {
+  if (!params.queryChanged) {
+    return computeRefinementStateFingerprint(params.nextPubmedQuery, params.nextSettings);
+  }
+  return null;
+}
+
+/**
+ * Détermine si une relance manuelle de l'audit IA doit préserver la mémoire cumulative
+ * (`previousAudit`) ou repartir d'un audit neuf (équation / filtre modifié manuellement).
+ */
+export function resolveManualAuditContext(params: {
+  readonly isAiAuditStale: boolean;
+  readonly currentFingerprint: string;
+  readonly previousAudit?: PreviousAuditContext;
+}): {
+  readonly previousAuditToUse: PreviousAuditContext | undefined;
+  readonly shouldResetPreviousAudit: boolean;
+  readonly shouldResetNoOpFingerprint: boolean;
+} {
+  const canPreserve =
+    !params.isAiAuditStale &&
+    Boolean(params.previousAudit) &&
+    Boolean(params.previousAudit?.lastAuditedFingerprint) &&
+    params.currentFingerprint === params.previousAudit?.lastAuditedFingerprint;
+
+  if (canPreserve) {
+    return {
+      previousAuditToUse: params.previousAudit,
+      shouldResetPreviousAudit: false,
+      shouldResetNoOpFingerprint: false
+    };
+  }
+
+  return {
+    previousAuditToUse: undefined,
+    shouldResetPreviousAudit: Boolean(params.previousAudit),
+    shouldResetNoOpFingerprint: true
+  };
 }
 
 function lastDayOfMonthUtc(year: number, month: number): number {

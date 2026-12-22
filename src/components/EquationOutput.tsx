@@ -1926,7 +1926,8 @@ export default function EquationOutput({
                           <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                             <span>
-                              {preview.rejectedOps.length > 0
+                              {preview.rejectedOps.length > 0 ||
+                              (pendingRefinement.droppedMalformedOps?.length ?? 0) > 0
                                 ? t.step2.patchNoAppliedOpsNotice
                                 : t.step2.patchNoChangesCompliantNotice}
                             </span>
@@ -2006,6 +2007,24 @@ export default function EquationOutput({
                           </ul>
                         </div>
                       )}
+                      {pendingRefinement.droppedMalformedOps &&
+                        pendingRefinement.droppedMalformedOps.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                            <div className="text-[11px] font-bold text-slate-700">
+                              {t.step2.patchMalformedOpsTitle}
+                            </div>
+                            <ul className="space-y-1">
+                              {pendingRefinement.droppedMalformedOps.map((reason, idx) => (
+                                <li
+                                  key={`malformed-${idx}`}
+                                  className="text-[11px] text-slate-600 leading-snug"
+                                >
+                                  {reason}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                     </div>
                   );
                 })()}

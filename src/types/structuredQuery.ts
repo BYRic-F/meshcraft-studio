@@ -237,6 +237,7 @@ export type QueryPatchOp =
 export interface QueryPatchProposal {
   rationaleFr: string;
   operations: QueryPatchOp[];
+  readonly droppedMalformedOps?: readonly string[];
 }
 
 export interface PatchOpPreviewMeta {

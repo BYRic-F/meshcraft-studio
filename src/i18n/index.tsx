@@ -138,6 +138,7 @@ export interface TranslationDictionary {
     readonly patchOpRemoveGroup: string;
     readonly patchOpDeactivateAxis: string;
     readonly patchGuardrailTitle: string;
+    readonly patchMalformedOpsTitle: string;
     readonly patchIncrementalAppliedNotice: string;
     readonly patchNoAppliedOpsNotice: string;
     readonly patchNoChangesCompliantNotice: string;
@@ -805,6 +806,7 @@ export const frDictionary: TranslationDictionary = {
     patchOpRemoveGroup: 'Retrait de concept',
     patchOpDeactivateAxis: 'Désactivation d\'axe',
     patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
+    patchMalformedOpsTitle: 'Opérations IA écartées (format invalide)',
     patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
     patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
@@ -1480,6 +1482,7 @@ export const enDictionary: TranslationDictionary = {
     patchOpRemoveGroup: 'Remove concept',
     patchOpDeactivateAxis: 'Deactivate axis',
     patchGuardrailTitle: 'Operations blocked by methodological guardrails',
+    patchMalformedOpsTitle: 'AI operations discarded (invalid format)',
     patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
     patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
