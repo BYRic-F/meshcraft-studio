@@ -2092,4 +2092,250 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       );
     });
   });
+
+  describe('12. E-mail transactionnel Brevo lors de l approbation administrateur (admin/users/:id/status)', () => {
+    it('envoie l e-mail Brevo uniquement sur pending -> approved (pas sur approved -> approved ni pending -> rejected)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db, {
+        APP_ORIGIN: 'https://meshcraft-studio.pages.dev',
+        BREVO_API_KEY: 'xkeysib-approval-secret-9999',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.fr'
+      });
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-app',
+        email: 'owner@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-pending-1',
+        email: 'interne.cardio@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-pending-2',
+        email: 'refuse@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-orcid-noemail',
+        email: null,
+        role: 'user',
+        status: 'pending',
+        provider: 'orcid'
+      });
+
+      const brevoCalls: Array<{
+        headers: Headers;
+        body: {
+          sender: { name: string; email: string };
+          to: Array<{ email: string; name?: string }>;
+          replyTo?: { email: string };
+          subject: string;
+          textContent?: string;
+          htmlContent: string;
+        };
+      }> = [];
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === 'https://api.brevo.com/v3/smtp/email') {
+            brevoCalls.push({
+              headers: new Headers(init?.headers),
+              body: JSON.parse(String(init?.body ?? '{}'))
+            });
+            return new Response(JSON.stringify({ messageId: '<approved-1>' }), { status: 201 });
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      // 1. pending -> approved : e-mail envoyé + emailSent: true
+      const approveRes = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-pending-1/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'approve' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-pending-1' }
+      );
+      expect(approveRes.status).toBe(200);
+      const approveJson = (await approveRes.json()) as { ok: boolean; emailSent: boolean };
+      expect(approveJson.ok).toBe(true);
+      expect(approveJson.emailSent).toBe(true);
+      expect(brevoCalls).toHaveLength(1);
+      expect(logSpy).toHaveBeenCalledWith('[brevo-approval] status:', 201);
+      expect(brevoCalls[0].headers.get('api-key')).toBe('xkeysib-approval-secret-9999');
+      expect(brevoCalls[0].body.sender).toEqual({
+        name: 'MeSHcraft Studio',
+        email: 'noreply@meshcraft.fr'
+      });
+      expect(brevoCalls[0].body.to).toEqual([
+        { email: 'interne.cardio@chu.fr', name: 'interne.cardio' }
+      ]);
+      expect(brevoCalls[0].body.replyTo).toEqual({ email: 'owner@chu.fr' });
+      expect(brevoCalls[0].body.subject).toBe('[MeSHcraft Studio] Votre accès a été validé');
+      expect(brevoCalls[0].body.textContent).toContain('https://meshcraft-studio.pages.dev');
+      expect(brevoCalls[0].body.htmlContent).toContain('https://meshcraft-studio.pages.dev');
+
+      // 2. approved -> approved : aucun nouvel e-mail + emailSent: false
+      const reApproveRes = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-pending-1/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'approve' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-pending-1' }
+      );
+      expect(reApproveRes.status).toBe(200);
+      expect(((await reApproveRes.json()) as { emailSent: boolean }).emailSent).toBe(false);
+      expect(brevoCalls).toHaveLength(1);
+
+      // 3. pending -> rejected : aucun e-mail + emailSent: false
+      const rejectRes = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-pending-2/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'reject', note: 'Hors périmètre' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-pending-2' }
+      );
+      expect(rejectRes.status).toBe(200);
+      expect(((await rejectRes.json()) as { emailSent: boolean }).emailSent).toBe(false);
+      expect(brevoCalls).toHaveLength(1);
+
+      // 4. pending -> approved sur compte ORCID sans email : aucun appel Brevo + emailSent: false
+      const orcidRes = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-orcid-noemail/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'approve' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-orcid-noemail' }
+      );
+      expect(orcidRes.status).toBe(200);
+      expect(((await orcidRes.json()) as { emailSent: boolean }).emailSent).toBe(false);
+      expect(brevoCalls).toHaveLength(1);
+    });
+
+    it('valide bien le compte en D1 (200 OK, emailSent: false) si l API Brevo échoue en 500 ou rejette la promesse', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db, {
+        APP_ORIGIN: 'https://meshcraft-studio.pages.dev',
+        BREVO_API_KEY: 'xkeysib-fail-secret-4242',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.fr'
+      });
+
+      const adminToken = await seedUserWithSession(state, {
+        id: 'admin-fail',
+        email: 'owner@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-fail-500',
+        email: 'u500@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-fail-net',
+        email: 'unet@chu.fr',
+        role: 'user',
+        status: 'pending'
+      });
+
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      // Cas 1 : Brevo HTTP 500 avec écho de la clé -> doit rester 200 OK, emailSent: false et clé masquée
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('Brevo error with xkeysib-fail-secret-4242', { status: 500 }))
+      );
+
+      const res500 = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-fail-500/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'approve' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-fail-500' }
+      );
+      expect(res500.status).toBe(200);
+      const json500 = (await res500.json()) as { ok: boolean; emailSent: boolean; user: { status: string } };
+      expect(json500.ok).toBe(true);
+      expect(json500.emailSent).toBe(false);
+      expect(json500.user.status).toBe('approved');
+      expect(state.users.find((u) => u.id === 'u-fail-500')?.status).toBe('approved');
+      const logged500 = errorSpy.mock.calls.map((args) => args.join(' ')).join('\n');
+      expect(logged500).toContain('[brevo-approval] error:');
+      expect(logged500).not.toContain('xkeysib-fail-secret-4242');
+
+      // Cas 2 : Rejet réseau / timeout Brevo -> 200 OK, emailSent: false, D1 bien validé
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new Error('AbortError: timeout');
+        })
+      );
+
+      const resNet = await runThroughMiddleware(
+        new Request('https://meshcraft-studio.pages.dev/api/admin/users/u-fail-net/status', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft-studio.pages.dev',
+            Cookie: `__Host-mc_session=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action: 'approve' })
+        }),
+        env,
+        (ctx) => adminStatusPost(ctx as never),
+        { id: 'u-fail-net' }
+      );
+      expect(resNet.status).toBe(200);
+      const jsonNet = (await resNet.json()) as { ok: boolean; emailSent: boolean; user: { status: string } };
+      expect(jsonNet.ok).toBe(true);
+      expect(jsonNet.emailSent).toBe(false);
+      expect(jsonNet.user.status).toBe('approved');
+      expect(state.users.find((u) => u.id === 'u-fail-net')?.status).toBe('approved');
+    });
+  });
 });

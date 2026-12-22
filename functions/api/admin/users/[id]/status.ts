@@ -9,7 +9,8 @@
  * - Sur `reject` ou `revoke` : suppression immédiate et atomique de toutes les sessions en D1.
  */
 
-import { isRootAdminEmail, jsonResponse } from '../../../../_shared/auth';
+import { isRootAdminEmail, jsonResponse, resolveCanonicalOrigin } from '../../../../_shared/auth';
+import { sendUserApprovedEmail } from '../../../../_shared/email';
 import type { Env, PagesFunctionData, UserDbRow, UserStatus } from '../../../../_shared/types';
 
 type AdminAction = 'approve' | 'reject' | 'revoke';
@@ -105,6 +106,7 @@ export const onRequestPost: PagesFunction<Env, 'id', PagesFunctionData> = async 
     }
   }
 
+  const previousStatus: UserStatus = targetUser.status;
   const now = Date.now();
   const auditId = crypto.randomUUID();
   const nextStatus: UserStatus =
@@ -147,8 +149,25 @@ export const onRequestPost: PagesFunction<Env, 'id', PagesFunctionData> = async 
     ]);
   }
 
+  let emailSent = false;
+  if (
+    previousStatus !== 'approved' &&
+    nextStatus === 'approved' &&
+    typeof targetUser.email === 'string' &&
+    targetUser.email.trim().includes('@')
+  ) {
+    const mailOutcome = await sendUserApprovedEmail(env, {
+      email: targetUser.email,
+      name: targetUser.display_name,
+      replyToEmail: currentAdmin.email,
+      origin: resolveCanonicalOrigin(request, env)
+    });
+    emailSent = mailOutcome.sent;
+  }
+
   return jsonResponse({
     ok: true,
+    emailSent,
     user: {
       id: targetUser.id,
       email: targetUser.email,
