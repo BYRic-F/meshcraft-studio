@@ -83,8 +83,7 @@ import {
 import {
   queryPubMedRust as queryPubMedLive,
   evaluatePressIndexDeterministic,
-  finalizePressStatus,
-  type PubMedResponse
+  finalizePressStatus
 } from './services/rustEngineService';
 
 type PipelineResultData = Awaited<ReturnType<typeof runMultiAgentPipeline>>;
@@ -770,11 +769,13 @@ function MeSHcraftStudioShell() {
       readonly embaseQuery?: string;
       readonly cochraneQuery?: string;
       readonly compiledInventory?: CompiledAxisInventory[];
-    }
-  ): Promise<PubMedResponse | null> => {
+    },
+    options?: { readonly preserveQualitativeAudit?: boolean }
+  ): Promise<{ readonly ok: true; readonly updatedResult: PipelineResultData } | { readonly ok: false }> => {
     const activeResultData = resultDataRef.current ?? resultData;
-    if (!activeResultData || isBusyStep2) return null;
+    if (!activeResultData || isBusyStep2) return { ok: false };
     const normalizedNewQuery = newQuery.trim();
+    if (!normalizedNewQuery) return { ok: false };
     const lastCounted = (activeResultData.lastCountedPubMedQuery || '').trim();
     const isAlreadyCountedForQuery = Boolean(
       lastCounted && lastCounted === normalizedNewQuery && !activeResultData.liveResult?.error
@@ -797,8 +798,9 @@ function MeSHcraftStudioShell() {
         resultDataRef.current = syncedAlreadyCounted;
         setResultData(syncedAlreadyCounted);
         persistImmediateDraft({ resultData: syncedAlreadyCounted });
+        return { ok: true, updatedResult: syncedAlreadyCounted };
       }
-      return activeResultData.liveResult;
+      return { ok: true, updatedResult: activeResultData };
     }
 
     const willInvalidateScreening =
@@ -814,7 +816,7 @@ function MeSHcraftStudioShell() {
         t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
       );
       if (!confirmed) {
-        return null;
+        return { ok: false };
       }
     }
 
@@ -834,7 +836,7 @@ function MeSHcraftStudioShell() {
 
     try {
       const live = await queryPubMedLive(newQuery, { maxResults: MAX_PUBMED_IMPORT_LIMIT, sort: 'relevance' });
-      if (pipelineEpochRef.current !== epoch) return null;
+      if (pipelineEpochRef.current !== epoch) return { ok: false };
 
       if (live.error) {
         setResultData((prev) => {
@@ -853,7 +855,7 @@ function MeSHcraftStudioShell() {
           return erroredResult;
         });
         setErrorBanner(live.error);
-        return null;
+        return { ok: false };
       }
 
       const activeBlocks = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
@@ -902,20 +904,32 @@ function MeSHcraftStudioShell() {
         activeUserAxes
       });
 
+      const prevCritique = activeResultData.critiqueReport;
+      const shouldPreserveQualitative = Boolean(
+        options?.preserveQualitativeAudit && prevCritique
+      );
       const finalized = finalizePressStatus(
         pressReport,
-        pressReport.observations,
+        shouldPreserveQualitative ? prevCritique!.observations : pressReport.observations,
         live.count,
         false
       );
-      const updatedCritique: CritiqueReport = {
-        ...pressReport,
-        pressStatus: finalized.pressStatus,
-        pressAlertCount: finalized.pressAlertCount,
-        evaluatorModel: t.step2.deterministicPressOnlyModel
-      };
+      const updatedCritique: CritiqueReport = shouldPreserveQualitative
+        ? {
+            ...prevCritique!,
+            score: pressReport.score,
+            pressBreakdown: pressReport.pressBreakdown,
+            pressStatus: finalized.pressStatus,
+            pressAlertCount: finalized.pressAlertCount
+          }
+        : {
+            ...pressReport,
+            pressStatus: finalized.pressStatus,
+            pressAlertCount: finalized.pressAlertCount,
+            evaluatorModel: t.step2.deterministicPressOnlyModel
+          };
 
-      if (pipelineEpochRef.current !== epoch) return null;
+      if (pipelineEpochRef.current !== epoch) return { ok: false };
       const queryChangedFromLastCount = lastCounted !== normalizedNewQuery;
       const screeningInvalidated =
         queryChangedFromLastCount ||
@@ -960,11 +974,11 @@ function MeSHcraftStudioShell() {
             }
           : {})
       });
-      return live;
+      return { ok: true, updatedResult };
     } catch (err: unknown) {
-      if (pipelineEpochRef.current !== epoch) return null;
+      if (pipelineEpochRef.current !== epoch) return { ok: false };
       setErrorBanner(mapErrorToUserMessage(err));
-      return null;
+      return { ok: false };
     } finally {
       if (pipelineEpochRef.current === epoch) {
         setIsUpdatingQuery(false);
@@ -972,32 +986,38 @@ function MeSHcraftStudioShell() {
     }
   };
 
-  const handleRunManualAiAudit = async (): Promise<void> => {
-    const initialResultData = resultDataRef.current ?? resultData;
-    if (!initialResultData || isBusyStep2 || isPicoStale) return;
+  const handleRunManualAiAudit = async (overrideResult?: PipelineResultData): Promise<void> => {
+    const initialResultData = overrideResult ?? resultDataRef.current ?? resultData;
+    if (!initialResultData || isPicoStale) return;
+    if (!overrideResult && isBusyStep2) return;
 
     const wasAuditStaleBeforeManualRun =
-      isAiAuditStale || isPubMedCountStaleForResult(initialResultData);
+      Boolean(overrideResult) ||
+      isAiAuditStale ||
+      isPubMedCountStaleForResult(initialResultData);
     const auditContextEpoch = reviewContextEpochRef.current;
-    let recountedLiveResult: PubMedResponse | null = null;
+    let freshResultData = initialResultData;
     if (isPubMedCountStaleForResult(initialResultData)) {
-      const recounted = await handleUpdatePubMedQuery(initialResultData.pubmedQuery);
+      const recounted = await handleUpdatePubMedQuery(
+        initialResultData.pubmedQuery,
+        undefined,
+        { preserveQualitativeAudit: true }
+      );
       if (reviewContextEpochRef.current !== auditContextEpoch) {
         return;
       }
-      if (!recounted) {
+      if (!recounted.ok) {
         setErrorBanner((prev) => prev || t.step2.pubmedRecountRequiredForAudit);
         return;
       }
-      recountedLiveResult = recounted;
+      freshResultData = recounted.updatedResult;
     }
 
     if (reviewContextEpochRef.current !== auditContextEpoch) {
       return;
     }
 
-    const freshResultData = resultDataRef.current ?? initialResultData;
-    const effectiveLiveResult = recountedLiveResult ?? freshResultData.liveResult;
+    const effectiveLiveResult = freshResultData.liveResult;
 
     const epoch = ++pipelineEpochRef.current;
     setIsRunningAiAudit(true);
@@ -1109,6 +1129,12 @@ function MeSHcraftStudioShell() {
           ...(critique.structuredRecommendations
             ? { structuredRecommendations: critique.structuredRecommendations }
             : {}),
+          ...(critique.suggestedPharmaClassHints && critique.suggestedPharmaClassHints.length > 0
+            ? { suggestedPharmaClassHints: critique.suggestedPharmaClassHints }
+            : {}),
+          ...(critique.suggestedRemovableConcepts && critique.suggestedRemovableConcepts.length > 0
+            ? { suggestedRemovableConcepts: critique.suggestedRemovableConcepts }
+            : {}),
           source: aiConfig.provider,
           evaluatorModel: resolveActiveModelForTask(aiConfig, 'reasoning')
         };
@@ -1130,6 +1156,25 @@ function MeSHcraftStudioShell() {
         setIsRunningAiAudit(false);
       }
     }
+  };
+
+  const handleRefreshPubMedAndAudit = async (
+    newQuery?: string,
+    syncPayload?: {
+      readonly mappedBlocks?: MappedBlock[];
+      readonly embaseQuery?: string;
+      readonly cochraneQuery?: string;
+      readonly compiledInventory?: CompiledAxisInventory[];
+    }
+  ): Promise<void> => {
+    const current = resultDataRef.current ?? resultData;
+    const targetQuery = (newQuery ?? current?.pubmedQuery ?? '').trim();
+    if (!current || !targetQuery || isBusyStep2 || isPicoStale) return;
+    const res = await handleUpdatePubMedQuery(targetQuery, syncPayload, {
+      preserveQualitativeAudit: true
+    });
+    if (!res.ok) return;
+    await handleRunManualAiAudit(res.updatedResult);
   };
 
   const isApprovedUser = user?.status === 'approved';
@@ -1768,7 +1813,10 @@ function MeSHcraftStudioShell() {
               isPatchStabilized={isPatchStabilized}
               refinementCount={refinementCount}
               onUpdatePubMedQuery={async (q, syncPayload) => {
-                await handleUpdatePubMedQuery(q, syncPayload);
+                await handleUpdatePubMedQuery(q, syncPayload, { preserveQualitativeAudit: true });
+              }}
+              onRefreshPubMedAndAudit={async (q, syncPayload) => {
+                await handleRefreshPubMedAndAudit(q, syncPayload);
               }}
               onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
               onSyncBlocksAndQueries={handleSyncBlocksAndQueries}

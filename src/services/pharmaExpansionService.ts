@@ -1351,6 +1351,233 @@ export async function searchPharmaClasses(
 }
 
 /**
+ * Mots-outils pharmacologiques génériques exclus du calcul de pertinence dans `resolveVerifiedPharmaHints`
+ * afin qu'un terme générique (`blockers`, `inhibitors`, `receptors`, etc.) ne puisse jamais porter
+ * à lui seul une correspondance trompeuse (ex. `"Dopamine receptor blockers"` ≠ `"Beta-Blockers"`).
+ */
+const PHARMA_HINT_GENERIC_STOPWORDS = new Set<string>([
+  'agent',
+  'agents',
+  'drug',
+  'drugs',
+  'inhibitor',
+  'inhibitors',
+  'blocker',
+  'blockers',
+  'antagonist',
+  'antagonists',
+  'agonist',
+  'agonists',
+  'modulator',
+  'modulators',
+  'medication',
+  'medications',
+  'preparation',
+  'preparations',
+  'medicament',
+  'medicaments',
+  'inhibiteur',
+  'inhibiteurs',
+  'antagoniste',
+  'antagonistes',
+  'agoniste',
+  'agonistes',
+  'bloqueur',
+  'bloqueurs',
+  'recepteur',
+  'recepteurs',
+  'receptor',
+  'receptors',
+  'classe',
+  'classes',
+  'class',
+  'therapeutique',
+  'therapeutiques',
+  'therapeutic',
+  'de',
+  'du',
+  'des',
+  'la',
+  'le',
+  'les',
+  'of',
+  'the',
+  'and',
+  'or',
+  'in',
+  'en',
+  'au',
+  'aux',
+  'for',
+  'pour',
+  'sur',
+  'par',
+  'avec',
+  'sans'
+]);
+
+function isCandidateRelevantForPharmaHint(
+  hintFolded: string,
+  entry: PharmaSearchCatalogEntry
+): boolean {
+  // 1. Correspondance exacte normalisée sur identifiant, code ATC4, libellé FR/EN ou DCI/alias
+  if (
+    entry.meshUiFolded === hintFolded ||
+    entry.atcCodesFolded.some((c) => c === hintFolded) ||
+    entry.meshLabelFolded === hintFolded ||
+    entry.labelFrFolded === hintFolded ||
+    entry.allFrLabelsFolded.some((l) => l === hintFolded) ||
+    entry.allEnLabelsFolded.some((l) => l === hintFolded) ||
+    entry.innsFolded.some((inn) => inn === hintFolded)
+  ) {
+    return true;
+  }
+
+  // 2. Sinon, exiger au moins un token discriminant (hors mots-outils génériques)
+  //    ET une couverture >= 80 % des tokens discriminants sur au moins un libellé cible ou une DCI
+  const rawTokens = hintFolded.split(' ').filter((t) => t.length >= 2);
+  const discriminantTokens = rawTokens.filter((t) => !PHARMA_HINT_GENERIC_STOPWORDS.has(t));
+  if (discriminantTokens.length === 0) {
+    return false;
+  }
+
+  const targetTexts: string[] = [
+    entry.meshLabelFolded,
+    entry.labelFrFolded,
+    ...entry.allFrLabelsFolded,
+    ...entry.allEnLabelsFolded,
+    ...entry.innsFolded
+  ].filter(Boolean);
+
+  const tokenMatchesTarget = (tok: string, target: string): boolean => {
+    const variants = expandGenericBiomedicalTokenVariants(tok);
+    const targetWords = target.split(' ').filter(Boolean);
+    return variants.some(
+      (v) =>
+        target.includes(v) ||
+        targetWords.some((tw) => tw.startsWith(v) || (v.length >= 5 && v.startsWith(tw) && tw.length >= 5))
+    );
+  };
+
+  for (const target of targetTexts) {
+    let matched = 0;
+    for (const tok of discriminantTokens) {
+      if (tokenMatchesTarget(tok, target)) {
+        matched += 1;
+      }
+    }
+    if (matched / discriminantTokens.length >= 0.8) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isPharmaClassAlreadyOnBlock(
+  cls: PharmaClassLookupResult,
+  existingBlock?: PharmaBlockResolutionInput
+): boolean {
+  if (!existingBlock) return false;
+  const clsMeshUi = cls.meshUi.trim().toUpperCase();
+  const clsAtc4Key = cls.atc4Key ? `ATC4:${cls.atc4Key.trim().toUpperCase()}` : null;
+  const clsLabelFolded = foldPharmaText(cls.meshLabel);
+
+  for (const key of existingBlock.attachedPharmaClassKeys ?? []) {
+    const normKey = key.trim().toUpperCase();
+    if (normKey === clsMeshUi || (clsAtc4Key && normKey === clsAtc4Key)) {
+      return true;
+    }
+  }
+
+  for (const desc of existingBlock.descriptors ?? []) {
+    const descUi = (desc.meshId || '').trim().toUpperCase();
+    if (descUi && descUi === clsMeshUi) {
+      return true;
+    }
+    if (clsLabelFolded && foldPharmaText(desc.descriptor || '') === clsLabelFolded) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Résout de manière pure et synchrone (zéro appel réseau, zéro hallucination) une liste de hints
+ * de classes pharmacologiques proposés par l'audit IA contre l'index officiel `bdpm-mesh-inn-index.json`.
+ * Exclut les correspondances faibles sur mots-outils génériques et les classes déjà présentes sur le bloc.
+ */
+export function resolveVerifiedPharmaHints(
+  hints: readonly string[] | undefined,
+  existingBlock?: PharmaBlockResolutionInput,
+  limit = 5,
+  artifact?: PharmaIndexArtifact
+): readonly PharmaClassLookupResult[] {
+  const effectiveArtifact = artifact ?? cachedArtifact;
+  if (!effectiveArtifact || !hints || hints.length === 0 || limit <= 0) {
+    return [];
+  }
+
+  const catalog = buildPharmaSearchCatalog(effectiveArtifact);
+  const entryByKey = new Map<string, PharmaSearchCatalogEntry>();
+  for (const entry of catalog) {
+    entryByKey.set(entry.result.meshUi.trim().toUpperCase(), entry);
+  }
+
+  const verified: PharmaClassLookupResult[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawHint of hints) {
+    if (verified.length >= limit) break;
+    const hintFolded = foldPharmaText(rawHint);
+    if (hintFolded.length < 2) continue;
+
+    const candidates = searchPharmaClassesSync(rawHint, 5, effectiveArtifact);
+    for (const candidate of candidates) {
+      const dedupKey = (
+        candidate.meshUi || (candidate.atc4Key ? `ATC4:${candidate.atc4Key}` : '')
+      )
+        .trim()
+        .toUpperCase();
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+
+      const entry = entryByKey.get(dedupKey);
+      if (!entry || !isCandidateRelevantForPharmaHint(hintFolded, entry)) {
+        continue;
+      }
+
+      if (isPharmaClassAlreadyOnBlock(candidate, existingBlock)) {
+        seenKeys.add(dedupKey);
+        break;
+      }
+
+      seenKeys.add(dedupKey);
+      verified.push(candidate);
+      break;
+    }
+  }
+
+  return verified;
+}
+
+/**
+ * Variante asynchrone de `resolveVerifiedPharmaHints` qui charge paresseusement l'index BDPM/ATC
+ * si nécessaire (0 appel réseau).
+ */
+export async function resolveVerifiedPharmaHintsAsync(
+  hints: readonly string[] | undefined,
+  existingBlock?: PharmaBlockResolutionInput,
+  limit = 5
+): Promise<readonly PharmaClassLookupResult[]> {
+  if (!hints || hints.length === 0 || limit <= 0) {
+    return [];
+  }
+  const artifact = await loadPharmaIndex();
+  return resolveVerifiedPharmaHints(hints, existingBlock, limit, artifact);
+}
+
+/**
  * Enregistre de façon pure la clé d'une classe BDPM/ATC (`Dxxxxxx` ou `ATC4:XXXXX`) sur la liste
  * `attachedPharmaClassKeys` d'un bloc afin que `lookupPharmaClassesForBlock` ouvre immédiatement
  * son tiroir DCI (y compris pour une sous-classe `atc4_secondary` sans `linkedMeshUi`).

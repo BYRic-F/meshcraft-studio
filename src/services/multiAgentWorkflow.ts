@@ -11,6 +11,7 @@ import {
   CritiqueReport,
   AuditObservationEntry,
   AuditObservationItem,
+  SuggestedRemovableConcept,
   normalizeAuditObservation,
   PressCriterionScore,
   PressStatusLevel,
@@ -1146,6 +1147,12 @@ async function evaluateQueryPressAndAudit(params: {
           recommendations: aiCritique.recommendations,
           ...(aiCritique.structuredRecommendations
             ? { structuredRecommendations: aiCritique.structuredRecommendations }
+            : {}),
+          ...(aiCritique.suggestedPharmaClassHints && aiCritique.suggestedPharmaClassHints.length > 0
+            ? { suggestedPharmaClassHints: aiCritique.suggestedPharmaClassHints }
+            : {}),
+          ...(aiCritique.suggestedRemovableConcepts && aiCritique.suggestedRemovableConcepts.length > 0
+            ? { suggestedRemovableConcepts: aiCritique.suggestedRemovableConcepts }
             : {}),
           source: aiCritique.source,
           evaluatorModel: aiCritique.evaluatorModel
@@ -2684,6 +2691,106 @@ export function removeDescriptorOrGroupFromBlock(
       descriptorMetadata: Object.fromEntries(nextMetaMap.entries())
     }
   };
+}
+
+export interface VerifiedRemovableConceptSuggestion {
+  readonly axis: MappedBlock['picoType'];
+  readonly blockIdx: number;
+  readonly descriptor: string;
+  readonly meshId: string;
+  readonly descriptorItem: MeshDescriptorItem;
+}
+
+function foldRemovableConceptLabel(raw: string): string {
+  return (raw || '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/["'«»`]/g, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Vérifie de manière strictement déterministe les suggestions de concepts retirables
+ * (`suggestedRemovableConcepts`) contre les `editableBlocks` actifs :
+ * - vérifie que l'axe cible existe et est actif ;
+ * - matche un descripteur ou groupe réellement présent sur cet axe (par `descriptor`, `meshId` ou libellé de groupe FR/EN) ;
+ * - applique le garde-fou F2 (`removeDescriptorOrGroupFromBlock(...).removed === true`, protégeant `last_emittable_term`).
+ */
+export function resolveVerifiedRemovableConcepts(
+  blocks: readonly MappedBlock[],
+  suggestions: readonly SuggestedRemovableConcept[] | undefined,
+  maxResults = 3
+): VerifiedRemovableConceptSuggestion[] {
+  if (!suggestions || suggestions.length === 0 || maxResults <= 0) {
+    return [];
+  }
+
+  const verified: VerifiedRemovableConceptSuggestion[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const suggestion of suggestions) {
+    if (verified.length >= maxResults) break;
+    const normTarget = foldRemovableConceptLabel(suggestion.targetLabel);
+    if (normTarget.length < 2) continue;
+
+    const blockIdx = blocks.findIndex(
+      (b) => b.picoType === suggestion.axis && isMappedBlockActive(b)
+    );
+    if (blockIdx < 0) continue;
+
+    const block = blocks[blockIdx];
+    let matchedDesc: MeshDescriptorItem | undefined = (block.descriptors || []).find(
+      (d) =>
+        foldRemovableConceptLabel(d.descriptor) === normTarget ||
+        foldRemovableConceptLabel(d.meshId) === normTarget
+    );
+
+    if (!matchedDesc && block.structuredAxis) {
+      const matchedGroup = block.structuredAxis.groups.find(
+        (g) =>
+          !g.excludedByCochraneDefault &&
+          (foldRemovableConceptLabel(g.conceptEn) === normTarget ||
+            foldRemovableConceptLabel(g.labelFr || '') === normTarget ||
+            g.meshDescriptors.some((md) => foldRemovableConceptLabel(md) === normTarget))
+      );
+      if (matchedGroup) {
+        const candidateNames = [
+          ...matchedGroup.meshDescriptors,
+          matchedGroup.conceptEn
+        ].map(foldRemovableConceptLabel);
+        matchedDesc = (block.descriptors || []).find((d) =>
+          candidateNames.includes(foldRemovableConceptLabel(d.descriptor))
+        );
+      }
+    }
+
+    if (!matchedDesc) continue;
+
+    const removalCheck = removeDescriptorOrGroupFromBlock(
+      block,
+      matchedDesc.meshId || matchedDesc.descriptor
+    );
+    if (!removalCheck.removed) {
+      continue;
+    }
+
+    const dedupKey = `${suggestion.axis}:${(matchedDesc.meshId || matchedDesc.descriptor).toLowerCase()}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    verified.push({
+      axis: suggestion.axis,
+      blockIdx,
+      descriptor: matchedDesc.descriptor,
+      meshId: matchedDesc.meshId,
+      descriptorItem: matchedDesc
+    });
+  }
+
+  return verified;
 }
 
 /**

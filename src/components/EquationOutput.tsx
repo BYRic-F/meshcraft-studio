@@ -34,6 +34,7 @@ import {
   addPharmaClassToBlock,
   getGenericPlaceholderDescriptorIds,
   removeDescriptorOrGroupFromBlock,
+  resolveVerifiedRemovableConcepts,
   toggleDescriptorQualifierOnBlock,
   getActivePharmaExpansionForClass,
   getSiblingCoveredInnTermsForClass,
@@ -60,6 +61,7 @@ import {
   isPubMedGetUrlTooLong,
   lookupExcludedSuperclassesForDescriptors,
   lookupPharmaClassesForBlock,
+  resolveVerifiedPharmaHintsAsync,
   searchPharmaClasses,
   type ExcludedPharmaSuperclassInfo,
   type PharmaClassLookupResult
@@ -71,11 +73,13 @@ import {
 } from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
+  partitionAuditObservations,
   resolveEffectiveDescriptorQualifiers,
   resolveRefinementCtaState,
   shouldDisplayStrategyConverged,
   type MeshDescriptorItem,
-  type StructuredAuditRecommendation
+  type StructuredAuditRecommendation,
+  type SuggestedRemovableConcept
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
@@ -144,6 +148,8 @@ export interface EquationOutputProps {
       readonly observations: readonly AuditObservationEntry[];
       readonly recommendations: readonly string[];
       readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
+      readonly suggestedPharmaClassHints?: readonly string[];
+      readonly suggestedRemovableConcepts?: readonly SuggestedRemovableConcept[];
       readonly pressBreakdown?: readonly PressCriterionScore[];
       readonly evaluatorModel?: string;
     };
@@ -159,6 +165,7 @@ export interface EquationOutputProps {
   readonly isPatchStabilized?: boolean;
   readonly refinementCount?: number;
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
+  readonly onRefreshPubMedAndAudit?: (newQuery?: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
   readonly onSyncBlocksAndQueries?: (payload: {
     readonly mappedBlocks: MappedBlock[];
@@ -193,6 +200,7 @@ export default function EquationOutput({
   isPatchStabilized = false,
   refinementCount = 0,
   onUpdatePubMedQuery,
+  onRefreshPubMedAndAudit,
   onUpdateSecondaryQuery,
   onSyncBlocksAndQueries,
   onToggleAxisActive,
@@ -250,6 +258,9 @@ export default function EquationOutput({
     Record<number, readonly PharmaClassLookupResult[]>
   >({});
   const [replaceGenericByBlock, setReplaceGenericByBlock] = useState<Record<number, boolean>>({});
+  const [verifiedSuggestedPharmaClasses, setVerifiedSuggestedPharmaClasses] = useState<
+    readonly PharmaClassLookupResult[]
+  >([]);
   const blockRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const pharmaSearchInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const pharmaSearchSeqRef = useRef<Record<number, number>>({});
@@ -732,21 +743,8 @@ export default function EquationOutput({
     }
   };
 
-  const handleRebuildFromBlocks = async () => {
-    setStatusBanner(null);
-    const effectiveSettings = buildEffectivePipelineSettings(settings);
-    const rebuilt = buildQuerySyntax(editableBlocks, effectiveSettings);
-    setCustomPubMedQuery(rebuilt.pubmedQuery);
-    setCustomEmbaseQuery(rebuilt.embaseQuery);
-    setCustomCochraneQuery(rebuilt.cochraneQuery);
-    if (onUpdatePubMedQuery) {
-      await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
-        mappedBlocks: editableBlocks,
-        embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery,
-        compiledInventory: rebuilt.compiledInventory
-      });
-    }
+  const handleResetQueryFromBlocks = () => {
+    commitLocalBlockMutation(editableBlocks);
   };
 
   const handleRefineFromAudit = async () => {
@@ -832,19 +830,17 @@ export default function EquationOutput({
   });
   const critiqueObservationsProp = resultData?.critiqueReport?.observations;
   const critiqueStructuredRecsProp = resultData?.critiqueReport?.structuredRecommendations;
-  const editorialDecisionItems = useMemo(() => {
+  const critiqueSuggestedPharmaHintsProp = resultData?.critiqueReport?.suggestedPharmaClassHints;
+  const critiqueSuggestedRemovableProp = resultData?.critiqueReport?.suggestedRemovableConcepts;
+
+  const partitionedObservations = useMemo(
+    () => partitionAuditObservations(critiqueObservationsProp),
+    [critiqueObservationsProp]
+  );
+
+  const editorialRecommendations = useMemo(() => {
     const seen = new Set<string>();
     const items: string[] = [];
-    for (const obs of critiqueObservationsProp ?? []) {
-      const norm = normalizeAuditObservation(obs);
-      if (norm?.resolutionOwner === 'user_editorial_decision') {
-        const key = norm.text.trim().toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          items.push(norm.text);
-        }
-      }
-    }
     for (const rec of critiqueStructuredRecsProp ?? []) {
       if (rec.resolutionOwner === 'user_editorial_decision' && rec.text.trim()) {
         const key = rec.text.trim().toLowerCase();
@@ -855,7 +851,27 @@ export default function EquationOutput({
       }
     }
     return items;
-  }, [critiqueObservationsProp, critiqueStructuredRecsProp]);
+  }, [critiqueStructuredRecsProp]);
+
+  const editorialObservationTexts = useMemo(() => {
+    const recKeys = new Set(editorialRecommendations.map((r) => r.trim().toLowerCase()));
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const obs of partitionedObservations.editorialDecisions) {
+      const clean = obs.text.trim();
+      const key = clean.toLowerCase();
+      if (clean && !recKeys.has(key) && !seen.has(key)) {
+        seen.add(key);
+        items.push(clean);
+      }
+    }
+    return items;
+  }, [partitionedObservations.editorialDecisions, editorialRecommendations]);
+
+  const editorialDecisionItems = useMemo(
+    () => [...editorialRecommendations, ...editorialObservationTexts],
+    [editorialRecommendations, editorialObservationTexts]
+  );
 
   const showDisableOutcomeShortcut = useMemo(
     () =>
@@ -871,11 +887,64 @@ export default function EquationOutput({
   const activeIBlockIdx = editableBlocks.findIndex(
     (b) => b.picoType === 'I' && isMappedBlockActive(b)
   );
+  const activeIBlock = activeIBlockIdx >= 0 ? editableBlocks[activeIBlockIdx] : undefined;
   const showAddPharmaClassShortcut =
     activeIBlockIdx >= 0 &&
     ((effectivePharmaMatchesByBlock[activeIBlockIdx]?.length ?? 0) === 0 ||
       (effectiveExcludedSuperclassesByBlock[activeIBlockIdx]?.length ?? 0) > 0 ||
       getGenericPlaceholderDescriptorIds(editableBlocks[activeIBlockIdx]).length > 0);
+
+  const verifiedRemovableConcepts = useMemo(
+    () => resolveVerifiedRemovableConcepts(editableBlocks, critiqueSuggestedRemovableProp, 3),
+    [editableBlocks, critiqueSuggestedRemovableProp]
+  );
+
+  useEffect(() => {
+    if (!critiqueSuggestedPharmaHintsProp || critiqueSuggestedPharmaHintsProp.length === 0 || !activeIBlock) {
+      return;
+    }
+    let cancelled = false;
+    void resolveVerifiedPharmaHintsAsync(critiqueSuggestedPharmaHintsProp, activeIBlock, 5).then(
+      (resolved) => {
+        if (!cancelled) {
+          setVerifiedSuggestedPharmaClasses(resolved);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [critiqueSuggestedPharmaHintsProp, activeIBlock]);
+
+  const effectiveVerifiedPharmaSuggestions =
+    critiqueSuggestedPharmaHintsProp && critiqueSuggestedPharmaHintsProp.length > 0 && activeIBlock
+      ? verifiedSuggestedPharmaClasses
+      : [];
+
+  const compiledFromBlocksPubMed = useMemo(
+    () =>
+      buildQuerySyntax(editableBlocks, buildEffectivePipelineSettings(settings)).pubmedQuery.trim(),
+    [editableBlocks, settings]
+  );
+  const isManualTextareaDivergent =
+    activeDbTab === 'pubmed' &&
+    customPubMedQuery.trim().length > 0 &&
+    customPubMedQuery.trim() !== compiledFromBlocksPubMed;
+
+  const autoAttentionItems = useMemo(
+    () =>
+      partitionedObservations.attentionItems.filter(
+        (item) => item.resolutionOwner !== 'screening_stage'
+      ),
+    [partitionedObservations.attentionItems]
+  );
+  const screeningAttentionItems = useMemo(
+    () =>
+      partitionedObservations.attentionItems.filter(
+        (item) => item.resolutionOwner === 'screening_stage'
+      ),
+    [partitionedObservations.attentionItems]
+  );
 
   return (
     <section className="space-y-6">
@@ -907,29 +976,9 @@ export default function EquationOutput({
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
               <span>{t.step2.pubmedHitsLabel}</span>
               {!pubmedError && isPubMedQueryModified && (
-                <>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
-                    {t.step2.pubmedCountStaleBadge}
-                  </span>
-                  {onUpdatePubMedQuery && (
-                    <button
-                      type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-                      onClick={() => {
-                        void onUpdatePubMedQuery(customPubMedQuery, {
-                          mappedBlocks: editableBlocks,
-                          embaseQuery: customEmbaseQuery,
-                          cochraneQuery: customCochraneQuery,
-                          compiledInventory: resultData.compiledInventory
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 text-[10px] font-semibold cursor-pointer transition-colors"
-                    >
-                      <RefreshCw className={`w-2.5 h-2.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                      <span>{t.step2.applyEditedQueryBtn}</span>
-                    </button>
-                  )}
-                </>
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                  {t.step2.pubmedCountStaleBadge}
+                </span>
               )}
             </div>
             <div className={`text-lg font-bold font-mono ${pubmedError ? 'text-rose-700' : 'text-slate-900'}`}>
@@ -1024,15 +1073,6 @@ export default function EquationOutput({
             <h2 className="text-sm font-bold text-slate-900">
               {t.step2.meshColumnTitle}
             </h2>
-            <button
-              type="button"
-              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
-              onClick={handleRebuildFromBlocks}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-              <span>{t.step2.rebuildQueryBtn}</span>
-            </button>
           </div>
 
           <div className="space-y-3">
@@ -2025,30 +2065,45 @@ export default function EquationOutput({
             </div>
 
             {/* Zone d'édition de l'équation avec police monospace haute lisibilité et hauteur adaptative */}
-            <textarea
-              rows={Math.max(8, Math.min(24, currentQueryText.split('\n').length + 3))}
-              value={currentQueryText}
-              onChange={e => {
-                const nextVal = e.target.value;
-                if (activeDbTab === 'pubmed') {
-                  setCustomPubMedQuery(nextVal);
-                  onSyncBlocksAndQueries?.({
-                    mappedBlocks: editableBlocks,
-                    pubmedQuery: nextVal,
-                    embaseQuery: customEmbaseQuery,
-                    cochraneQuery: customCochraneQuery,
-                    compiledInventory: resultData.compiledInventory
-                  });
-                } else if (activeDbTab === 'embase') {
-                  setCustomEmbaseQuery(nextVal);
-                  onUpdateSecondaryQuery?.('embase', nextVal);
-                } else {
-                  setCustomCochraneQuery(nextVal);
-                  onUpdateSecondaryQuery?.('cochrane', nextVal);
-                }
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
-            />
+            <div className="space-y-1.5">
+              {isManualTextareaDivergent && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                    onClick={handleResetQueryFromBlocks}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{t.step2.resetFromBlocksLink}</span>
+                  </button>
+                </div>
+              )}
+              <textarea
+                rows={Math.max(8, Math.min(24, currentQueryText.split('\n').length + 3))}
+                value={currentQueryText}
+                onChange={e => {
+                  const nextVal = e.target.value;
+                  if (activeDbTab === 'pubmed') {
+                    setCustomPubMedQuery(nextVal);
+                    onSyncBlocksAndQueries?.({
+                      mappedBlocks: editableBlocks,
+                      pubmedQuery: nextVal,
+                      embaseQuery: customEmbaseQuery,
+                      cochraneQuery: customCochraneQuery,
+                      compiledInventory: resultData.compiledInventory
+                    });
+                  } else if (activeDbTab === 'embase') {
+                    setCustomEmbaseQuery(nextVal);
+                    onUpdateSecondaryQuery?.('embase', nextVal);
+                  } else {
+                    setCustomCochraneQuery(nextVal);
+                    onUpdateSecondaryQuery?.('cochrane', nextVal);
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+              />
+            </div>
 
             {activeDbTab === 'pubmed' && isPubMedUrlTooLong && (
               <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
@@ -2110,11 +2165,46 @@ export default function EquationOutput({
             )}
 
             {(onPreviewAuditRefinement ||
-              (isAiAuditStale && !isPubMedQueryModified && onRunAiAudit) ||
-              (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
+              refinementCta.state === 'refresh_pubmed_and_audit' ||
+              (refinementCta.state === 're_audit' && onRunAiAudit)) && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  {refinementCta.state === 're_audit' && onRunAiAudit ? (
+                  {refinementCta.state === 'refresh_pubmed_and_audit' ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(
+                        customPubMedQuery.trim().length === 0 ||
+                          isRunningAiAudit ||
+                          isUpdatingQuery ||
+                          isRefiningAudit
+                      )}
+                      onClick={() => {
+                        const syncPayload: QuerySyncPayload = {
+                          mappedBlocks: editableBlocks,
+                          embaseQuery: customEmbaseQuery,
+                          cochraneQuery: customCochraneQuery,
+                          compiledInventory: resultData.compiledInventory
+                        };
+                        if (onRefreshPubMedAndAudit) {
+                          void onRefreshPubMedAndAudit(customPubMedQuery, syncPayload);
+                        } else if (onUpdatePubMedQuery) {
+                          void onUpdatePubMedQuery(customPubMedQuery, syncPayload);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          isUpdatingQuery || isRunningAiAudit ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {isUpdatingQuery || isRunningAiAudit
+                          ? t.step2.refreshingPubMedAndAuditBtn
+                          : t.step2.refreshPubMedAndAuditBtn}
+                      </span>
+                    </button>
+                  ) : refinementCta.state === 're_audit' && onRunAiAudit ? (
                     <button
                       type="button"
                       disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
@@ -2158,10 +2248,15 @@ export default function EquationOutput({
                   )}
                 </div>
 
-                {activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery && (
+                {refinementCta.state === 'refresh_pubmed_and_audit' && onUpdatePubMedQuery && (
                   <button
                     type="button"
-                    disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                    disabled={Boolean(
+                      customPubMedQuery.trim().length === 0 ||
+                        isUpdatingQuery ||
+                        isRefiningAudit ||
+                        isRunningAiAudit
+                    )}
                     onClick={() => {
                       void onUpdatePubMedQuery(customPubMedQuery, {
                         mappedBlocks: editableBlocks,
@@ -2173,7 +2268,7 @@ export default function EquationOutput({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                    <span>{t.step2.applyEditedQueryBtn}</span>
+                    <span>{t.step2.testVolumeOnlyBtn}</span>
                   </button>
                 )}
               </div>
@@ -2662,156 +2757,292 @@ export default function EquationOutput({
                         {resultData.critiqueReport.evaluatorModel}
                       </span>
                     )}
-                    {onRunAiAudit && (
-                      <button
-                        type="button"
-                        disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
-                        onClick={() => void onRunAiAudit()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
-                        <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
-                      </button>
-                    )}
+                    {onRunAiAudit &&
+                      refinementCta.state !== 'refresh_pubmed_and_audit' &&
+                      refinementCta.state !== 're_audit' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => void onRunAiAudit()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
+                          <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
+                        </button>
+                      )}
                   </div>
                 </div>
 
-                {editorialDecisionItems.length > 0 && (
-                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span>{t.step2.editorialDecisionPanelTitle}</span>
-                    </div>
-                    <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                      {t.step2.editorialDecisionPanelHint}
-                    </p>
-                    <ul className="space-y-1 pt-0.5">
-                      {editorialDecisionItems.map((itemText, idx) => (
-                        <li
-                          key={`editorial-${idx}`}
-                          className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-300"
-                        >
-                          {itemText}
-                        </li>
-                      ))}
-                    </ul>
-                    {(showDisableOutcomeShortcut || showAddPharmaClassShortcut || onBackToStep1) && (
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-200/70">
-                        {showAddPharmaClassShortcut && (
-                          <button
-                            type="button"
-                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
-                            onClick={handleOpenPharmaClassPickerFromEditorial}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                          >
-                            <Pill className="w-3 h-3" />
-                            <span>{t.step2.editorialShortcutAddPharmaClassBtn}</span>
-                          </button>
-                        )}
-                        {showDisableOutcomeShortcut && (
-                          <button
-                            type="button"
-                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
-                            onClick={() => handleToggleAxisActive('O', false)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
-                          >
-                            <span>{t.step2.editorialShortcutDisableOutcomeBtn}</span>
-                          </button>
-                        )}
-                        {onBackToStep1 && (
-                          <button
-                            type="button"
-                            disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
-                            onClick={onBackToStep1}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 disabled:opacity-60 border border-amber-300/80 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
-                          >
-                            <ArrowLeft className="w-3 h-3" />
-                            <span>{t.step2.editorialShortcutEditPicoBtn}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
+                {isAiAuditStale && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>{t.step2.staleAuditPreservedBanner}</span>
                   </div>
                 )}
 
-                <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
-                  {(resultData.critiqueReport.observations || []).map((obs, idx) => {
-                    const normalized = normalizeAuditObservation(obs);
-                    if (!normalized) return null;
-                    const isWarning = normalized.severity === 'warning';
-                    const isInfo = normalized.severity === 'info';
-                    const ownerTag =
-                      normalized.resolutionOwner === 'user_editorial_decision'
-                        ? t.step2.ownerTagEditorial
-                        : normalized.resolutionOwner === 'screening_stage'
-                          ? t.step2.ownerTagScreening
-                          : null;
-                    return (
-                      <li key={idx} className="flex items-start gap-2">
-                        {isWarning ? (
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        ) : isInfo ? (
-                          <Info className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                        )}
-                        <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                          {ownerTag && (
-                            <span
-                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border shrink-0 ${
-                                normalized.resolutionOwner === 'user_editorial_decision'
-                                  ? 'bg-amber-50 text-amber-900 border-amber-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                <div className={`space-y-3 transition-opacity ${isAiAuditStale ? 'opacity-75' : ''}`}>
+                  {/* Zone 1 : Encart ambre « Décision méthodologique requise » (0 doublon dans la liste principale) */}
+                  {(editorialDecisionItems.length > 0 ||
+                    effectiveVerifiedPharmaSuggestions.length > 0 ||
+                    verifiedRemovableConcepts.length > 0) && (
+                    <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>{t.step2.editorialDecisionPanelTitle}</span>
+                        </div>
+                        <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                          {t.step2.editorialDecisionPanelHint}
+                        </p>
+                      </div>
+
+                      {/* Actions concrètes vérifiées en tête d'encart */}
+                      {(effectiveVerifiedPharmaSuggestions.length > 0 ||
+                        verifiedRemovableConcepts.length > 0 ||
+                        showAddPharmaClassShortcut ||
+                        showDisableOutcomeShortcut ||
+                        onBackToStep1) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {activeIBlockIdx >= 0 &&
+                            effectiveVerifiedPharmaSuggestions.map((cls) => (
+                              <button
+                                key={`suggested-pharma-${cls.meshUi}`}
+                                type="button"
+                                disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                                onClick={() => handleSelectPharmaClassToAdd(activeIBlockIdx, cls)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer shadow-2xs"
+                              >
+                                <Pill className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {t.step2.editorialSuggestedPharmaChip
+                                    .replace('{label}', cls.labelFr || cls.meshLabel)
+                                    .replace('{count}', String(cls.molecules.length))}
+                                </span>
+                              </button>
+                            ))}
+
+                          {verifiedRemovableConcepts.map((item) => (
+                            <button
+                              key={`removable-${item.axis}-${item.meshId || item.descriptor}`}
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                              onClick={() => handleRemoveDescriptor(item.blockIdx, item.descriptorItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 border border-rose-300 text-rose-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <X className="w-3 h-3 shrink-0" />
+                              <span>
+                                {t.step2.editorialShortcutRemoveDescriptorBtn
+                                  .replace('{label}', item.descriptor)
+                                  .replace('{axis}', item.axis)}
+                              </span>
+                            </button>
+                          ))}
+
+                          {showAddPharmaClassShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={handleOpenPharmaClassPickerFromEditorial}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg disabled:opacity-60 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                effectiveVerifiedPharmaSuggestions.length > 0
+                                  ? 'bg-white hover:bg-indigo-50 border border-indigo-300 text-indigo-800'
+                                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
                               }`}
                             >
-                              {ownerTag}
-                            </span>
+                              <Pill className="w-3 h-3" />
+                              <span>{t.step2.editorialShortcutAddPharmaClassBtn}</span>
+                            </button>
                           )}
-                          <span
-                            className={`whitespace-normal break-words ${
-                              isWarning
-                                ? 'text-amber-900 font-medium'
-                                : isInfo
-                                  ? 'text-slate-600'
-                                  : 'text-slate-700'
-                            }`}
-                          >
-                            {normalized.text}
-                          </span>
+
+                          {showDisableOutcomeShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={() => handleToggleAxisActive('O', false)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <span>{t.step2.editorialShortcutDisableOutcomeBtn}</span>
+                            </button>
+                          )}
+
+                          {onBackToStep1 && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={onBackToStep1}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 disabled:opacity-60 border border-amber-300/80 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <ArrowLeft className="w-3 h-3" />
+                              <span>{t.step2.editorialShortcutEditPicoBtn}</span>
+                            </button>
+                          )}
                         </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                      )}
 
-                {(() => {
-                  const structuredRecs = resultData.critiqueReport.structuredRecommendations;
-                  const visibleRecs: Array<{ text: string; owner?: 'auto_patchable' | 'user_editorial_decision' | 'screening_stage' | 'none' }> =
-                    structuredRecs && structuredRecs.length > 0
-                      ? structuredRecs
-                          .filter((r) => r.resolutionOwner !== 'user_editorial_decision')
-                          .map((r) => ({ text: r.text, owner: r.resolutionOwner }))
-                      : (resultData.critiqueReport.recommendations || []).map((text) => ({ text }));
+                      {/* Pistes d'arbitrage (recommandations éditoriales) */}
+                      {editorialRecommendations.length > 0 && (
+                        <ul className="space-y-1 pt-1 border-t border-amber-200/70">
+                          {editorialRecommendations.map((itemText, idx) => (
+                            <li
+                              key={`editorial-rec-${idx}`}
+                              className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-400 font-medium"
+                            >
+                              {itemText}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
 
-                  if (visibleRecs.length === 0) return null;
-                  return (
-                    <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                      {visibleRecs.map((rec, idx) => (
-                        <div key={idx} className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                          <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                            {rec.owner === 'screening_stage' && (
+                      {/* Constats détaillés : repliés si des recommandations éditoriales sont déjà présentes */}
+                      {editorialObservationTexts.length > 0 &&
+                        (editorialRecommendations.length > 0 ? (
+                          <details className="pt-1 border-t border-amber-200/60">
+                            <summary className="text-[11px] font-semibold text-amber-900 hover:text-amber-950 cursor-pointer select-none">
+                              {t.step2.editorialDetailsToggleLabel.replace(
+                                '{count}',
+                                String(editorialObservationTexts.length)
+                              )}
+                            </summary>
+                            <ul className="space-y-1 pt-1.5">
+                              {editorialObservationTexts.map((itemText, idx) => (
+                                <li
+                                  key={`editorial-obs-${idx}`}
+                                  className="text-xs text-amber-950/90 leading-relaxed pl-2 border-l-2 border-amber-300"
+                                >
+                                  {itemText}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : (
+                          <ul className="space-y-1 pt-1 border-t border-amber-200/70">
+                            {editorialObservationTexts.map((itemText, idx) => (
+                              <li
+                                key={`editorial-obs-${idx}`}
+                                className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-300"
+                              >
+                                {itemText}
+                              </li>
+                            ))}
+                          </ul>
+                        ))}
+                    </div>
+                  )}
+
+                  {/* Zone 2 : Points d'attention hors décision éditoriale (auto_patchable / hérités vs screening_stage) */}
+                  {autoAttentionItems.length > 0 && (
+                    <div className="space-y-1.5">
+                      {screeningAttentionItems.length > 0 && (
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          {t.step2.attentionAutoPatchSectionLabel}
+                        </div>
+                      )}
+                      <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
+                        {autoAttentionItems.map((item, idx) => {
+                          const isWarning = item.severity === 'warning';
+                          return (
+                            <li key={`auto-att-${idx}`} className="flex items-start gap-2">
+                              {isWarning ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <Info className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
+                              )}
+                              <span
+                                className={`whitespace-normal break-words ${
+                                  isWarning ? 'text-amber-900 font-medium' : 'text-slate-600'
+                                }`}
+                              >
+                                {item.text}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {screeningAttentionItems.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {t.step2.attentionScreeningSectionLabel}
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
+                        {screeningAttentionItems.map((item, idx) => (
+                          <li key={`screen-att-${idx}`} className="flex items-start gap-2">
+                            <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
                                 {t.step2.ownerTagScreening}
                               </span>
-                            )}
-                            <span className="whitespace-normal break-words">{rec.text}</span>
-                          </div>
-                        </div>
-                      ))}
+                              <span className="whitespace-normal break-words">{item.text}</span>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                  );
-                })()}
+                  )}
+
+                  {/* Recommandations non-éditoriales */}
+                  {(() => {
+                    const structuredRecs = resultData.critiqueReport.structuredRecommendations;
+                    const visibleRecs: Array<{
+                      text: string;
+                      owner?: 'auto_patchable' | 'user_editorial_decision' | 'screening_stage' | 'none';
+                    }> =
+                      structuredRecs && structuredRecs.length > 0
+                        ? structuredRecs
+                            .filter((r) => r.resolutionOwner !== 'user_editorial_decision')
+                            .map((r) => ({ text: r.text, owner: r.resolutionOwner }))
+                        : (resultData.critiqueReport.recommendations || []).map((text) => ({ text }));
+
+                    if (visibleRecs.length === 0) return null;
+                    return (
+                      <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                        {visibleRecs.map((rec, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                              {rec.owner === 'screening_stage' && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
+                                  {t.step2.ownerTagScreening}
+                                </span>
+                              )}
+                              <span className="whitespace-normal break-words">{rec.text}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Zone 3 : Constats positifs (ok) compacts et repliés par défaut */}
+                  {partitionedObservations.okItems.length > 0 && (
+                    <details className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-3 py-2">
+                      <summary className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 cursor-pointer select-none">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {partitionedObservations.okItems.length === 1
+                            ? t.step2.compliantChecksSummarySingle
+                            : t.step2.compliantChecksSummaryPlural.replace(
+                                '{count}',
+                                String(partitionedObservations.okItems.length)
+                              )}
+                        </span>
+                      </summary>
+                      <ul className="mt-2 pt-2 border-t border-emerald-200/60 space-y-1.5 text-xs text-slate-700 leading-relaxed">
+                        {partitionedObservations.okItems.map((item, idx) => (
+                          <li key={`ok-item-${idx}`} className="flex items-start gap-2">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words">{item.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -2917,24 +3148,6 @@ export default function EquationOutput({
               <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 <span>{t.step2.step3BlockedRecountHint}</span>
-                {onUpdatePubMedQuery && (
-                  <button
-                    type="button"
-                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-                    onClick={() => {
-                      void onUpdatePubMedQuery(customPubMedQuery, {
-                        mappedBlocks: editableBlocks,
-                        embaseQuery: customEmbaseQuery,
-                        cochraneQuery: customCochraneQuery,
-                        compiledInventory: resultData.compiledInventory
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 font-semibold cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                    <span>{t.step2.applyEditedQueryBtn}</span>
-                  </button>
-                )}
               </div>
             )}
             <button

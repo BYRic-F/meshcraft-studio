@@ -14,6 +14,7 @@ import {
   CritiqueReport,
   StratifiedTitleSample,
   StructuredAuditRecommendation,
+  SuggestedRemovableConcept,
   normalizeAuditObservations,
   normalizeAuditResolutionOwner,
   stripLeadingObservationEmojis
@@ -674,9 +675,33 @@ export const AUDIT_CRITIQUE_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
           },
           required: ['text', 'resolutionOwner']
         }
+      },
+      suggestedPharmaClassHints: {
+        type: 'array',
+        items: { type: 'string' }
+      },
+      suggestedRemovableConcepts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            axis: {
+              type: 'string',
+              enum: ['P', 'I', 'C', 'O', 'NOT']
+            },
+            targetLabel: { type: 'string' }
+          },
+          required: ['axis', 'targetLabel']
+        }
       }
     },
-    required: ['observations', 'recommendations']
+    required: [
+      'observations',
+      'recommendations',
+      'suggestedPharmaClassHints',
+      'suggestedRemovableConcepts'
+    ]
   }
 };
 
@@ -1479,8 +1504,10 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
    - INTERDICTION ABSOLUE de répéter une recommandation portant sur un terme déjà signalé comme introuvable dans NLM (0 résultat NLM).
    - SUBSOMPTION PAR TRONCATURE (\`prunedBySubsumption\`) : un terme figurant dans \`prunedBySubsumption\` d'un axe est DÉJÀ couvert algébriquement par la troncature indiquée (\`terme -> stem*\`) sur cet axe. Il est FORMELLEMENT INTERDIT de le signaler comme absent, manquant ou non appliqué.
 
-8. CONTRAT DE SORTIE :
+8. CONTRAT DE SORTIE & SUGGESTIONS STRUCTURÉES (0 HALLUCINATION) :
    - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma attendu.
+   - \`suggestedPharmaClassHints\` : liste de 0 à 5 libellés courts (FR ou EN, sans inventer d'identifiant MeSH) de classes pharmacologiques candidates pertinentes UNIQUEMENT lorsqu'un axe I ou C est trop générique (ex. "Pharmaceutical Preparations") ou correspond à une super-classe pharmacologique exclue ; renvoie \`[]\` sinon.
+   - \`suggestedRemovableConcepts\` : liste de 0 à 3 objets \`{ axis, targetLabel }\` désignant UNIQUEMENT un descripteur MeSH exact ou libellé de groupe DÉJÀ présent dans l'équation que le chercheur pourrait retirer par arbitrage éditorial (\`user_editorial_decision\`, ex. concept hors périmètre ou trop large) ; renvoie \`[]\` sinon.
 
 9. ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
 
@@ -2188,6 +2215,8 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
   let structuredResult: OpenAiStructuredResult<{
     observations?: unknown[];
     recommendations?: unknown[];
+    suggestedPharmaClassHints?: unknown[];
+    suggestedRemovableConcepts?: unknown[];
   }>;
 
   try {
@@ -2207,6 +2236,8 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
         extractJsonFromLlmResponse<{
           observations?: unknown[];
           recommendations?: unknown[];
+          suggestedPharmaClassHints?: unknown[];
+          suggestedRemovableConcepts?: unknown[];
         }>(raw)
     );
   } catch (err: unknown) {
@@ -2272,6 +2303,46 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     articleCount
   );
 
+  const suggestedPharmaClassHints: string[] = [];
+  if (Array.isArray(parsed.suggestedPharmaClassHints)) {
+    const seenHints = new Set<string>();
+    for (const rawHint of parsed.suggestedPharmaClassHints) {
+      if (typeof rawHint !== 'string') continue;
+      const clean = rawHint.trim().replace(/\s+/g, ' ');
+      if (clean.length < 2) continue;
+      const norm = clean.toLowerCase();
+      if (!seenHints.has(norm)) {
+        seenHints.add(norm);
+        suggestedPharmaClassHints.push(clean);
+      }
+      if (suggestedPharmaClassHints.length >= 5) break;
+    }
+  }
+
+  const validAxes = new Set<SuggestedRemovableConcept['axis']>(['P', 'I', 'C', 'O', 'NOT']);
+  const suggestedRemovableConcepts: SuggestedRemovableConcept[] = [];
+  if (Array.isArray(parsed.suggestedRemovableConcepts)) {
+    const seenRemovable = new Set<string>();
+    for (const rawItem of parsed.suggestedRemovableConcepts) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const rec = rawItem as Record<string, unknown>;
+      const axis = typeof rec.axis === 'string' ? rec.axis.trim().toUpperCase() : '';
+      const targetLabel = typeof rec.targetLabel === 'string' ? rec.targetLabel.trim() : '';
+      if (!validAxes.has(axis as SuggestedRemovableConcept['axis']) || targetLabel.length < 2) {
+        continue;
+      }
+      const key = `${axis}:${targetLabel.toLowerCase()}`;
+      if (!seenRemovable.has(key)) {
+        seenRemovable.add(key);
+        suggestedRemovableConcepts.push({
+          axis: axis as SuggestedRemovableConcept['axis'],
+          targetLabel
+        });
+      }
+      if (suggestedRemovableConcepts.length >= 3) break;
+    }
+  }
+
   return {
     score: 0,
     observations: guarded.observations,
@@ -2279,6 +2350,8 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
     ...(guarded.structuredRecommendations && guarded.structuredRecommendations.length > 0
       ? { structuredRecommendations: guarded.structuredRecommendations }
       : {}),
+    ...(suggestedPharmaClassHints.length > 0 ? { suggestedPharmaClassHints } : {}),
+    ...(suggestedRemovableConcepts.length > 0 ? { suggestedRemovableConcepts } : {}),
     source: 'openai',
     evaluatorModel: structuredResult.modelUsed
   };

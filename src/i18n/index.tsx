@@ -164,6 +164,18 @@ export interface TranslationDictionary {
     readonly pharmaClassReplaceGenericLabel: string;
     readonly pharmaClassNoResults: string;
     readonly pharmaClassMoleculesCount: string;
+    readonly refreshPubMedAndAuditBtn: string;
+    readonly refreshingPubMedAndAuditBtn: string;
+    readonly testVolumeOnlyBtn: string;
+    readonly resetFromBlocksLink: string;
+    readonly staleAuditPreservedBanner: string;
+    readonly compliantChecksSummarySingle: string;
+    readonly compliantChecksSummaryPlural: string;
+    readonly editorialDetailsToggleLabel: string;
+    readonly editorialShortcutRemoveDescriptorBtn: string;
+    readonly editorialSuggestedPharmaChip: string;
+    readonly attentionAutoPatchSectionLabel: string;
+    readonly attentionScreeningSectionLabel: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -853,6 +865,19 @@ export const frDictionary: TranslationDictionary = {
     pharmaClassReplaceGenericLabel: 'Remplacer le descripteur générique actuel ({label})',
     pharmaClassNoResults: 'Aucune classe BDPM/ATC correspondante.',
     pharmaClassMoleculesCount: '{count} DCI FR',
+    refreshPubMedAndAuditBtn: 'Actualiser PubMed & Audit IA',
+    refreshingPubMedAndAuditBtn: 'Actualisation PubMed & Audit IA...',
+    testVolumeOnlyBtn: 'Tester le volume seul',
+    resetFromBlocksLink: 'Réinitialiser depuis les blocs',
+    staleAuditPreservedBanner:
+      'Audit basé sur la version précédente — actualisez l’audit IA pour réévaluer',
+    compliantChecksSummarySingle: '1 point conforme',
+    compliantChecksSummaryPlural: '{count} points conformes',
+    editorialDetailsToggleLabel: 'Voir les constats détaillés ({count})',
+    editorialShortcutRemoveDescriptorBtn: 'Retirer « {label} » de l’axe {axis}',
+    editorialSuggestedPharmaChip: '+ {label} ({count} DCI)',
+    attentionAutoPatchSectionLabel: 'Ajustements techniques suggérés',
+    attentionScreeningSectionLabel: 'Points de vigilance au dépouillement',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -1550,6 +1575,19 @@ export const enDictionary: TranslationDictionary = {
     pharmaClassReplaceGenericLabel: 'Replace current generic descriptor ({label})',
     pharmaClassNoResults: 'No matching BDPM/ATC class.',
     pharmaClassMoleculesCount: '{count} FR INNs',
+    refreshPubMedAndAuditBtn: 'Refresh PubMed & AI Audit',
+    refreshingPubMedAndAuditBtn: 'Refreshing PubMed & AI Audit...',
+    testVolumeOnlyBtn: 'Test hit count only',
+    resetFromBlocksLink: 'Reset from blocks',
+    staleAuditPreservedBanner:
+      'Audit based on previous version — refresh AI audit to re-evaluate',
+    compliantChecksSummarySingle: '1 compliant check',
+    compliantChecksSummaryPlural: '{count} compliant checks',
+    editorialDetailsToggleLabel: 'View detailed findings ({count})',
+    editorialShortcutRemoveDescriptorBtn: 'Remove "{label}" from axis {axis}',
+    editorialSuggestedPharmaChip: '+ {label} ({count} INNs)',
+    attentionAutoPatchSectionLabel: 'Suggested technical adjustments',
+    attentionScreeningSectionLabel: 'Screening-stage watchpoints',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',

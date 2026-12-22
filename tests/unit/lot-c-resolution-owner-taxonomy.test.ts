@@ -113,6 +113,16 @@ describe('Lot C · Taxonomie resolutionOwner & UI dédiée', () => {
       'screening_stage',
       'none'
     ]);
+
+    expect(props.suggestedPharmaClassHints.type).toBe('array');
+    expect((props.suggestedPharmaClassHints.items as Record<string, unknown>).type).toBe('string');
+
+    expect(props.suggestedRemovableConcepts.type).toBe('array');
+    const removableItemProps = (
+      props.suggestedRemovableConcepts.items as Record<string, unknown>
+    ).properties as Record<string, Record<string, unknown>>;
+    expect(removableItemProps.axis.enum).toEqual(['P', 'I', 'C', 'O', 'NOT']);
+    expect(removableItemProps.targetLabel.type).toBe('string');
   });
 
   it('(b) rétrocompatibilité : normalizeAuditObservations n injecte pas resolutionOwner par défaut et aiAuditAndCritiqueQuery accepte legacy string[] + format structuré', async () => {
@@ -368,7 +378,21 @@ describe('Lot C · Taxonomie resolutionOwner & UI dédiée', () => {
     expect(capturedUser).toContain('LEGACY_REC');
   });
 
-  it('(e) resolveRefinementCtaState distingue les 5 états UI sans faux badge vert sur décision éditoriale', () => {
+  it('(e) resolveRefinementCtaState distingue les 6 états UI sans faux badge vert sur décision éditoriale', () => {
+    // 0. refresh_pubmed_and_audit prioritaire absolu dès que la requête PubMed est modifiée
+    expect(
+      resolveRefinementCtaState({
+        computedPressStatus: 'needs_refinement',
+        isStrategyConverged: false,
+        isPatchStabilized: false,
+        isAiAuditStale: true,
+        isPubMedQueryModified: true,
+        refinementCount: 0,
+        hitCount: 300,
+        observations: []
+      }).state
+    ).toBe('refresh_pubmed_and_audit');
+
     // 1. re_audit prioritaire quand stale et requête non modifiée
     expect(
       resolveRefinementCtaState({

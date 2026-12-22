@@ -1594,17 +1594,61 @@ export function normalizeAuditObservations(entries: unknown): AuditObservationIt
   return normalized;
 }
 
+export interface SuggestedRemovableConcept {
+  readonly axis: 'P' | 'I' | 'C' | 'O' | 'NOT';
+  readonly targetLabel: string;
+}
+
 export interface CritiqueReport {
   score: number;
   observations: AuditObservationEntry[];
   recommendations: string[];
   readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
+  readonly suggestedPharmaClassHints?: readonly string[];
+  readonly suggestedRemovableConcepts?: readonly SuggestedRemovableConcept[];
   pressBreakdown?: readonly PressCriterionScore[];
   pressStatus?: PressStatusLevel;
   pressAlertCount?: number;
   source?: 'openai' | 'rules';
   evaluatorModel?: string;
   auditError?: string;
+}
+
+export interface PartitionedAuditObservations {
+  readonly editorialDecisions: readonly AuditObservationItem[];
+  readonly attentionItems: readonly AuditObservationItem[];
+  readonly okItems: readonly AuditObservationItem[];
+}
+
+/**
+ * Partitionne les observations d'audit en 3 seaux strictement disjoints (0 doublon UI) :
+ * 1. `editorialDecisions` : `resolutionOwner === 'user_editorial_decision'` (encart ambre uniquement)
+ * 2. `attentionItems` : `severity !== 'ok'` hors `user_editorial_decision` (y compris rapports hérités sans `resolutionOwner`)
+ * 3. `okItems` : `severity === 'ok'` hors `user_editorial_decision` (bloc conforme repliable)
+ */
+export function partitionAuditObservations(
+  observations: readonly AuditObservationEntry[] | undefined
+): PartitionedAuditObservations {
+  const normalized = normalizeAuditObservations(observations ?? []);
+  const editorialDecisions: AuditObservationItem[] = [];
+  const attentionItems: AuditObservationItem[] = [];
+  const okItems: AuditObservationItem[] = [];
+
+  for (const item of normalized) {
+    if (item.resolutionOwner === 'user_editorial_decision') {
+      editorialDecisions.push(item);
+    } else if (item.severity === 'ok') {
+      okItems.push(item);
+    } else {
+      attentionItems.push(item);
+    }
+  }
+
+  return {
+    editorialDecisions,
+    attentionItems,
+    okItems
+  };
 }
 
 export type LegacyCritiqueReport = Omit<CritiqueReport, 'observations'> & {
@@ -1746,7 +1790,9 @@ const INPUT_TERM_NOISE_WORDS = new Set<string>([
   'severity', 'severe', 'moderate', 'moderately', 'mild', 'acute', 'chronic', 'stable',
   'unstable', 'active', 'inactive', 'primary', 'secondary', 'general', 'overall', 'total',
   'major', 'minor', 'recurrent', 'refractory', 'valvular', 'nonvalvular', 'randomise',
-  'randomises', 'randomisee', 'randomisees', 'randomized', 'clinical', 'clinicale'
+  'randomises', 'randomisee', 'randomisees', 'randomized', 'clinical', 'clinicale',
+  'utilise', 'utilises', 'utilisee', 'utilisees',
+  'commercialise', 'commercialises', 'commercialisee', 'commercialisees'
 ]);
 
 const INN_OR_COGNATE_SUFFIX_RE = /(?:ine|ines|ol|ols|ide|ides|ate|ates|mab|mabs|mabe|mabes|nib|nibs|tinib|tinibs|tinibe|tinibes|vir|virs|stat|stats|pril|prils|prile|priles|sartan|sartans|sartane|sartanes|statin|statins|statine|statines|xaban|xabans|xabane|xabanes|gatran|gatrans|gatrane|gatranes|dipine|zine|mycine|cilline|prazole|prazoles|prazol|prazols|gliptine|gliptines|gliptin|gliptins|gliflozin|gliflozins|gliflozine|gliflozines|glutide|lukast|triptan|coxib|pamine)$/i;
@@ -2282,6 +2328,7 @@ export function shouldDisplayStrategyConverged(params: {
 }
 
 export type RefinementCtaState =
+  | 'refresh_pubmed_and_audit'
   | 're_audit'
   | 'converged_green'
   | 'editorial_decision_required'
@@ -2296,8 +2343,9 @@ export interface RefinementCtaStateResult {
 
 /**
  * Sélecteur pur d'état de la barre d'actions d'affinage à l'Étape 2 :
- * sépare la conformité PRESS verte, l'attente de décision méthodologique chercheur
- * (`user_editorial_decision`), la stabilisation neutre (no-op / fin d'itérations) et le CTA d'affinage.
+ * priorise la réactualisation PubMed + Audit IA dès que la requête a divergé,
+ * puis sépare la relance d'audit, la conformité PRESS verte, l'attente de décision
+ * méthodologique chercheur (`user_editorial_decision`), la stabilisation neutre et le CTA d'affinage.
  */
 export function resolveRefinementCtaState(params: {
   readonly computedPressStatus: PressStatusLevel;
@@ -2331,7 +2379,15 @@ export function resolveRefinementCtaState(params: {
   }
   const editorialDecisionCount = editorialTexts.size;
 
-  if (params.isAiAuditStale && !params.isPubMedQueryModified) {
+  if (params.isPubMedQueryModified) {
+    return {
+      state: 'refresh_pubmed_and_audit',
+      autoPatchableWarningCount,
+      editorialDecisionCount
+    };
+  }
+
+  if (params.isAiAuditStale) {
     return {
       state: 're_audit',
       autoPatchableWarningCount,
