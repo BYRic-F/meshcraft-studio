@@ -467,6 +467,7 @@ function MeSHcraftStudioShell() {
       const patchPreview = applyQueryPatchTransaction(effectiveAxes, proposal, {
         initialComparatorActive,
         articleCount: resultData.liveResult?.count,
+        disableTruncation: settings.useTruncation === false,
         ...(pharmaClassesByGroupId.size > 0 ? { pharmaClassesByGroupId } : {})
       });
       const hasApplicableOps = patchPreview.appliedOps.length > 0;
@@ -610,7 +611,10 @@ function MeSHcraftStudioShell() {
             changesSummary: committedChangesSummary,
             appliedOps: patchOutcome.patchResult.appliedOps,
             rejectedOps: patchOutcome.patchResult.rejectedOps,
-            rolledBackGroupIds: patchOutcome.rolledBackGroupIds
+            rolledBackGroupIds: patchOutcome.rolledBackGroupIds,
+            ...(patchOutcome.postCommitSummary
+              ? { postCommitSummary: patchOutcome.postCommitSummary }
+              : {})
           }
         };
         setRefinementCount(nextCount);

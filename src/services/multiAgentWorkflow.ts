@@ -50,6 +50,7 @@ import {
   AxisMeshResolutionSummary,
   DEFAULT_REASONING_MODEL,
   PreviousAuditContext,
+  PostCommitAuditSummary,
   ClinicalPicoExtractionResult,
   PicoSemanticQualifications,
   NormalizedPicoConceptsMap,
@@ -838,6 +839,7 @@ export interface ApplyIncrementalPatchPipelineOutput {
   readonly result: PipelineResultData;
   readonly patchResult: PatchApplicationResult;
   readonly rolledBackGroupIds: string[];
+  readonly postCommitSummary?: PostCommitAuditSummary;
 }
 
 async function evaluateQueryPressAndAudit(params: {
@@ -1209,7 +1211,7 @@ export async function applyIncrementalPatchPipeline(
   const patchResult = applyQueryPatchTransaction(previousAxes, proposal, {
     initialComparatorActive: Boolean(settings.activePico?.c && picoInputs.c?.trim()),
     articleCount: currentResult.liveResult?.count,
-    disableTruncation: settings.strategy === 'specific' || settings.useTruncation === false,
+    disableTruncation: settings.useTruncation === false,
     ...(pharmaClassesByGroupId.size > 0 ? { pharmaClassesByGroupId } : {})
   });
 
@@ -1217,6 +1219,7 @@ export async function applyIncrementalPatchPipeline(
     resolvedAxes,
     rolledBackGroupIds,
     resolvedCount,
+    mergedGroupLabels,
     descriptorMetadataByAxis
   } = await resolveDirtyGroupsIncrementalWithMetadata(previousAxes, patchResult, resolverOverride);
 
@@ -1262,12 +1265,51 @@ export async function applyIncrementalPatchPipeline(
   const activeBlocks = settings.activePico || { p: true, i: true, c: true, o: true, not: true };
   const activeCoreAxesCount = deduplicatedBlocks.filter((b) => b.picoType !== 'NOT').length;
 
+  const normalizeQueryForComparison = (raw: string): string => raw.trim().replace(/\s+/g, ' ');
+  const queryChanged =
+    normalizeQueryForComparison(pubmedQuery) !==
+    normalizeQueryForComparison(currentResult.pubmedQuery || '');
+
+  const groupAxisLookup = new Map<string, 'P' | 'I' | 'C' | 'O' | 'NOT'>();
+  for (const ax of [...previousAxes, ...patchResult.nextAxes]) {
+    for (const g of ax.groups) {
+      groupAxisLookup.set(g.id, ax.picoType);
+    }
+  }
+  const touchedAxes = new Set<'P' | 'I' | 'C' | 'O' | 'NOT'>();
+  for (const op of patchResult.appliedOps) {
+    if ('axis' in op && op.axis) {
+      touchedAxes.add(op.axis);
+    } else if ('groupId' in op && op.groupId) {
+      const axisForGroup = groupAxisLookup.get(op.groupId);
+      if (axisForGroup) touchedAxes.add(axisForGroup);
+    }
+  }
+  const subsumedTerms = Array.from(
+    new Set(
+      compiledInventory
+        .filter((inv) =>
+          touchedAxes.size > 0 ? touchedAxes.has(inv.axis) : inv.axis !== 'NOT'
+        )
+        .flatMap((inv) => inv.prunedBySubsumption ?? [])
+    )
+  );
+
+  const postCommitSummary: PostCommitAuditSummary = {
+    queryChanged,
+    ...(mergedGroupLabels && mergedGroupLabels.length > 0
+      ? { mergedGroupLabels: [...mergedGroupLabels] }
+      : {}),
+    ...(subsumedTerms.length > 0 ? { subsumedTerms } : {})
+  };
+
   const enrichedPreviousAudit: PreviousAuditContext | undefined = settings.previousAudit
     ? {
         ...settings.previousAudit,
         appliedOps: patchResult.appliedOps,
         rejectedOps: patchResult.rejectedOps,
-        rolledBackGroupIds
+        rolledBackGroupIds,
+        postCommitSummary
       }
     : undefined;
   const auditSettings: PipelineSettings = enrichedPreviousAudit
@@ -1306,7 +1348,8 @@ export async function applyIncrementalPatchPipeline(
       critiqueReport
     },
     patchResult,
-    rolledBackGroupIds
+    rolledBackGroupIds,
+    postCommitSummary
   };
 }
 
@@ -2504,7 +2547,10 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       scrTermsEmitted: compiled.scrTermsEmitted,
       twTermsEmitted: compiled.twTermsEmitted,
       truncationsEmitted: compiled.truncationsEmitted,
-      tiabTermsEmitted: compiled.tiabTermsEmitted
+      tiabTermsEmitted: compiled.tiabTermsEmitted,
+      ...(compiled.prunedBySubsumption.length > 0
+        ? { prunedBySubsumption: compiled.prunedBySubsumption }
+        : {})
     });
 
     let pubmedBlock = compiled.pubmedClause;

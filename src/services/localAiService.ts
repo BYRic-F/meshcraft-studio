@@ -1381,11 +1381,19 @@ Tes évaluations et recommandations doivent respecter SANS EXCEPTION les critèr
    - INTERDICTION FORMELLE d'affirmer qu'un descripteur MeSH n'existe pas dans le thésaurus NLM s'il ne figure pas explicitement dans la liste \`unresolvedTerms\` (0 résultat NLM) fournie dans le payload.
    - Si un axe actif ne possède aucun descripteur MeSH validé, diagnostique une probable sur-spécification du concept et recommande d'élargir vers la racine conceptuelle parente à faire résoudre via NLM, sans jamais fabriquer de balise [Mesh] non vérifiée.
    - INTERDICTION ABSOLUE de répéter une recommandation portant sur un terme déjà signalé comme introuvable dans NLM (0 résultat NLM).
+   - SUBSOMPTION PAR TRONCATURE (\`prunedBySubsumption\`) : un terme figurant dans \`prunedBySubsumption\` d'un axe est DÉJÀ couvert algébriquement par la troncature indiquée (\`terme -> stem*\`) sur cet axe. Il est FORMELLEMENT INTERDIT de le signaler comme absent, manquant ou non appliqué.
 
 8. CONTRAT DE SORTIE :
    - Réponds EXCLUSIVEMENT en JSON valide conforme au schéma attendu.
 
 9. ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
+
+export interface PostCommitAuditSummary {
+  readonly queryChanged: boolean;
+  readonly mergedGroupLabels?: readonly string[];
+  readonly subsumedTerms?: readonly string[];
+  readonly droppedMalformedOps?: readonly string[];
+}
 
 export interface PreviousAuditContext {
   readonly iteration: number;
@@ -1394,6 +1402,7 @@ export interface PreviousAuditContext {
   readonly appliedOps?: readonly QueryPatchOp[];
   readonly rejectedOps?: readonly { readonly op: QueryPatchOp; readonly reason: string }[];
   readonly rolledBackGroupIds?: readonly string[];
+  readonly postCommitSummary?: PostCommitAuditSummary;
 }
 
 export interface AxisMeshResolutionSummary {
@@ -1509,6 +1518,43 @@ function extractAddCandidatesFromText(text: string): string[] {
   return unique;
 }
 
+function stripNotClausesForStemScan(pubmedQuery: string): string {
+  const notIdx = pubmedQuery.search(/(?:\n|\s)NOT(?:\n|\s|\()/);
+  if (notIdx < 0) return pubmedQuery;
+  return pubmedQuery.slice(0, notIdx);
+}
+
+function detectMentionedAxisInAuditText(text: string): 'P' | 'I' | 'C' | 'O' | 'NOT' | null {
+  if (/\b(?:axe|axis)\s+NOT\b|\bexclusion\b/i.test(text)) return 'NOT';
+  if (/\b(?:axe|axis)\s+O\b|\bcrit[èe]re\s+de\s+jugement\b|\boutcome\s+axis\b/i.test(text)) return 'O';
+  if (/\b(?:axe|axis)\s+I(?:\/E)?\b|\bintervention\s+axis\b/i.test(text)) return 'I';
+  if (/\b(?:axe|axis)\s+C\b|\bcomparator\s+axis\b|\bcomparateur\b/i.test(text)) return 'C';
+  if (/\b(?:axe|axis)\s+P\b|\bpopulation\s+axis\b/i.test(text)) return 'P';
+  return null;
+}
+
+function extractStemFromTruncationTag(rawTag: string): string {
+  const norm = normalizeAuditTerm(rawTag);
+  if (!norm.endsWith('*')) return '';
+  const stem = norm.slice(0, -1).trim();
+  return stem.length >= 5 ? stem : '';
+}
+
+function formatPrunedTermWithAbsorbingStem(
+  term: string,
+  truncationsEmitted: readonly string[]
+): string {
+  const normTerm = normalizeAuditTerm(term);
+  const words = normTerm.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const trunc of truncationsEmitted) {
+    const stem = extractStemFromTruncationTag(trunc);
+    if (stem && words.some((w) => w.startsWith(stem))) {
+      return `"${term}" -> ${stem}*`;
+    }
+  }
+  return `"${term}"`;
+}
+
 /**
  * Réconcilie les observations et recommandations d'audit avec les termes réellement émis
  * dans l'équation PubMed et l'inventaire compilé, afin d'éliminer les suggestions d'ajout redondantes.
@@ -1520,8 +1566,10 @@ export function reconcileAuditWithQuery(
 ): { observations: AuditObservationEntry[]; recommendations: string[] } {
   const coveredTerms = new Set<string>();
   const coveredStems = new Set<string>();
+  const prunedSubsumedSet = new Set<string>();
+  const positiveAxisStems = new Map<'P' | 'I' | 'C' | 'O', Set<string>>();
 
-  const registerCoveredTerm = (raw: string): void => {
+  const registerCoveredTerm = (raw: string, allowStem = true): void => {
     const norm = normalizeAuditTerm(raw);
     if (!norm) return;
     coveredTerms.add(norm);
@@ -1531,7 +1579,7 @@ export function reconcileAuditWithQuery(
     }
     if (norm.endsWith('*')) {
       const stem = norm.slice(0, -1).trim();
-      if (stem.length >= 5) {
+      if (allowStem && stem.length >= 5) {
         coveredStems.add(stem);
       }
       if (stem) {
@@ -1540,40 +1588,75 @@ export function reconcileAuditWithQuery(
     }
   };
 
+  const positiveQuerySlice = stripNotClausesForStemScan(pubmedQuery);
+
   let quotedMatch: RegExpExecArray | null;
   const quotedRe = /"([^"]+)"/g;
   while ((quotedMatch = quotedRe.exec(pubmedQuery)) !== null) {
-    registerCoveredTerm(quotedMatch[1]);
+    registerCoveredTerm(quotedMatch[1], false);
   }
 
   let taggedMatch: RegExpExecArray | null;
   const taggedRe = /([A-Za-z0-9_*/-]+)\s*\[[^\]]+\]/g;
-  while ((taggedMatch = taggedRe.exec(pubmedQuery)) !== null) {
-    registerCoveredTerm(taggedMatch[1]);
+  while ((taggedMatch = taggedRe.exec(positiveQuerySlice)) !== null) {
+    registerCoveredTerm(taggedMatch[1], true);
   }
 
   let truncMatch: RegExpExecArray | null;
   const truncRe = /\b([A-Za-z0-9-]{5,}\*)/g;
-  while ((truncMatch = truncRe.exec(pubmedQuery)) !== null) {
-    registerCoveredTerm(truncMatch[1]);
+  while ((truncMatch = truncRe.exec(positiveQuerySlice)) !== null) {
+    registerCoveredTerm(truncMatch[1], true);
   }
 
-  for (const token of pubmedQuery.split(/[\s()[\]"]+/)) {
+  for (const token of positiveQuerySlice.split(/[\s()[\]"]+/)) {
     if (token.length >= 3 && !/^(?:AND|OR|NOT)$/i.test(token)) {
-      registerCoveredTerm(token);
+      registerCoveredTerm(token, true);
     }
   }
 
+  const hasPositiveInventoryAxes = Boolean(
+    compiledInventory && compiledInventory.some((entry) => entry.axis !== 'NOT')
+  );
+
   for (const axisEntry of compiledInventory ?? []) {
-    for (const term of axisEntry.meshTermsEmitted) registerCoveredTerm(term);
-    for (const term of axisEntry.scrTermsEmitted) registerCoveredTerm(term);
-    for (const term of axisEntry.twTermsEmitted) registerCoveredTerm(term);
-    for (const term of axisEntry.tiabTermsEmitted) registerCoveredTerm(term);
-    for (const term of axisEntry.truncationsEmitted) registerCoveredTerm(term);
+    const isNotAxis = axisEntry.axis === 'NOT';
+    for (const term of axisEntry.meshTermsEmitted) registerCoveredTerm(term, !isNotAxis);
+    for (const term of axisEntry.scrTermsEmitted) registerCoveredTerm(term, !isNotAxis);
+    for (const term of axisEntry.twTermsEmitted) registerCoveredTerm(term, !isNotAxis);
+    for (const term of axisEntry.tiabTermsEmitted) registerCoveredTerm(term, !isNotAxis);
+    for (const term of axisEntry.truncationsEmitted) {
+      registerCoveredTerm(term, !isNotAxis);
+      if (!isNotAxis) {
+        const stem = extractStemFromTruncationTag(term);
+        if (stem) {
+          let axisSet = positiveAxisStems.get(axisEntry.axis);
+          if (!axisSet) {
+            axisSet = new Set<string>();
+            positiveAxisStems.set(axisEntry.axis, axisSet);
+          }
+          axisSet.add(stem);
+        }
+      }
+    }
+    if (!isNotAxis) {
+      for (const pruned of axisEntry.prunedBySubsumption ?? []) {
+        const normPruned = normalizeAuditTerm(pruned);
+        if (normPruned) {
+          prunedSubsumedSet.add(normPruned);
+        }
+      }
+    }
   }
 
-  const isCandidateCovered = (candidateNorm: string): boolean => {
+  const isCandidateCovered = (
+    candidateNorm: string,
+    mentionedAxis: 'P' | 'I' | 'C' | 'O' | 'NOT' | null
+  ): boolean => {
     if (!candidateNorm) return false;
+    if (prunedSubsumedSet.has(candidateNorm)) {
+      return true;
+    }
+
     if (candidateNorm.endsWith('*')) {
       const stem = candidateNorm.slice(0, -1).trim();
       if (coveredTerms.has(candidateNorm) || coveredTerms.has(stem) || coveredStems.has(stem)) {
@@ -1590,11 +1673,65 @@ export function reconcileAuditWithQuery(
     if (coveredTerms.has(candidateNorm)) {
       return true;
     }
-    for (const stem of coveredStems) {
-      if (stem.length >= 5 && candidateNorm.startsWith(stem)) {
-        return true;
+
+    if (!hasPositiveInventoryAxes) {
+      for (const stem of coveredStems) {
+        if (stem.length >= 5 && candidateNorm.startsWith(stem)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (mentionedAxis === 'NOT') {
+      return false;
+    }
+
+    const words = candidateNorm.split(/[^a-z0-9]+/).filter(Boolean);
+    if (words.length === 0) {
+      return false;
+    }
+
+    if (mentionedAxis) {
+      const axisStems = positiveAxisStems.get(mentionedAxis);
+      if (axisStems) {
+        for (const stem of axisStems) {
+          if (words.some((w) => w.startsWith(stem))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    if (words.length === 1) {
+      for (const axisStems of positiveAxisStems.values()) {
+        for (const stem of axisStems) {
+          if (words[0].startsWith(stem)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // Sans axe explicitement cité dans le texte d'audit, n'autoriser la subsomption
+    // mot-par-mot que sur le noyau nominal (dernier mot du syntagme, ex. "parkinsonism"
+    // dans "drug-induced parkinsonism"), ou si un seul axe positif porte des troncatures,
+    // afin d'éviter qu'un stem sur P (ex. diabet*) ne masque "diabetic retinopathy" sur O.
+    const headWord = words[words.length - 1];
+    const singlePositiveAxis = positiveAxisStems.size === 1;
+    for (const axisStems of positiveAxisStems.values()) {
+      for (const stem of axisStems) {
+        if (headWord.startsWith(stem)) {
+          return true;
+        }
+        if (singlePositiveAxis && words.some((w) => w.startsWith(stem))) {
+          return true;
+        }
       }
     }
+
     return false;
   };
 
@@ -1613,7 +1750,8 @@ export function reconcileAuditWithQuery(
     if (candidates.length === 0) {
       return false;
     }
-    return candidates.every(isCandidateCovered);
+    const mentionedAxis = detectMentionedAxisInAuditText(text);
+    return candidates.every((candidate) => isCandidateCovered(candidate, mentionedAxis));
   };
 
   const filteredObservations = audit.observations.filter((obs) => {
@@ -1674,14 +1812,31 @@ export async function aiAuditAndCritiqueQuery(
         }))
       )}`;
 
+  const postCommitSummary = previousAudit?.postCommitSummary;
+  const postCommitBlock = postCommitSummary
+    ? [
+        `BILAN RÉEL POST-COMPILATION (SOURCE DE VÉRITÉ SUR CE QUI A SURVÉCU DANS L'ÉQUATION) :`,
+        `- Équation PubMed modifiée : ${postCommitSummary.queryChanged ? 'OUI' : 'NON (aucun changement net sur la requête compilée)'}`,
+        ...(postCommitSummary.mergedGroupLabels && postCommitSummary.mergedGroupLabels.length > 0
+          ? [`- Groupes fusionnés par déduplication intra-axe : ${JSON.stringify(postCommitSummary.mergedGroupLabels)}`]
+          : []),
+        ...(postCommitSummary.subsumedTerms && postCommitSummary.subsumedTerms.length > 0
+          ? [`- Termes textuels absorbés par subsomption de troncature (DÉJÀ couverts) : ${JSON.stringify(postCommitSummary.subsumedTerms)}`]
+          : []),
+        ...(postCommitSummary.droppedMalformedOps && postCommitSummary.droppedMalformedOps.length > 0
+          ? [`- Opérations mal formées écartées : ${JSON.stringify(postCommitSummary.droppedMalformedOps)}`]
+          : [])
+      ].join('\n') + '\n'
+    : '';
+
   const deltaSection =
     previousAudit && previousAudit.iteration >= 2
       ? `
 MODE AUDIT DELTA (ITÉRATION ${previousAudit.iteration}) :
 Un audit précédent (V${previousAudit.iteration - 1}) a déjà été effectué.
-${
+${postCommitBlock}${
   previousAudit.changesSummary
-    ? `Modifications appliquées :\n${previousAudit.changesSummary}\n`
+    ? `Intention des modifications appliquées :\n${previousAudit.changesSummary}\n`
     : ''
 }${
   previousAudit.appliedOps && previousAudit.appliedOps.length > 0
@@ -1700,6 +1855,8 @@ ${
     ? `Warnings signalés à l'itération précédente :\n${previousAudit.previousWarnings.map((w, i) => `${i + 1}. ${w}`).join('\n')}\n`
     : 'Aucun warning critique signalé précédemment.\n'
 }RÈGLE STRICTE EN MODE DELTA :
+- Appuie-toi impérativement sur le BILAN RÉEL POST-COMPILATION et l'inventaire compilé (y compris \`prunedBySubsumption\`) plutôt que sur l'intention brute de \`appliedOps\`.
+- Ne reproche JAMAIS l'absence littérale d'un terme absorbé par subsomption de troncature (listé dans \`prunedBySubsumption\` ou \`subsumedTerms\`) ni la fusion d'un groupe sur le même descripteur MeSH.
 - Vérifie en priorité si les warnings précédents ont été corrigés.
 - Ne signale en "warning" QUE d'éventuels warnings précédents non résolus ou une régression réelle introduite par l'affinage (ex. perte d'un concept ou DCI présent précédemment, chute brutale de sensibilité).
 - INTERDICTION D'INVENTER DE NOUVEAUX WARNINGS COSMÉTIQUES sur des éléments déjà présents et valides précédemment, et interdiction de redemander une opération déjà rejetée par les garde-fous ou restaurée par cliquet anti-régression (les remarques générales de dépouillement doivent impérativement être classées en "info").
@@ -1734,6 +1891,9 @@ ${
           ...compiledInventory.map((entry) => {
             const unresolved =
               meshResolutionByAxis?.find((m) => m.axis === entry.axis)?.unresolvedTerms ?? [];
+            const prunedFormatted = (entry.prunedBySubsumption ?? []).map((term) =>
+              formatPrunedTermWithAbsorbingStem(term, entry.truncationsEmitted)
+            );
             return [
               `- Axe ${entry.axis} :`,
               `  * meshTermsEmitted: [${entry.meshTermsEmitted.join(', ')}]`,
@@ -1741,10 +1901,13 @@ ${
               `  * twTermsEmitted: [${entry.twTermsEmitted.join(', ')}]`,
               `  * truncationsEmitted: [${entry.truncationsEmitted.join(', ')}]`,
               `  * tiabTermsEmitted: [${entry.tiabTermsEmitted.join(', ')}]`,
+              ...(prunedFormatted.length > 0
+                ? [`  * prunedBySubsumption (termes DÉJÀ couverts par troncature): [${prunedFormatted.join(', ')}]`]
+                : []),
               `  * unresolvedTerms (0 résultat NLM): [${unresolved.join(', ')}]`
             ].join('\n');
           }),
-          `Règle anti-hallucination : ne recommande JAMAIS d'ajouter un terme, descripteur [Mesh], [nm], [tw], [tiab] ou troncature déjà émis dans l'inventaire ci-dessus, ni un descripteur [Mesh] non validé ou un terme listé en unresolvedTerms (0 résultat NLM).`
+          `Règle anti-hallucination : ne recommande JAMAIS d'ajouter un terme, descripteur [Mesh], [nm], [tw], [tiab] ou troncature déjà émis dans l'inventaire ci-dessus, ni un terme listé dans prunedBySubsumption (DÉJÀ couvert par la troncature indiquée sur cet axe), ni un descripteur [Mesh] non validé ou un terme listé en unresolvedTerms (0 résultat NLM).`
         ].join('\n')
       : '';
 

@@ -1935,22 +1935,35 @@ export default function EquationOutput({
                           <ul className="space-y-1.5">
                             {preview.appliedOps.map((opItem, idx) => {
                               const { axisBadge, detail } = describeOp(opItem);
+                              const opMeta = preview.opPreviewMeta?.[idx];
                               return (
                                 <li
                                   key={`${opItem.op}-${idx}`}
-                                  className="flex flex-wrap items-center gap-1.5 text-xs text-slate-800"
+                                  className="space-y-1 text-xs text-slate-800"
                                 >
-                                  {axisBadge && (
-                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
-                                      {axisBadge}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {axisBadge && (
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
+                                        {axisBadge}
+                                      </span>
+                                    )}
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
+                                      {getOpLabel(opItem.op)}
                                     </span>
+                                    {opMeta?.pendingNlmResolution && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium text-[10px]">
+                                        {t.step2.patchPendingNlmBadge}
+                                      </span>
+                                    )}
+                                    <span className="font-mono text-[11px] text-slate-700 break-all">
+                                      {detail}
+                                    </span>
+                                  </div>
+                                  {opMeta?.freeTermsSubsumedInAxis && (
+                                    <div className="text-[11px] text-amber-800 pl-1">
+                                      {t.step2.patchSubsumedByAxisNote}
+                                    </div>
                                   )}
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
-                                    {getOpLabel(opItem.op)}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-slate-700 break-all">
-                                    {detail}
-                                  </span>
                                 </li>
                               );
                             })}

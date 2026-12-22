@@ -128,6 +128,8 @@ export interface TranslationDictionary {
     readonly patchOpsTitle: string;
     readonly patchAppliedCountLabel: string;
     readonly patchRejectedCountLabel: string;
+    readonly patchPendingNlmBadge: string;
+    readonly patchSubsumedByAxisNote: string;
     readonly patchOpAddGroup: string;
     readonly patchOpAddSynonyms: string;
     readonly patchOpRemoveSynonyms: string;
@@ -791,8 +793,10 @@ export const frDictionary: TranslationDictionary = {
     refineNoChangesNotice: 'Aucun champ textuel modifié : seul le profil de sensibilité ou les axes actifs sont ajustés.',
     refinedSuccessBanner: 'Descripteurs MeSH et équations PubMed, Embase et CENTRAL recalculés selon l\'audit.',
     patchOpsTitle: 'Opérations atomiques proposées',
-    patchAppliedCountLabel: 'appliquée(s)',
+    patchAppliedCountLabel: 'retenue(s)',
     patchRejectedCountLabel: 'bloquée(s) par garde-fou',
+    patchPendingNlmBadge: 'Vérification NLM à l’application',
+    patchSubsumedByAxisNote: 'Synonymes textuels déjà couverts par la troncature existante de cet axe.',
     patchOpAddGroup: 'Ajout de concept',
     patchOpAddSynonyms: 'Ajout de synonymes',
     patchOpRemoveSynonyms: 'Retrait de synonymes',
@@ -1464,8 +1468,10 @@ export const enDictionary: TranslationDictionary = {
     refineNoChangesNotice: 'No text field changed: only sensitivity profile or active axes are adjusted.',
     refinedSuccessBanner: 'MeSH descriptors and PubMed, Embase, and CENTRAL equations recalculated from audit.',
     patchOpsTitle: 'Proposed atomic operations',
-    patchAppliedCountLabel: 'applied',
+    patchAppliedCountLabel: 'staged',
     patchRejectedCountLabel: 'blocked by guardrail',
+    patchPendingNlmBadge: 'NLM verification on apply',
+    patchSubsumedByAxisNote: 'Free-text synonyms are already covered by this axis truncation.',
     patchOpAddGroup: 'Add concept',
     patchOpAddSynonyms: 'Add synonyms',
     patchOpRemoveSynonyms: 'Remove synonyms',
