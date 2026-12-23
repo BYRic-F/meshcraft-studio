@@ -17,6 +17,7 @@ import {
   evaluateRob2FromSignalingQuestions,
   evaluateRobinsIFromSignalingQuestions,
   mapRobinsIToLegacyOverall,
+  type RobSourceType,
   type RobToolKind,
   type SignalingAnswer,
   type SignalingQuestionResponse,
@@ -273,10 +274,55 @@ function normalizeSignalingQuestionsPayload(
   );
 }
 
+export interface FullTextSourceOptions {
+  readonly sourceType?: 'fulltext_pdf' | 'fulltext_pmc';
+  readonly sectionMap?: Readonly<Record<number, string>>;
+}
+
+export function isFullTextSourceType(sourceType?: RobSourceType): boolean {
+  return sourceType === 'fulltext_pdf' || sourceType === 'fulltext_pmc';
+}
+
+export function applySectionMapToSignalingQuestions(
+  questions: readonly SignalingQuestionResponse[],
+  sectionMap?: Readonly<Record<number, string>>
+): SignalingQuestionResponse[] {
+  if (!sectionMap) return [...questions];
+  return questions.map((sq) => {
+    const resolvedLabel =
+      typeof sq.page === 'number' && sectionMap[sq.page] ? sectionMap[sq.page] : undefined;
+    return {
+      ...sq,
+      page: null,
+      ...(resolvedLabel ? { locationLabel: resolvedLabel } : {})
+    };
+  });
+}
+
+export function applySectionMapToMatrixData(
+  matrix: StudyExtractedMatrixData,
+  sectionMap?: Readonly<Record<number, string>>
+): StudyExtractedMatrixData {
+  if (!sectionMap) return matrix;
+  const nextPages: Partial<Record<string, number | null>> = {};
+  const sectionLabels: Partial<Record<string, string>> = {};
+  for (const [fieldKey, pg] of Object.entries(matrix.pages ?? {})) {
+    nextPages[fieldKey] = null;
+    if (typeof pg === 'number' && sectionMap[pg]) {
+      sectionLabels[fieldKey] = sectionMap[pg];
+    }
+  }
+  return {
+    ...matrix,
+    pages: nextPages,
+    ...(Object.keys(sectionLabels).length > 0 ? { sectionLabels } : {})
+  };
+}
+
 /**
- * Évalue le risque de biais sur le texte intégral PDF en répondant aux questions de signalisation
- * officielles (RoB 2 ITT 22 SQ ou ROBINS-I 17 SQ), puis calcule les domaines et le risque global
- * de façon 100 % déterministe via `robDecisionEngine.ts`.
+ * Évalue le risque de biais sur le texte intégral PDF (ou PMC JATS XML) en répondant aux questions
+ * de signalisation officielles (RoB 2 ITT 22 SQ ou ROBINS-I 17 SQ), puis calcule les domaines et
+ * le risque global de façon 100 % déterministe via `robDecisionEngine.ts`.
  */
 export async function aiEvaluateFullTextRoB(
   article: FullTextArticleInput,
@@ -284,7 +330,8 @@ export async function aiEvaluateFullTextRoB(
   pdfMeta: StudyPdfMetadata,
   tool: RobToolKind,
   robContext?: Rob2EvaluationContext,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  sourceOptions?: FullTextSourceOptions
 ): Promise<Rob2ArticleEvaluation> {
   if (abortSignal?.aborted) {
     throw createAbortError();
@@ -369,7 +416,13 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
     throw new Error(mapErrorToUserMessage(err));
   }
 
-  const normalizedSqs = normalizeSignalingQuestionsPayload(rawParsed.signalingQuestions, expectedIds);
+  const rawNormalizedSqs = normalizeSignalingQuestionsPayload(rawParsed.signalingQuestions, expectedIds);
+  const effectiveSourceType: 'fulltext_pdf' | 'fulltext_pmc' =
+    sourceOptions?.sourceType ?? 'fulltext_pdf';
+  const normalizedSqs = applySectionMapToSignalingQuestions(
+    rawNormalizedSqs,
+    sourceOptions?.sectionMap
+  );
   const justification =
     typeof rawParsed.justification === 'string' && rawParsed.justification.trim().length > 0
       ? capQuoteText(rawParsed.justification, 700)
@@ -393,7 +446,7 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
       justification,
       evaluatedBy: actualModelUsed,
       tool: 'rob2',
-      sourceType: 'fulltext_pdf',
+      sourceType: effectiveSourceType,
       rob2Variant: 'assignment_itt',
       signalingQuestions: normalizedSqs,
       pdfMeta
@@ -414,7 +467,7 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
     justification,
     evaluatedBy: actualModelUsed,
     tool: 'robins_i',
-    sourceType: 'fulltext_pdf',
+    sourceType: effectiveSourceType,
     signalingQuestions: normalizedSqs,
     robinsI: {
       d1: computedRobins.d1,
@@ -431,13 +484,14 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
 }
 
 /**
- * Extrait les 8 champs cliniques chiffrés de la matrice de synthèse + n° de page depuis le texte PDF.
+ * Extrait les 8 champs cliniques chiffrés de la matrice de synthèse + n° de page (ou section PMC) depuis le texte intégral.
  */
 export async function aiExtractStudyMatrixData(
   article: FullTextArticleInput,
   preparedPdfText: string,
   robContext?: Rob2EvaluationContext,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  sourceOptions?: FullTextSourceOptions
 ): Promise<StudyExtractedMatrixData> {
   if (abortSignal?.aborted) {
     throw createAbortError();
@@ -532,7 +586,7 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
     return val || 'Non rapporté';
   };
 
-  return {
+  const baseMatrix: StudyExtractedMatrixData = {
     sampleSize: pickField('sampleSize'),
     populationSetting: pickField('populationSetting'),
     interventionRegimen: pickField('interventionRegimen'),
@@ -543,6 +597,8 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
     fundingAndCoi: pickField('fundingAndCoi'),
     pages
   };
+
+  return applySectionMapToMatrixData(baseMatrix, sourceOptions?.sectionMap);
 }
 
 // ============================================================================
@@ -551,9 +607,10 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
 
 function getEffectiveSourceType(
   evaluation?: Rob2ArticleEvaluation
-): 'fulltext_pdf' | 'manual' | 'abstract' | null {
+): 'fulltext_pdf' | 'fulltext_pmc' | 'manual' | 'abstract' | null {
   if (!evaluation) return null;
   if (evaluation.sourceType === 'fulltext_pdf') return 'fulltext_pdf';
+  if (evaluation.sourceType === 'fulltext_pmc') return 'fulltext_pmc';
   if (evaluation.sourceType === 'manual') return 'manual';
   if (evaluation.sourceType === 'abstract') return 'abstract';
   const evBy = (evaluation.evaluatedBy || '').trim().toLowerCase();
@@ -563,8 +620,9 @@ function getEffectiveSourceType(
 
 /**
  * Fusionne une évaluation RoB entrante avec une évaluation existante selon la hiérarchie stricte :
- * - `fulltext_pdf` écrase `abstract` (et conserve/fusionne `extractedData` + `pdfMeta`).
- * - `abstract` n'écrase JAMAIS `fulltext_pdf` ni `manual`.
+ * - `fulltext_pdf` écrase `fulltext_pmc` et `abstract` (et conserve/fusionne `extractedData` + `pdfMeta`).
+ * - `fulltext_pmc` écrase `abstract` mais n'écrase JAMAIS `fulltext_pdf` ni `manual`.
+ * - `abstract` n'écrase JAMAIS `fulltext_pdf`, `fulltext_pmc` ni `manual`.
  */
 export function mergeRobEvaluationWithPrecedence(
   existing: Rob2ArticleEvaluation | undefined,
@@ -577,12 +635,19 @@ export function mergeRobEvaluationWithPrecedence(
 
   if (
     incomingSource === 'abstract' &&
+    (existingSource === 'fulltext_pdf' || existingSource === 'fulltext_pmc' || existingSource === 'manual')
+  ) {
+    return existing;
+  }
+
+  if (
+    incomingSource === 'fulltext_pmc' &&
     (existingSource === 'fulltext_pdf' || existingSource === 'manual')
   ) {
     return existing;
   }
 
-  if (incomingSource === 'fulltext_pdf') {
+  if (incomingSource === 'fulltext_pdf' || incomingSource === 'fulltext_pmc') {
     return {
       ...incoming,
       extractedData: incoming.extractedData ?? existing.extractedData,
@@ -603,6 +668,8 @@ export interface FullTextPdfBatchItem {
   readonly preparedPdfText: string;
   readonly pdfMeta: StudyPdfMetadata;
   readonly existingEvaluation?: Rob2ArticleEvaluation;
+  readonly sourceType?: 'fulltext_pdf' | 'fulltext_pmc';
+  readonly sectionMap?: Readonly<Record<number, string>>;
 }
 
 export interface FullTextPdfStudyOutcome {
@@ -689,19 +756,54 @@ export async function runFullTextPdfAnalysisBatch(
       design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null;
 
     const existingEval = item.existingEvaluation;
+    const incomingSourceType: 'fulltext_pdf' | 'fulltext_pmc' = item.sourceType ?? 'fulltext_pdf';
+    const existingSourceType = getEffectiveSourceType(existingEval);
+    const sourceOptions: FullTextSourceOptions = {
+      sourceType: incomingSourceType,
+      ...(item.sectionMap ? { sectionMap: item.sectionMap } : {})
+    };
+
+    // Un PMC XML ne rétrograde JAMAIS un fulltext_pdf (ou manual) existant sauf forceReanalyze
+    if (
+      !forceReanalyze &&
+      incomingSourceType === 'fulltext_pmc' &&
+      (existingSourceType === 'fulltext_pdf' || existingSourceType === 'manual') &&
+      existingEval
+    ) {
+      recordPdfSha256CacheHit(1);
+      skippedFromCacheCount += 1;
+      evaluations.set(recordId, existingEval);
+      completedCount += 1;
+      const outcome: FullTextPdfStudyOutcome = {
+        recordId,
+        evaluation: existingEval,
+        ...(existingEval.extractedData ? { extractedData: existingEval.extractedData } : {}),
+        skippedCacheHit: true
+      };
+      outcomes.push(outcome);
+      options?.onStudyComplete?.(outcome, completedCount, totalCount);
+      options?.onProgress?.(completedCount, totalCount, item.article.title || recordId);
+      return;
+    }
+
+    // Un PDF manuel remplace toujours un fulltext_pmc même sans cocher « Forcer la ré-analyse »
+    const isPdfUpgradingPmc =
+      incomingSourceType === 'fulltext_pdf' && existingSourceType === 'fulltext_pmc';
     const sameSha256 =
       !forceReanalyze &&
+      !isPdfUpgradingPmc &&
       Boolean(item.pdfMeta.sha256) &&
       existingEval?.pdfMeta?.sha256 === item.pdfMeta.sha256;
     const hasExistingFullTextRob =
-      sameSha256 && existingEval?.sourceType === 'fulltext_pdf';
+      sameSha256 &&
+      (existingSourceType === incomingSourceType || existingSourceType === 'fulltext_pdf');
     const hasExistingMatrix =
       sameSha256 && Boolean(existingEval?.extractedData);
 
     const needsRob = tool !== null && !hasExistingFullTextRob;
     const needsMatrix = !hasExistingMatrix;
 
-    // Court-circuit intégral à 0 token si le même PDF (sha256 identique) est déjà complet
+    // Court-circuit intégral à 0 token si le même document (sha256 identique) est déjà complet
     if (!needsRob && !needsMatrix && existingEval) {
       recordPdfSha256CacheHit(1);
       skippedFromCacheCount += 1;
@@ -732,7 +834,8 @@ export async function runFullTextPdfAnalysisBatch(
           item.pdfMeta,
           tool,
           options?.robContext,
-          abortSignal
+          abortSignal,
+          sourceOptions
         )
       : Promise.resolve(hasExistingFullTextRob && existingEval ? existingEval : null);
 
@@ -741,7 +844,8 @@ export async function runFullTextPdfAnalysisBatch(
           item.article,
           item.preparedPdfText,
           options?.robContext,
-          abortSignal
+          abortSignal,
+          sourceOptions
         )
       : Promise.resolve(existingEval!.extractedData!);
 
@@ -798,7 +902,7 @@ export async function runFullTextPdfAnalysisBatch(
         d5: 'na',
         overall: 'na',
         studyDesign: design,
-        sourceType: 'fulltext_pdf'
+        sourceType: incomingSourceType
       };
       finalEvaluation = {
         ...base,

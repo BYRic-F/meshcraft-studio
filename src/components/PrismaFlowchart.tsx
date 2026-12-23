@@ -670,6 +670,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           onRemovePdfQueueEntry={actions.handleRemovePdfQueueEntry}
           onClearPdfQueue={actions.handleClearPdfQueue}
           onAnalyzeMatchedPdfs={actions.handleAnalyzeMatchedPdfs}
+          onAnalyzePmcOpenAccess={actions.handleAnalyzePmcOpenAccess}
           onStopPdfAnalysis={actions.handleStopPdfAnalysis}
           onUpdateSignalingQuestion={actions.handleUpdateSignalingQuestion}
           onSetRobDomainOverride={actions.handleSetRobDomainOverride}

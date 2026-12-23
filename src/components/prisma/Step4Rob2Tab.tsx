@@ -89,6 +89,7 @@ export interface Step4Rob2TabProps {
   readonly onRemovePdfQueueEntry: (queueId: string) => void;
   readonly onClearPdfQueue: () => void;
   readonly onAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
+  readonly onAnalyzePmcOpenAccess?: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly onStopPdfAnalysis: () => void;
   readonly onUpdateSignalingQuestion: (
     recordKey: string,
@@ -206,6 +207,7 @@ export function Step4Rob2Tab({
   onRemovePdfQueueEntry,
   onClearPdfQueue,
   onAnalyzeMatchedPdfs,
+  onAnalyzePmcOpenAccess,
   onStopPdfAnalysis,
   onUpdateSignalingQuestion,
   onSetRobDomainOverride,
@@ -343,16 +345,25 @@ export function Step4Rob2Tab({
               className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
                 rob.sourceType === 'fulltext_pdf'
                   ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                  : rob.sourceType === 'manual'
-                    ? 'bg-slate-100 text-slate-700 border-slate-200'
-                    : 'bg-amber-50/80 text-amber-800 border-amber-200/80'
+                  : rob.sourceType === 'fulltext_pmc'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : rob.sourceType === 'manual'
+                      ? 'bg-slate-100 text-slate-700 border-slate-200'
+                      : 'bg-amber-50/80 text-amber-800 border-amber-200/80'
               }`}
             >
               {rob.sourceType === 'fulltext_pdf'
                 ? t.step4.robSourceFulltextPdfBadge
-                : rob.sourceType === 'manual'
-                  ? t.step4.robSourceManualBadge
-                  : t.step4.robSourceAbstractBadge}
+                : rob.sourceType === 'fulltext_pmc'
+                  ? t.step4.robSourceFulltextPmcBadge
+                  : rob.sourceType === 'manual'
+                    ? t.step4.robSourceManualBadge
+                    : t.step4.robSourceAbstractBadge}
+            </span>
+          )}
+          {rob?.pdfMeta?.imageOnlyTableCount && rob.pdfMeta.imageOnlyTableCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium border bg-amber-50 text-amber-800 border-amber-200">
+              {t.step4.robImageTableWarnBadge.replace('{n}', String(rob.pdfMeta.imageOnlyTableCount))}
             </span>
           )}
         </div>
@@ -479,6 +490,7 @@ export function Step4Rob2Tab({
             onRemoveQueueEntry={onRemovePdfQueueEntry}
             onClearQueue={onClearPdfQueue}
             onAnalyzeMatchedPdfs={onAnalyzeMatchedPdfs}
+            onAnalyzePmcOpenAccess={onAnalyzePmcOpenAccess}
             onStopPdfAnalysis={onStopPdfAnalysis}
           />
 

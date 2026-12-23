@@ -11,7 +11,7 @@
 
 export type SignalingAnswer = 'Y' | 'PY' | 'PN' | 'N' | 'NI';
 export type RobToolKind = 'rob2' | 'robins_i';
-export type RobSourceType = 'abstract' | 'fulltext_pdf' | 'manual';
+export type RobSourceType = 'abstract' | 'fulltext_pdf' | 'fulltext_pmc' | 'manual';
 export type Rob2DomainRating = 'low' | 'moderate' | 'high';
 export type RobinsIJudgment = 'low' | 'moderate' | 'serious' | 'critical' | 'ni';
 
@@ -23,6 +23,7 @@ export interface SignalingQuestionResponse {
   readonly answer: SignalingAnswer;
   readonly quote?: string;
   readonly page?: number | null;
+  readonly locationLabel?: string;
   readonly manualOverride?: boolean;
 }
 
@@ -42,6 +43,7 @@ export interface StudyExtractedMatrixData {
   readonly keyAdverseEvents?: string;
   readonly fundingAndCoi?: string;
   readonly pages?: Readonly<Partial<Record<string, number | null>>>;
+  readonly sectionLabels?: Readonly<Partial<Record<string, string>>>;
 }
 
 export interface StudyPdfMetadata {
@@ -51,6 +53,8 @@ export interface StudyPdfMetadata {
   readonly charCount: number;
   readonly truncated?: boolean;
   readonly extractedAt: string;
+  readonly pmcid?: string;
+  readonly imageOnlyTableCount?: number;
 }
 
 export interface RobinsIDomainRatings {

@@ -50,7 +50,16 @@ export function Step4RobSignalingDrawer({
   const sqDefs = tool === 'robins_i' ? ROBINS_I_SIGNALING_QUESTIONS : ROB2_ITT_SIGNALING_QUESTIONS;
 
   const sqById = useMemo(() => {
-    const map = new Map<string, { answer: SignalingAnswer; quote?: string; page?: number | null; manualOverride?: boolean }>();
+    const map = new Map<
+      string,
+      {
+        answer: SignalingAnswer;
+        quote?: string;
+        page?: number | null;
+        locationLabel?: string;
+        manualOverride?: boolean;
+      }
+    >();
     for (const sq of evaluation.signalingQuestions || []) {
       map.set(sq.id, sq);
     }
@@ -111,8 +120,17 @@ export function Step4RobSignalingDrawer({
           {evaluation.pdfMeta && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono text-[10px]">
               <FileText className="w-3 h-3 text-indigo-600" />
-              <span>{evaluation.pdfMeta.fileName}</span>
-              <span>· {evaluation.pdfMeta.pageCount} {t.step4.robDrawerPagesUnit}</span>
+              {evaluation.sourceType === 'fulltext_pmc' ? (
+                <>
+                  <span>{evaluation.pdfMeta.pmcid || evaluation.pdfMeta.fileName}</span>
+                  <span>· {t.step4.pmcDrawerBadge}</span>
+                </>
+              ) : (
+                <>
+                  <span>{evaluation.pdfMeta.fileName}</span>
+                  <span>· {evaluation.pdfMeta.pageCount} {t.step4.robDrawerPagesUnit}</span>
+                </>
+              )}
             </span>
           )}
           {evaluation.pdfMeta?.truncated && (
@@ -125,6 +143,18 @@ export function Step4RobSignalingDrawer({
           {t.step4.robDrawerSqLegend}
         </div>
       </div>
+
+      {evaluation.pdfMeta?.imageOnlyTableCount && evaluation.pdfMeta.imageOnlyTableCount > 0 && (
+        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>
+            {t.step4.pmcDrawerImageTableWarn.replace(
+              '{n}',
+              String(evaluation.pdfMeta.imageOnlyTableCount)
+            )}
+          </span>
+        </div>
+      )}
 
       {evaluation.justification && (
         <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700 leading-relaxed">
@@ -250,11 +280,15 @@ export function Step4RobSignalingDrawer({
                           ) : (
                             <span className="text-slate-400 italic">{t.step4.robDrawerNoQuote}</span>
                           )}
-                          {typeof ansRecord?.page === 'number' && ansRecord.page > 0 && (
+                          {typeof ansRecord?.page === 'number' && ansRecord.page > 0 ? (
                             <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] font-semibold">
                               {t.step4.robDrawerPageBadge.replace('{p}', String(ansRecord.page))}
                             </span>
-                          )}
+                          ) : ansRecord?.locationLabel ? (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] font-semibold">
+                              {ansRecord.locationLabel}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
 

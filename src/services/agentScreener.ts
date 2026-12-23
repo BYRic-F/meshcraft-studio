@@ -34,6 +34,7 @@ import {
   isConferenceAbstractRecord,
   isTrialRegistryOrProtocolRecord,
   normalizeDoi,
+  normalizePmcId,
   normalizePmid,
   normalizeTitleForDedup,
   resolvePreferredUrl
@@ -526,6 +527,7 @@ export function applyScreeningPrecautionGuardrail(
 export interface RawPubMedArticleInput {
   readonly id?: string;
   readonly pmid?: string | number;
+  readonly pmcid?: string | null;
   readonly doi?: string | null;
   readonly identifiers?: StudyIdentifiers;
   readonly sources?: readonly BibliographicSource[];
@@ -550,6 +552,7 @@ export interface RawPubMedArticleInput {
  */
 export function normalizePubMedToCanonical(art: RawPubMedArticleInput): CanonicalStudyRecord {
   const pmid = normalizePmid(art.pmid) ?? (art.pmid !== undefined ? String(art.pmid).trim() : '');
+  const pmcid = normalizePmcId(art.identifiers?.pmcid ?? art.pmcid);
   const doi = normalizeDoi(art.doi);
   const title = art.title || '';
   const authors = art.authors || '';
@@ -557,6 +560,7 @@ export function normalizePubMedToCanonical(art: RawPubMedArticleInput): Canonica
   const publicationTypes = Array.isArray(art.publicationTypes) ? [...art.publicationTypes] : [];
   const identifiers: StudyIdentifiers = {
     ...(normalizePmid(pmid) ? { pmid } : {}),
+    ...(pmcid ? { pmcid } : {}),
     ...(doi ? { doi } : {})
   };
   const id = buildCanonicalRecordId(
@@ -654,10 +658,12 @@ export async function runAgentScreeningDeep(
   const buildCanonicalBase = (art: RawPubMedArticleInput): ScreenedArticle => {
     const rawPmid = art.pmid !== undefined ? String(art.pmid).trim() : '';
     const normPmid = normalizePmid(art.identifiers?.pmid ?? rawPmid);
+    const normPmcId = normalizePmcId(art.identifiers?.pmcid ?? art.pmcid);
     const normDoi = normalizeDoi(art.identifiers?.doi ?? art.doi);
     const identifiers: StudyIdentifiers = {
       ...(art.identifiers ?? {}),
       ...(normPmid ? { pmid: normPmid } : {}),
+      ...(normPmcId ? { pmcid: normPmcId } : {}),
       ...(normDoi ? { doi: normDoi } : {})
     };
     const sources: readonly BibliographicSource[] =

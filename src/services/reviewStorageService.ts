@@ -26,6 +26,7 @@ import {
   inferRecordKindFromPubTypes,
   normalizeDoi,
   normalizeEmbaseId,
+  normalizePmcId,
   normalizePmid,
   normalizeTitleForDedup,
   resolvePreferredUrl,
@@ -270,6 +271,7 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
     : [];
 
   const normalizedPmid = normalizePmid(raw.identifiers?.pmid ?? raw.pmid);
+  const normalizedPmcId = normalizePmcId(raw.identifiers?.pmcid);
   const normalizedDoi = normalizeDoi(raw.identifiers?.doi ?? raw.doi);
   const normalizedEmbaseId = normalizeEmbaseId(raw.identifiers?.embaseId ?? raw.identifiers?.embasePui);
   const cochraneId = raw.identifiers?.cochraneId?.trim() || undefined;
@@ -280,6 +282,7 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
 
   const identifiers: StudyIdentifiers = {
     ...(normalizedPmid ? { pmid: normalizedPmid } : {}),
+    ...(normalizedPmcId ? { pmcid: normalizedPmcId } : {}),
     ...(normalizedDoi ? { doi: normalizedDoi } : {}),
     ...(normalizedEmbaseId ? { embaseId: normalizedEmbaseId } : {}),
     ...(raw.identifiers?.embasePui ? { embasePui: raw.identifiers.embasePui } : {}),

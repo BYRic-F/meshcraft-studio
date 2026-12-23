@@ -627,15 +627,20 @@ export function Step4MatrixTab({
                           <div className="space-y-1 text-[11px]">
                             {extractedItems.map((field) => {
                               const pg = ext?.pages?.[field.key];
+                              const secLabel = ext?.sectionLabels?.[field.key];
                               return (
                                 <div key={field.key} className="leading-snug text-slate-700">
                                   <span className="font-semibold text-slate-900">{field.label}:</span>{' '}
                                   <span>{field.value}</span>
-                                  {typeof pg === 'number' && pg > 0 && (
+                                  {typeof pg === 'number' && pg > 0 ? (
                                     <span className="ml-1 px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[9px] font-semibold">
                                       {t.step4.robDrawerPageBadge.replace('{p}', String(pg))}
                                     </span>
-                                  )}
+                                  ) : secLabel ? (
+                                    <span className="ml-1 px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono text-[9px] font-semibold">
+                                      {secLabel}
+                                    </span>
+                                  ) : null}
                                 </div>
                               );
                             })}

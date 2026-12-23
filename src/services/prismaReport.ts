@@ -884,15 +884,17 @@ export function generateThesisMethodologyText(
 
   const robEvalValues = Object.values(robEvaluations ?? {}).filter(Boolean);
   const fullTextPdfEvals = robEvalValues.filter((e) => e.sourceType === 'fulltext_pdf');
-  const fullTextRob2Count = fullTextPdfEvals.filter((e) => e.tool === 'rob2').length;
-  const fullTextRobinsICount = fullTextPdfEvals.filter((e) => e.tool === 'robins_i').length;
-  const fullTextExtractedCount = fullTextPdfEvals.filter((e) => Boolean(e.extractedData)).length;
+  const fullTextPmcEvals = robEvalValues.filter((e) => e.sourceType === 'fulltext_pmc');
+  const fullTextAllEvals = [...fullTextPdfEvals, ...fullTextPmcEvals];
+  const fullTextRob2Count = fullTextAllEvals.filter((e) => e.tool === 'rob2').length;
+  const fullTextRobinsICount = fullTextAllEvals.filter((e) => e.tool === 'robins_i').length;
+  const fullTextExtractedCount = fullTextAllEvals.filter((e) => Boolean(e.extractedData)).length;
   const abstractOnlyCount = robEvalValues.filter(
-    (e) => e.overall !== 'na' && e.sourceType !== 'fulltext_pdf'
+    (e) => e.overall !== 'na' && e.sourceType !== 'fulltext_pdf' && e.sourceType !== 'fulltext_pmc'
   ).length;
 
   const robSectionLines: string[] = [];
-  if (fullTextPdfEvals.length > 0) {
+  if (fullTextAllEvals.length > 0) {
     const toolsUsedEn: string[] = [];
     const toolsUsedFr: string[] = [];
     if (fullTextRob2Count > 0) {
@@ -912,14 +914,31 @@ export function generateThesisMethodologyText(
       );
     }
 
+    const hasPmc = fullTextPmcEvals.length > 0;
+    const hasPdf = fullTextPdfEvals.length > 0;
+
     if (isEn) {
-      robSectionLines.push(
-        `• Full-text PDF risk of bias appraisal (local browser extraction, zero server PDF storage): ${fullTextPdfEvals.length} study(ies) were appraised on full-text PDF${toolsUsedEn.length > 0 ? ` using ${toolsUsedEn.join(' and ')}` : ''}, with verbatim page-referenced citations and deterministic domain/overall rating computation.`
-      );
-      if (fullTextExtractedCount > 0) {
+      if (!hasPmc) {
         robSectionLines.push(
-          `• Assisted quantitative data extraction from full-text PDFs: structured clinical parameters (sample size, setting, intervention/comparator regimens, follow-up, primary outcome effect estimates, adverse events, and funding/COI) were extracted with page-level traceability for ${fullTextExtractedCount} study(ies).`
+          `• Full-text PDF risk of bias appraisal (local browser extraction, zero server PDF storage): ${fullTextPdfEvals.length} study(ies) were appraised on full-text PDF${toolsUsedEn.length > 0 ? ` using ${toolsUsedEn.join(' and ')}` : ''}, with verbatim page-referenced citations and deterministic domain/overall rating computation.`
         );
+        if (fullTextExtractedCount > 0) {
+          robSectionLines.push(
+            `• Assisted quantitative data extraction from full-text PDFs: structured clinical parameters (sample size, setting, intervention/comparator regimens, follow-up, primary outcome effect estimates, adverse events, and funding/COI) were extracted with page-level traceability for ${fullTextExtractedCount} study(ies).`
+          );
+        }
+      } else {
+        const sourceBreakdownEn = hasPdf
+          ? `${fullTextPdfEvals.length} from local PDF and ${fullTextPmcEvals.length} from PubMed Central Open Access JATS XML`
+          : `${fullTextPmcEvals.length} from PubMed Central Open Access JATS XML`;
+        robSectionLines.push(
+          `• Full-text risk of bias appraisal (${sourceBreakdownEn}): ${fullTextAllEvals.length} study(ies) were appraised on full text${toolsUsedEn.length > 0 ? ` using ${toolsUsedEn.join(' and ')}` : ''}, with verbatim page/section-referenced citations and deterministic domain/overall rating computation.`
+        );
+        if (fullTextExtractedCount > 0) {
+          robSectionLines.push(
+            `• Assisted quantitative data extraction from full texts: structured clinical parameters (sample size, setting, intervention/comparator regimens, follow-up, primary outcome effect estimates, adverse events, and funding/COI) were extracted with page/section-level traceability for ${fullTextExtractedCount} study(ies).`
+          );
+        }
       }
       if (abstractOnlyCount > 0) {
         robSectionLines.push(
@@ -930,13 +949,27 @@ export function generateThesisMethodologyText(
         '• Non-RCT / non-eligible formats (systematic reviews requiring AMSTAR 2, narrative reviews, editorials, guidelines, and trial registries without results) remain excluded from the RoB 2 / ROBINS-I checklists.'
       );
     } else {
-      robSectionLines.push(
-        `• Évaluation du risque de biais sur texte intégral PDF (extraction locale dans le navigateur, aucun PDF stocké sur serveur) : ${fullTextPdfEvals.length} étude(s) évaluée(s) sur texte intégral PDF${toolsUsedFr.length > 0 ? ` via ${toolsUsedFr.join(' et ')}` : ''}, avec citations verbatim référencées par numéro de page et calcul déterministe des jugements de domaine et du risque global.`
-      );
-      if (fullTextExtractedCount > 0) {
+      if (!hasPmc) {
         robSectionLines.push(
-          `• Extraction chiffrée assistée sur texte intégral PDF : les données cliniques structurées (effectif, population/cadre, schémas intervention/comparateur, suivi, résultat du critère principal, événements indésirables et financement/conflits d'intérêts) ont été extraites avec traçabilité des pages pour ${fullTextExtractedCount} étude(s).`
+          `• Évaluation du risque de biais sur texte intégral PDF (extraction locale dans le navigateur, aucun PDF stocké sur serveur) : ${fullTextPdfEvals.length} étude(s) évaluée(s) sur texte intégral PDF${toolsUsedFr.length > 0 ? ` via ${toolsUsedFr.join(' et ')}` : ''}, avec citations verbatim référencées par numéro de page et calcul déterministe des jugements de domaine et du risque global.`
         );
+        if (fullTextExtractedCount > 0) {
+          robSectionLines.push(
+            `• Extraction chiffrée assistée sur texte intégral PDF : les données cliniques structurées (effectif, population/cadre, schémas intervention/comparateur, suivi, résultat du critère principal, événements indésirables et financement/conflits d'intérêts) ont été extraites avec traçabilité des pages pour ${fullTextExtractedCount} étude(s).`
+          );
+        }
+      } else {
+        const sourceBreakdownFr = hasPdf
+          ? `${fullTextPdfEvals.length} depuis PDF local et ${fullTextPmcEvals.length} depuis PubMed Central Open Access (JATS XML)`
+          : `${fullTextPmcEvals.length} depuis PubMed Central Open Access (JATS XML)`;
+        robSectionLines.push(
+          `• Évaluation du risque de biais sur texte intégral (${sourceBreakdownFr}) : ${fullTextAllEvals.length} étude(s) évaluée(s) sur texte intégral${toolsUsedFr.length > 0 ? ` via ${toolsUsedFr.join(' et ')}` : ''}, avec citations verbatim référencées par page ou section et calcul déterministe des jugements de domaine et du risque global.`
+        );
+        if (fullTextExtractedCount > 0) {
+          robSectionLines.push(
+            `• Extraction chiffrée assistée sur texte intégral : les données cliniques structurées (effectif, population/cadre, schémas intervention/comparateur, suivi, résultat du critère principal, événements indésirables et financement/conflits d'intérêts) ont été extraites avec traçabilité des pages/sections pour ${fullTextExtractedCount} étude(s).`
+          );
+        }
       }
       if (abstractOnlyCount > 0) {
         robSectionLines.push(
