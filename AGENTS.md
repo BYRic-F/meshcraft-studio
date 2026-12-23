@@ -25,7 +25,8 @@
 | `src/config/models.json` | Single source of truth: allowed OpenAI models, capabilities, legacy aliases, and per-role configs (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `prospero_draft`). |
 | `src/services/modelRegistry.ts` | Static loader for `models.json`, `getRoleModelConfig`, `buildRoleModelCascade`, FinOps `batchSafe` guard. |
 | `src/services/openAiClient.ts` | `/api/ai/chat` client, `strict: true` JSON Schema transport, `reasoning_effort` normalization, retry/backoff, timeout fail-fast cascade. |
-| `src/services/localAiService.ts` (~4.9k L) | LLM prompts & strict schemas (`AUDIT_CRITIQUE_JSON_SCHEMA`, `QUERY_PATCH_JSON_SCHEMA`, PICO, screening, RoB 2), `hasPostposedDrugInducedAdjective`, audit guardrails. |
+| `src/services/localAiService.ts` (~60 L) | Pure re-export facade preserving all public AI exports (`openAiClient`, `aiConfigService`, `src/services/ai/*`). |
+| `src/services/ai/` (`shared`, `picoQualification`, `pico`, `audit`, `patch`, `screening`, `rob2`) | Modular LLM layer (acyclic DAG): shared utils/JSON/compression, PICO qualification & extraction, PRESS audit + schemas, AST patch, screening cache/batch, RoB 2 batch. |
 | `src/services/multiAgentWorkflow.ts` (~3.7k L) | Pipeline orchestration, pure `MappedBlock` mutations (axis toggle, BDPM add, descriptor remove, qualifier toggle), `isLikelyPharmaAxisBlock`, `resolveVerifiedRemovableConcepts`, editorial shortcuts. |
 | `src/services/rustEngineService.ts` (~2.7k L) | Pure deterministic engine: 3-DB compiler, truncation/subsumption, `excludedQualifiers`, PRESS index, `resolveRefinementCtaState`, `partitionAuditObservations`, `INPUT_TERM_NOISE_WORDS`. |
 | `src/services/queryPatchEngine.ts` | Atomic AST patch transaction (`add_group`, `add_synonyms`, `remove_synonyms`, `update_broader_root`, `set_axis_operator`, `remove_group`, `deactivate_axis`), rollback & diff preview. |
@@ -113,7 +114,7 @@ npm run build       # tsc --noEmit && vite build
 
 ## 5. Agent Operating Rules (Token-Saving Protocol)
 
-- **Targeted Reads Only:** `localAiService.ts` (~4.9k), `multiAgentWorkflow.ts` (~3.7k), `EquationOutput.tsx` (~3.2k), `PrismaFlowchart.tsx` (~2.9k), `rustEngineService.ts` (~2.7k), `i18n/index.tsx` (~2.1k), and `App.tsx` (~2.0k) are large. Locate exact lines via search (`Select-String`) first, then read narrow line ranges — never dump whole files.
+- **Targeted Reads Only:** `multiAgentWorkflow.ts` (~3.7k), `EquationOutput.tsx` (~3.2k), `PrismaFlowchart.tsx` (~2.9k), `rustEngineService.ts` (~2.7k), `i18n/index.tsx` (~2.1k), and `App.tsx` (~2.0k) are large. Locate exact lines via search (`Select-String`) first, then read narrow line ranges — never dump whole files.
 - **Audit Before Multi-File Edits:** Run a brief read-only diagnostic (exact files, lines, impacted tests) before implementing cross-cutting changes.
 - **Surgical Diffs & Pure Helpers:** Avoid cosmetic rewrites and dead code. Extract new business rules as small exported pure functions so unit tests run in milliseconds without DOM mounting.
 - **Verify Before Hand-Off:** Run single-file Vitest while iterating, then the full 4-command gate (`typecheck`, `lint`, `test`, `build`) before reporting.
