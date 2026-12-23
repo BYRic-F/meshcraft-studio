@@ -36,6 +36,7 @@ import {
 import {
   type Rob2ArticleEvaluation,
   type ScreeningContext,
+  mergeRobEvaluationWithPrecedence,
   normalizeScreeningDateRange,
   runRoB2BatchEvaluationIsolated,
   selectUnassessedRobBatch,
@@ -772,9 +773,8 @@ export function usePrismaWorkflowActions(
             const next = { ...prev };
             for (const [entryKey, r] of results.entries()) {
               const targetKey = r.recordId || entryKey;
-              if (!next[targetKey] && !(r.pmid && next[r.pmid])) {
-                next[targetKey] = r;
-              }
+              const existing = next[targetKey] ?? (r.pmid ? next[r.pmid] : undefined);
+              next[targetKey] = mergeRobEvaluationWithPrecedence(existing, r);
             }
             return next;
           });
