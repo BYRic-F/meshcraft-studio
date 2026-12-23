@@ -558,6 +558,9 @@ export function computeRob2Domain3(map: Readonly<Record<string, SignalingAnswer>
   if (isYes(q32)) return 'low';
   if (isNo(q33)) return 'low';
   if (isNo(q34)) return 'moderate';
+  // Évite la cascade de NI vers high lorsqu'aucune attrition problématique n'est documentée
+  if (isNi(q31)) return 'moderate';
+  if (isNi(q33) && !isYes(q34)) return 'moderate';
   return 'high';
 }
 
@@ -654,16 +657,15 @@ export function computeRobinsIDomain1(map: Readonly<Record<string, SignalingAnsw
 
   if (isNo(q11)) return 'low';
   if (isNi(q11) && isNi(q12) && isNi(q13)) return 'ni';
-  if (isNo(q12)) {
-    return isNo(q13) ? 'critical' : 'serious';
+  if (isYes(q11)) {
+    // critical réservé à l'absence totale de contrôle valide ET de mesure fiable des facteurs de confusion
+    if (isNo(q12) && isNo(q13)) return 'critical';
+    if (isYes(q12) && isYes(q13)) return 'moderate';
+    return 'serious';
   }
-  if (isYes(q12)) {
-    if (isNo(q13)) return 'serious';
-    return 'moderate';
-  }
-  // q12 is NI
-  if (isNo(q13)) return 'serious';
-  return 'ni';
+  // q11 === 'NI' (avec au moins 1.2 ou 1.3 renseigné)
+  if (isNo(q12) || isNo(q13)) return 'serious';
+  return 'moderate';
 }
 
 export function computeRobinsIDomain2(map: Readonly<Record<string, SignalingAnswer>>): RobinsIJudgment {

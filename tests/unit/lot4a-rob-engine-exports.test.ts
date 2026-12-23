@@ -9,6 +9,9 @@ import {
   computeRob2Domain3,
   computeRob2Domain4,
   computeRob2Domain5,
+  computeRobinsIDomain1,
+  computeRobinsIDomain3,
+  computeRobinsIDomain6,
   computeRobinsIOverallRating,
   evaluateRob2FromSignalingQuestions,
   evaluateRobinsIFromSignalingQuestions,
@@ -84,12 +87,18 @@ describe('Lot 4A — Moteur RoB 2 / ROBINS-I déterministe, Exports SVG/PNG & CS
     });
 
     it('calcule fidèlement D3 (données manquantes), D4 (mesure) et D5 (sélection résultat)', () => {
-      // D3 skip logic
+      // D3 skip logic & anti-cascade NI -> moderate
       expect(computeRob2Domain3({ '3.1': 'Y', '3.2': 'N', '3.3': 'Y', '3.4': 'Y' })).toBe('low');
       expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'PY', '3.3': 'Y', '3.4': 'Y' })).toBe('low');
       expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'N', '3.3': 'PN', '3.4': 'Y' })).toBe('low');
       expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'N', '3.3': 'Y', '3.4': 'PN' })).toBe('moderate');
+      // Full-NI ou 3.3=NI sans 3.4=Y/PY -> moderate (jamais high)
+      expect(computeRob2Domain3({ '3.1': 'NI', '3.2': 'NI', '3.3': 'NI', '3.4': 'NI' })).toBe('moderate');
+      expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'NI', '3.3': 'NI', '3.4': 'NI' })).toBe('moderate');
+      // Attrition avérée (3.1=N/PN) sans preuve (3.2=N/PN/NI) + dépendance probable -> high
       expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'N', '3.3': 'Y', '3.4': 'Y' })).toBe('high');
+      expect(computeRob2Domain3({ '3.1': 'PN', '3.2': 'NI', '3.3': 'Y', '3.4': 'NI' })).toBe('high');
+      expect(computeRob2Domain3({ '3.1': 'N', '3.2': 'N', '3.3': 'NI', '3.4': 'PY' })).toBe('high');
 
       // D4 branches
       expect(computeRob2Domain4({ '4.1': 'Y', '4.2': 'N', '4.3': 'N' })).toBe('high');
@@ -193,6 +202,28 @@ describe('Lot 4A — Moteur RoB 2 / ROBINS-I déterministe, Exports SVG/PNG & CS
       expect(mapRobinsIToLegacyOverall('moderate')).toBe('moderate');
       expect(mapRobinsIToLegacyOverall('ni')).toBe('moderate');
       expect(mapRobinsIToLegacyOverall('low')).toBe('low');
+
+      // Micro-calibration ROBINS-I D1, D3, D6 : critical réservé aux défaillances majeures conjointes
+      // D1 : confusion résiduelle (1 seul critère N/PN ou NI) -> serious ; absence totale contrôle+mesure -> critical
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'Y', '1.3': 'NI' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'Y', '1.3': 'PN' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'NI', '1.3': 'Y' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'Y' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'NI' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'PN' })).toBe('critical');
+
+      // D3 : critical uniquement si 3.1=N/PN ET 3.2=Y/PY ; un seul problème -> serious ; seul 3.1=NI -> moderate
+      expect(computeRobinsIDomain3({ '3.1': 'N', '3.2': 'Y' })).toBe('critical');
+      expect(computeRobinsIDomain3({ '3.1': 'PN', '3.2': 'PY' })).toBe('critical');
+      expect(computeRobinsIDomain3({ '3.1': 'N', '3.2': 'N' })).toBe('serious');
+      expect(computeRobinsIDomain3({ '3.1': 'Y', '3.2': 'Y' })).toBe('serious');
+      expect(computeRobinsIDomain3({ '3.1': 'NI', '3.2': 'N' })).toBe('moderate');
+
+      // D6 : critical uniquement si 6.1=Y/PY ET 6.2=N/PN ; 6.1=Y/PY + 6.2=Y/PY/NI -> serious
+      expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'N' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'Y' })).toBe('serious');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'NI' })).toBe('serious');
     });
   });
 
