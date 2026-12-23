@@ -193,14 +193,38 @@ export function computePicoGenerationFingerprint(
 }
 
 /**
+ * Indique si le résultat PubMed annonce des notices (`count > 0`) alors que l'échantillon
+ * de titres (`articles`) est vide (ex. après invalidation locale ou restauration incomplète).
+ */
+export function hasMissingPubMedTitleSample(
+  liveResult?: {
+    readonly count?: number;
+    readonly articles?: ReadonlyArray<unknown>;
+  } | null
+): boolean {
+  return (liveResult?.count ?? 0) > 0 && (liveResult?.articles?.length ?? 0) === 0;
+}
+
+/**
  * Source de vérité unique pour savoir si le volume PubMed affiché est périmé par rapport
- * à l'équation PubMed actuellement active.
+ * à l'équation PubMed actuellement active (ou privé de son échantillon de titres).
  */
 export function isPubMedCountStaleForResult(
-  resultData: Pick<PipelineExecutionResult, 'pubmedQuery' | 'lastCountedPubMedQuery'> | null | undefined
+  resultData:
+    | (Pick<PipelineExecutionResult, 'pubmedQuery' | 'lastCountedPubMedQuery'> & {
+        readonly liveResult?: {
+          readonly count?: number;
+          readonly articles?: ReadonlyArray<unknown>;
+        } | null;
+      })
+    | null
+    | undefined
 ): boolean {
   const currentQuery = (resultData?.pubmedQuery || '').trim();
   if (!currentQuery) return false;
+  if (hasMissingPubMedTitleSample(resultData?.liveResult)) {
+    return true;
+  }
   const countedQuery = (resultData?.lastCountedPubMedQuery || '').trim();
   return currentQuery !== countedQuery;
 }

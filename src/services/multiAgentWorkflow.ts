@@ -33,6 +33,7 @@ export type {
 export {
   buildEffectivePipelineSettings,
   computePicoGenerationFingerprint,
+  hasMissingPubMedTitleSample,
   isPubMedCountStaleForResult,
   canAccessWizardStep,
   isMappedBlockActive,

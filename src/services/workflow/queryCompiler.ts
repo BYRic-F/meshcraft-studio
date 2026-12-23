@@ -791,9 +791,10 @@ export function recompileBlockMutation(
 /**
  * Applique une mutation locale d'équation/blocs sur `resultData` :
  * - met à jour `pubmedQuery` et les requêtes secondaires immédiatement,
- * - ne touche jamais `lastCountedPubMedQuery` (seul `queryPubMedLive` réussi la met à jour),
- * - invalide immédiatement les PMID/articles périmés (`liveResult.idList = []`, `articles = []`)
- *   dès que `pubmedQuery` diverge de la dernière requête comptée.
+ * - invalide immédiatement les PMID/articles périmés (`liveResult.idList = []`, `articles = []`,
+ *   `stratifiedSample = undefined`) ET réinitialise `lastCountedPubMedQuery: undefined` dès que
+ *   `pubmedQuery` diverge de la dernière requête comptée, afin qu'un aller-retour `Q1 -> Q2 -> Q1`
+ *   ne réutilise jamais une clé de cache privée de son échantillon de titres.
  */
 export function applyLocalQueryUpdateToResult(
   prev: PipelineExecutionResult,
@@ -803,20 +804,20 @@ export function applyLocalQueryUpdateToResult(
   const nextPubmed = payload.pubmedQuery.trim();
   const pubmedChanged = prevPubmed !== nextPubmed;
   const isStaleVsCounted = nextPubmed !== (prev.lastCountedPubMedQuery || '').trim();
+  const shouldInvalidateLiveResult = Boolean(prev.liveResult && (pubmedChanged || isStaleVsCounted));
 
   const nextStructuredAxes = payload.mappedBlocks
     .map((b) => b.structuredAxis)
     .filter((axis): axis is StructuredAxis => Boolean(axis));
 
-  const nextLiveResult =
-    prev.liveResult && (pubmedChanged || isStaleVsCounted)
-      ? {
-          ...prev.liveResult,
-          idList: [],
-          articles: [],
-          stratifiedSample: undefined
-        }
-      : prev.liveResult;
+  const nextLiveResult = shouldInvalidateLiveResult
+    ? {
+        ...prev.liveResult,
+        idList: [],
+        articles: [],
+        stratifiedSample: undefined
+      }
+    : prev.liveResult;
 
   const nextResult: PipelineExecutionResult = {
     ...prev,
@@ -824,6 +825,7 @@ export function applyLocalQueryUpdateToResult(
     structuredAxes: nextStructuredAxes.length > 0 ? nextStructuredAxes : prev.structuredAxes,
     compiledInventory: payload.compiledInventory ?? prev.compiledInventory,
     pubmedQuery: payload.pubmedQuery,
+    lastCountedPubMedQuery: shouldInvalidateLiveResult ? undefined : prev.lastCountedPubMedQuery,
     embaseQuery: payload.embaseQuery,
     cochraneQuery: payload.cochraneQuery,
     liveResult: nextLiveResult
