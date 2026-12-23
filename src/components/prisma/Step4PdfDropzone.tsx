@@ -7,7 +7,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   X,
-  RefreshCw
+  RefreshCw,
+  BookOpen
 } from 'lucide-react';
 import type { ScreenedArticle } from '../../services/agentScreener';
 import { getArticleKey } from '../../services/studyRecordTypes';
@@ -25,6 +26,7 @@ export interface Step4PdfDropzoneProps {
   readonly onRemoveQueueEntry: (queueId: string) => void;
   readonly onClearQueue: () => void;
   readonly onAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
+  readonly onAnalyzePmcOpenAccess?: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly onStopPdfAnalysis: () => void;
 }
 
@@ -39,6 +41,7 @@ export function Step4PdfDropzone({
   onRemoveQueueEntry,
   onClearQueue,
   onAnalyzeMatchedPdfs,
+  onAnalyzePmcOpenAccess,
   onStopPdfAnalysis
 }: Step4PdfDropzoneProps) {
   const { t } = useTranslation();
@@ -50,6 +53,11 @@ export function Step4PdfDropzone({
   const matchedEntries = pdfQueue.filter((e) => e.status === 'matched' && e.matchedRecordId);
   const unmatchedEntries = pdfQueue.filter((e) => e.status === 'unmatched');
   const rejectedEntries = pdfQueue.filter((e) => e.status === 'rejected');
+  const pmcKnownCount = scopedArticles.filter((art) => Boolean(art.identifiers?.pmcid)).length;
+  const pmcResolvableCount = scopedArticles.filter(
+    (art) => !art.identifiers?.pmcid && Boolean(art.pmid?.trim())
+  ).length;
+  const canRunPmcOpenAccess = Boolean(onAnalyzePmcOpenAccess) && (pmcKnownCount > 0 || pmcResolvableCount > 0);
 
   const articleTitleById = new Map<string, string>();
   for (const art of scopedArticles) {
@@ -106,7 +114,22 @@ export function Step4PdfDropzone({
           <p className="text-[11px] text-slate-600">{t.step4.pdfDropzonePrivacyNote}</p>
         </div>
 
-        <div className="shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canRunPmcOpenAccess && (
+            <button
+              type="button"
+              disabled={isExtractingPdfs || isAnalyzingPdfs || scopedArticles.length === 0}
+              onClick={() => void onAnalyzePmcOpenAccess?.({ forceReanalyze })}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100/80 disabled:opacity-50 text-emerald-800 text-xs font-semibold cursor-pointer transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>
+                {pmcKnownCount > 0
+                  ? t.step4.pmcAnalyzeBtn.replace('{n}', String(pmcKnownCount))
+                  : t.step4.pmcCheckAndAnalyzeBtn}
+              </span>
+            </button>
+          )}
           <input
             ref={fileInputRef}
             type="file"

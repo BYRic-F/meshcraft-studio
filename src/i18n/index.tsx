@@ -404,7 +404,9 @@ export interface TranslationDictionary {
     readonly downloadPngHdBtn: string;
     readonly robSourceAbstractBadge: string;
     readonly robSourceFulltextPdfBadge: string;
+    readonly robSourceFulltextPmcBadge: string;
     readonly robSourceManualBadge: string;
+    readonly robImageTableWarnBadge: string;
     readonly robExportSectionLabel: string;
     readonly robExportRobvisCsvBtn: string;
     readonly robExportTrafficLightLabel: string;
@@ -433,6 +435,17 @@ export interface TranslationDictionary {
     readonly pdfAnalysisDoneFeedback: string;
     readonly pdfAnalysisPartialFeedback: string;
     readonly pdfAnalysisStoppedFeedback: string;
+    readonly pmcAnalyzeBtn: string;
+    readonly pmcCheckAndAnalyzeBtn: string;
+    readonly pmcResolvingIdsLabel: string;
+    readonly pmcDownloadingLabel: string;
+    readonly pmcAnalysisDoneFeedback: string;
+    readonly pmcAnalysisWithUnavailableFeedback: string;
+    readonly pmcAllUnavailableFeedback: string;
+    readonly pmcAllAlreadyPdfFeedback: string;
+    readonly pmcNoneFoundFeedback: string;
+    readonly pmcDrawerBadge: string;
+    readonly pmcDrawerImageTableWarn: string;
     readonly robRowImportPdfBtn: string;
     readonly robRowDetailsBtn: string;
     readonly robRowHideDetailsBtn: string;
@@ -1208,7 +1221,9 @@ export const frDictionary: TranslationDictionary = {
     downloadPngHdBtn: 'Télécharger PNG (HD)',
     robSourceAbstractBadge: 'Résumé seul (indicatif)',
     robSourceFulltextPdfBadge: 'PDF texte intégral',
+    robSourceFulltextPmcBadge: 'PMC XML OA',
     robSourceManualBadge: 'Évaluation manuelle',
+    robImageTableWarnBadge: '{n} tableau(x) image · PDF conseillé',
     robExportSectionLabel: 'Exports RoB :',
     robExportRobvisCsvBtn: 'CSV robvis',
     robExportTrafficLightLabel: 'Traffic-light',
@@ -1237,6 +1252,17 @@ export const frDictionary: TranslationDictionary = {
     pdfAnalysisDoneFeedback: 'Analyse texte intégral terminée pour {n} étude(s).',
     pdfAnalysisPartialFeedback: 'Analyse texte intégral terminée pour {n} étude(s) ({robErr} erreur(s) RoB, {matErr} erreur(s) matrice).',
     pdfAnalysisStoppedFeedback: 'Analyse texte intégral interrompue ({n} étude(s) enregistrée(s)).',
+    pmcAnalyzeBtn: 'Analyser {n} PMC Open Access',
+    pmcCheckAndAnalyzeBtn: 'Vérifier & analyser PMC Open Access',
+    pmcResolvingIdsLabel: 'Recherche des identifiants PMC Open Access…',
+    pmcDownloadingLabel: 'Téléchargement XML PMC ({pmcid})…',
+    pmcAnalysisDoneFeedback: 'Analyse PMC Open Access terminée pour {n} étude(s).',
+    pmcAnalysisWithUnavailableFeedback: 'Analyse PMC terminée pour {n} étude(s) ({unavail} non redistribuable(s) en XML — déposez le PDF).',
+    pmcAllUnavailableFeedback: '{n} article(s) PMC non redistribuable(s) en XML (embargo éditeur) — veuillez déposer les PDF.',
+    pmcAllAlreadyPdfFeedback: '{n} étude(s) déjà évaluée(s) sur PDF complet (cocher « Forcer la ré-analyse » pour relancer).',
+    pmcNoneFoundFeedback: 'Aucun identifiant PMC Open Access trouvé pour cette cohorte — déposez vos PDF.',
+    pmcDrawerBadge: 'PMC XML Open Access',
+    pmcDrawerImageTableWarn: '{n} tableau(x) au format image non extractible en XML — déposez le PDF si les chiffres détaillés sont nécessaires.',
     robRowImportPdfBtn: 'PDF',
     robRowDetailsBtn: 'Détails SQ & citations',
     robRowHideDetailsBtn: 'Masquer SQ',
@@ -2012,7 +2038,9 @@ export const enDictionary: TranslationDictionary = {
     downloadPngHdBtn: 'Download PNG (HD)',
     robSourceAbstractBadge: 'Abstract only (indicative)',
     robSourceFulltextPdfBadge: 'Full-text PDF',
+    robSourceFulltextPmcBadge: 'PMC XML OA',
     robSourceManualBadge: 'Manual appraisal',
+    robImageTableWarnBadge: '{n} image table(s) · PDF advised',
     robExportSectionLabel: 'RoB exports:',
     robExportRobvisCsvBtn: 'robvis CSV',
     robExportTrafficLightLabel: 'Traffic-light',
@@ -2041,6 +2069,17 @@ export const enDictionary: TranslationDictionary = {
     pdfAnalysisDoneFeedback: 'Full-text analysis completed for {n} study(ies).',
     pdfAnalysisPartialFeedback: 'Full-text analysis completed for {n} study(ies) ({robErr} RoB error(s), {matErr} matrix error(s)).',
     pdfAnalysisStoppedFeedback: 'Full-text analysis stopped ({n} study(ies) saved).',
+    pmcAnalyzeBtn: 'Analyze {n} PMC Open Access',
+    pmcCheckAndAnalyzeBtn: 'Check & analyze PMC Open Access',
+    pmcResolvingIdsLabel: 'Resolving PMC Open Access IDs…',
+    pmcDownloadingLabel: 'Downloading PMC XML ({pmcid})…',
+    pmcAnalysisDoneFeedback: 'PMC Open Access analysis completed for {n} study(ies).',
+    pmcAnalysisWithUnavailableFeedback: 'PMC analysis completed for {n} study(ies) ({unavail} unavailable in XML — upload PDF instead).',
+    pmcAllUnavailableFeedback: '{n} PMC article(s) unavailable in XML (publisher embargo) — please upload the PDFs.',
+    pmcAllAlreadyPdfFeedback: '{n} study(ies) already appraised on full-text PDF (check "Force re-analysis" to rerun).',
+    pmcNoneFoundFeedback: 'No PMC Open Access ID found for this cohort — please upload PDFs.',
+    pmcDrawerBadge: 'PMC XML Open Access',
+    pmcDrawerImageTableWarn: '{n} image-only table(s) could not be extracted from XML — upload the PDF if detailed table values are needed.',
     robRowImportPdfBtn: 'PDF',
     robRowDetailsBtn: 'SQ details & quotes',
     robRowHideDetailsBtn: 'Hide SQ',

@@ -7,7 +7,11 @@ import {
   selectPendingArticlesBatch,
   mergeScreenedArticlesBatch
 } from '../../services/agentScreener';
-import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../../services/pubmedApi';
+import {
+  fetchExtendedPubMedArticles,
+  MAX_PUBMED_IMPORT_LIMIT,
+  resolveMissingPmcIds
+} from '../../services/pubmedApi';
 import {
   isMappedBlockActive,
   resolveEffectiveDateBounds,
@@ -34,6 +38,7 @@ import {
   isTrialRegistryOrProtocolRecord
 } from '../../services/studyRecordTypes';
 import {
+  type FullTextPdfBatchItem,
   type Rob2ArticleEvaluation,
   type ScreeningContext,
   type SignalingAnswer,
@@ -49,6 +54,10 @@ import {
   extractPdfDocumentFromFile,
   matchPdfToIncludedArticle
 } from '../../services/pdfTextExtractor';
+import {
+  PMC_DOWNLOAD_CONCURRENCY,
+  fetchAndExtractPmcXml
+} from '../../services/pmcXmlExtractor';
 import {
   exportToRayyanRis,
   exportToRayyanCsv,
@@ -156,6 +165,7 @@ export interface PrismaWorkflowActions {
   readonly handleRemovePdfQueueEntry: (queueId: string) => void;
   readonly handleClearPdfQueue: () => void;
   readonly handleAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
+  readonly handleAnalyzePmcOpenAccess: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly handleStopPdfAnalysis: () => void;
   readonly handleUpdateSignalingQuestion: (
     recordKey: string,
@@ -1162,6 +1172,222 @@ export function usePrismaWorkflowActions(
     }
   };
 
+  const handleAnalyzePmcOpenAccess = async (options?: { readonly forceReanalyze?: boolean }) => {
+    if (isAnalyzingPdfs || isExtractingPdfs || step4ScopedArticles.length === 0) return;
+
+    const activeSession = sessionIdRef.current;
+    const forceReanalyze = Boolean(options?.forceReanalyze);
+    setIsAnalyzingPdfs(true);
+    setFeedbackBanner(null);
+    const controller = new AbortController();
+    pdfAbortRef.current = controller;
+
+    try {
+      // 1. Enrichissement automatique des PMCIDs manquants (revues v4.0.0) via esummary.fcgi
+      const pmidsMissingPmc = step4ScopedArticles
+        .filter((art) => !art.identifiers?.pmcid && Boolean(art.pmid?.trim()))
+        .map((art) => art.pmid.trim());
+
+      let resolvedMap: Record<string, string> = {};
+      if (pmidsMissingPmc.length > 0) {
+        setPdfAnalysisProgress({
+          current: 0,
+          total: pmidsMissingPmc.length,
+          currentTitle: t.step4.pmcResolvingIdsLabel
+        });
+        resolvedMap = await resolveMissingPmcIds(pmidsMissingPmc, controller.signal);
+        if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+
+        if (Object.keys(resolvedMap).length > 0) {
+          setArticles((prev) =>
+            prev.map((art) => {
+              const pmid = art.pmid?.trim();
+              const foundPmc = pmid ? resolvedMap[pmid] : undefined;
+              if (!foundPmc || art.identifiers?.pmcid) return art;
+              return {
+                ...art,
+                identifiers: {
+                  ...(art.identifiers ?? {}),
+                  pmcid: foundPmc
+                }
+              };
+            })
+          );
+        }
+      }
+
+      // 2. Sélection des études disposant d'un PMCID (skip si déjà fulltext_pdf sauf forceReanalyze)
+      const pmcCandidates: Array<{ readonly article: ScreenedArticle; readonly pmcid: string }> = [];
+      let skippedAlreadyPdfCount = 0;
+
+      for (const art of step4ScopedArticles) {
+        const pmid = art.pmid?.trim();
+        const pmcid = art.identifiers?.pmcid ?? (pmid ? resolvedMap[pmid] : undefined);
+        if (!pmcid) continue;
+        const recordId = getArticleKey(art);
+        const existingEval = robEvaluations[recordId] ?? (pmid ? robEvaluations[pmid] : undefined);
+        if (!forceReanalyze && existingEval?.sourceType === 'fulltext_pdf') {
+          skippedAlreadyPdfCount += 1;
+          continue;
+        }
+        pmcCandidates.push({ article: art, pmcid });
+      }
+
+      if (pmcCandidates.length === 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text:
+            skippedAlreadyPdfCount > 0
+              ? t.step4.pmcAllAlreadyPdfFeedback.replace('{n}', String(skippedAlreadyPdfCount))
+              : t.step4.pmcNoneFoundFeedback
+        });
+        return;
+      }
+
+      // 3. Téléchargement & parsing JATS XML borné (concurrence max 2, cadencé 250 ms via enqueueNcbiSlot)
+      const readyItems: FullTextPdfBatchItem[] = [];
+      let unavailableCount = 0;
+      let networkErrorCount = 0;
+      let downloadedCount = 0;
+      let nextDlIdx = 0;
+
+      setPdfAnalysisProgress({
+        current: 0,
+        total: pmcCandidates.length,
+        currentTitle: t.step4.pmcDownloadingLabel.replace('{pmcid}', pmcCandidates[0].pmcid)
+      });
+
+      const downloadWorker = async () => {
+        while (nextDlIdx < pmcCandidates.length) {
+          if (controller.signal.aborted || sessionIdRef.current !== activeSession) return;
+          const current = pmcCandidates[nextDlIdx++];
+          const res = await fetchAndExtractPmcXml(current.pmcid, controller.signal);
+          if (controller.signal.aborted || sessionIdRef.current !== activeSession) return;
+
+          downloadedCount += 1;
+          setPdfAnalysisProgress({
+            current: downloadedCount,
+            total: pmcCandidates.length,
+            currentTitle: t.step4.pmcDownloadingLabel.replace('{pmcid}', current.pmcid)
+          });
+
+          if (res.status === 'ok') {
+            const recordId = getArticleKey(current.article);
+            const pmid = current.article.pmid?.trim();
+            const existingEvaluation =
+              robEvaluations[recordId] ?? (pmid ? robEvaluations[pmid] : undefined);
+            readyItems.push({
+              article: current.article,
+              preparedPdfText: res.preparedText,
+              pdfMeta: res.pdfMeta,
+              existingEvaluation,
+              sourceType: 'fulltext_pmc',
+              sectionMap: res.sectionMap
+            });
+          } else if (res.status === 'pmc_unavailable') {
+            unavailableCount += 1;
+          } else {
+            networkErrorCount += 1;
+          }
+        }
+      };
+
+      const dlWorkerCount = Math.min(PMC_DOWNLOAD_CONCURRENCY, pmcCandidates.length);
+      await Promise.all(Array.from({ length: dlWorkerCount }, () => downloadWorker()));
+
+      if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+
+      if (readyItems.length === 0) {
+        setFeedbackBanner({
+          kind: unavailableCount > 0 ? 'info' : 'error',
+          text: t.step4.pmcAllUnavailableFeedback
+            .replace('{n}', String(unavailableCount + networkErrorCount))
+        });
+        return;
+      }
+
+      // 4. Exécution IA (warm-up lot 0, sha256 dedup, reprise granulaire)
+      setPdfAnalysisProgress({
+        current: 0,
+        total: readyItems.length,
+        currentTitle: readyItems[0].article.title
+      });
+
+      const result = await runFullTextPdfAnalysisBatch(readyItems, {
+        concurrency: 2,
+        abortSignal: controller.signal,
+        forceReanalyze,
+        robContext: {
+          ...(settings?.approach ? { approach: settings.approach } : {}),
+          pico: {
+            p: pico.p,
+            i: pico.i,
+            c: pico.c,
+            o: pico.o
+          }
+        },
+        onStudyComplete: (outcome) => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+          if (outcome.evaluation) {
+            const nextEval = outcome.evaluation;
+            setRobEvaluations((prev) => {
+              const existing = prev[outcome.recordId];
+              return {
+                ...prev,
+                [outcome.recordId]: mergeRobEvaluationWithPrecedence(existing, nextEval)
+              };
+            });
+          }
+        },
+        onProgress: (current, total, currentTitle) => {
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setPdfAnalysisProgress({ current, total, currentTitle });
+          }
+        }
+      });
+
+      if (sessionIdRef.current !== activeSession) return;
+      if (result.aborted || controller.signal.aborted) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.pdfAnalysisStoppedFeedback.replace('{n}', String(result.completedCount))
+        });
+      } else if (unavailableCount > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.pmcAnalysisWithUnavailableFeedback
+            .replace('{n}', String(result.completedCount))
+            .replace('{unavail}', String(unavailableCount))
+        });
+      } else if (result.failedRobCount > 0 || result.failedMatrixCount > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.pdfAnalysisPartialFeedback
+            .replace('{n}', String(result.completedCount))
+            .replace('{robErr}', String(result.failedRobCount))
+            .replace('{matErr}', String(result.failedMatrixCount))
+        });
+      } else {
+        setFeedbackBanner({
+          kind: 'success',
+          text: t.step4.pmcAnalysisDoneFeedback.replace('{n}', String(result.completedCount))
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      if (pdfAbortRef.current === controller) {
+        pdfAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsAnalyzingPdfs(false);
+        setPdfAnalysisProgress(null);
+      }
+    }
+  };
+
   const handleStopPdfAnalysis = () => {
     pdfAbortRef.current?.abort();
   };
@@ -1241,6 +1467,7 @@ export function usePrismaWorkflowActions(
     handleRemovePdfQueueEntry,
     handleClearPdfQueue,
     handleAnalyzeMatchedPdfs,
+    handleAnalyzePmcOpenAccess,
     handleStopPdfAnalysis,
     handleUpdateSignalingQuestion,
     handleSetRobDomainOverride,

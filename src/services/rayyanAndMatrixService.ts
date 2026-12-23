@@ -958,6 +958,9 @@ function formatMatrixSourceTypeCell(
   hasExtracted: boolean,
   locale: MatrixExportLocale
 ): string {
+  if (sourceType === 'fulltext_pmc') {
+    return locale === 'en' ? 'Full-text (PMC XML)' : 'Texte intégral (PMC XML)';
+  }
   if (sourceType === 'fulltext_pdf' || hasExtracted) {
     return locale === 'en' ? 'Full-text PDF' : 'PDF texte intégral';
   }

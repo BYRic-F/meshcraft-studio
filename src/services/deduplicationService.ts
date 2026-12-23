@@ -27,6 +27,7 @@ import {
   isConferenceAbstractRecord,
   normalizeDoi,
   normalizeEmbaseId,
+  normalizePmcId,
   normalizePmid,
   normalizeTitleForDedup,
   resolvePreferredUrl
@@ -58,6 +59,7 @@ function mergeSourceLists(
 
 function mergeIdentifiers(a: StudyIdentifiers, b: StudyIdentifiers): StudyIdentifiers {
   const pmid = normalizePmid(a.pmid) ?? normalizePmid(b.pmid);
+  const pmcid = normalizePmcId(a.pmcid) ?? normalizePmcId(b.pmcid);
   const doi = normalizeDoi(a.doi) ?? normalizeDoi(b.doi);
   const embaseId = normalizeEmbaseId(a.embaseId) ?? normalizeEmbaseId(b.embaseId);
   const embasePui = a.embasePui || b.embasePui;
@@ -75,6 +77,7 @@ function mergeIdentifiers(a: StudyIdentifiers, b: StudyIdentifiers): StudyIdenti
 
   return {
     ...(pmid ? { pmid } : {}),
+    ...(pmcid ? { pmcid } : {}),
     ...(doi ? { doi } : {}),
     ...(embaseId ? { embaseId } : {}),
     ...(embasePui ? { embasePui } : {}),

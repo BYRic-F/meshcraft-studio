@@ -1,5 +1,6 @@
 import type { PubMedArticle, PubMedResponse, StratifiedTitleSample } from './rustEngineService';
 import { inspectResponseForAuthInvalidation } from './authService';
+import { normalizePmcId, normalizePmid } from './studyRecordTypes';
 import {
   isNcbiSecretConfigured,
   purgeLegacyClientSecrets,
@@ -435,6 +436,18 @@ function parseAbstractFromXml(xmlFragment: string): string {
   return abstractSections.join('\n\n');
 }
 
+function parsePmcIdFromXml(fullBlock: string): string | undefined {
+  const articleIdRe = /<ArticleId\s+([^>]*)>([\s\S]*?)<\/ArticleId>/gi;
+  let aidMatch: RegExpExecArray | null;
+  while ((aidMatch = articleIdRe.exec(fullBlock)) !== null) {
+    if (extractAttrValue(aidMatch[1], 'IdType').toLowerCase() === 'pmc') {
+      const normalized = normalizePmcId(stripInlineXmlTags(aidMatch[2]));
+      if (normalized) return normalized;
+    }
+  }
+  return undefined;
+}
+
 function parseDoiFromXml(fullBlock: string, articleXml: string): string | null {
   const articleIdRe = /<ArticleId\s+([^>]*)>([\s\S]*?)<\/ArticleId>/gi;
   let aidMatch: RegExpExecArray | null;
@@ -532,8 +545,10 @@ export function parsePubMedEfetchXml(xmlText: string): PubMedArticle[] {
         }
       }
 
+      const pmcid = parsePmcIdFromXml(block);
       articles.push({
         pmid,
+        ...(pmcid ? { pmcid } : {}),
         title,
         authors,
         source,
@@ -569,6 +584,7 @@ export function parsePubMedEfetchXml(xmlText: string): PubMedArticle[] {
 
     const pubDate = parsePubDateFromXml(journalXml || articleXml);
     const doi = parseDoiFromXml(block, articleXml);
+    const pmcid = parsePmcIdFromXml(block);
     const abstractText = parseAbstractFromXml(articleXml);
     const publicationTypes = parsePublicationTypesFromXml(articleXml);
 
@@ -585,6 +601,7 @@ export function parsePubMedEfetchXml(xmlText: string): PubMedArticle[] {
 
     articles.push({
       pmid,
+      ...(pmcid ? { pmcid } : {}),
       title,
       authors,
       source,
@@ -675,9 +692,12 @@ async function fetchSummarySampleForIds(
       .join(', ');
     const moreAuthors = authorsList.length > 3 ? ' et al.' : '';
     const doi = item?.articleids?.find((id) => id.idtype === 'doi')?.value || null;
+    const rawPmc = item?.articleids?.find((id) => id.idtype?.toLowerCase() === 'pmc')?.value;
+    const pmcid = normalizePmcId(rawPmc);
 
     return {
       pmid,
+      ...(pmcid ? { pmcid } : {}),
       title: item?.title ? stripInlineXmlTags(item.title) : `Article PMID: ${pmid}`,
       authors: authors ? authors + moreAuthors : 'Auteurs PubMed',
       source: item?.source || item?.fulljournalname || 'Journal Médical',
@@ -689,6 +709,66 @@ async function fetchSummarySampleForIds(
     };
   });
   return { articles };
+}
+
+export const PUBMED_ESUMMARY_PMC_BATCH_SIZE = 100;
+
+/**
+ * Résout en lots (<= 100 PMIDs/requête) les identifiants `PMCID` manquants via `esummary.fcgi`
+ * (enrichissement des revues déjà sauvegardées avant v4.1a, cadencé via `enqueueNcbiSlot`).
+ */
+export async function resolveMissingPmcIds(
+  pmids: readonly string[],
+  abortSignal?: AbortSignal
+): Promise<Record<string, string>> {
+  if (abortSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  const uniquePmids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of pmids || []) {
+    const norm = normalizePmid(raw);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      uniquePmids.push(norm);
+    }
+  }
+  if (uniquePmids.length === 0) {
+    return {};
+  }
+
+  const resolved: Record<string, string> = {};
+  for (let offset = 0; offset < uniquePmids.length; offset += PUBMED_ESUMMARY_PMC_BATCH_SIZE) {
+    if (abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const chunk = uniquePmids.slice(offset, offset + PUBMED_ESUMMARY_PMC_BATCH_SIZE);
+    const res = await fetchNcbi('esummary.fcgi', 3, 12000, abortSignal, {
+      db: 'pubmed',
+      id: chunk.join(','),
+      retmode: 'json'
+    });
+    if (!res.ok) {
+      continue;
+    }
+    let summaryDict: Record<string, ESummaryRecord | readonly string[]> = {};
+    try {
+      const data = (await res.json()) as ESummaryResponseJson;
+      summaryDict = data.result || {};
+    } catch {
+      continue;
+    }
+    for (const pmid of chunk) {
+      const rawItem = summaryDict[pmid];
+      const item = rawItem && !Array.isArray(rawItem) ? (rawItem as ESummaryRecord) : undefined;
+      const rawPmc = item?.articleids?.find((entry) => entry.idtype?.toLowerCase() === 'pmc')?.value;
+      const normalized = normalizePmcId(rawPmc);
+      if (normalized) {
+        resolved[pmid] = normalized;
+      }
+    }
+  }
+  return resolved;
 }
 
 export async function queryPubMedLive(

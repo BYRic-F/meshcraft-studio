@@ -2,6 +2,7 @@ import type { ConceptKind } from '../../types/structuredQuery';
 
 export interface PubMedArticle {
   pmid: string;
+  pmcid?: string | null;
   title: string;
   authors: string;
   source: string;

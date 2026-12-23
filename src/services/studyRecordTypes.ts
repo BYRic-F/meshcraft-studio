@@ -20,6 +20,7 @@ export type StudyRecordKind =
 
 export interface StudyIdentifiers {
   readonly pmid?: string;
+  readonly pmcid?: string;
   readonly doi?: string;
   readonly embaseId?: string;
   readonly embasePui?: string;
@@ -120,6 +121,17 @@ export function normalizePmid(raw?: string | number | null): string | undefined 
   const cleaned = String(raw).trim();
   if (!/^\d{5,10}$/.test(cleaned)) return undefined;
   return cleaned;
+}
+
+/**
+ * Normalise un identifiant PubMed Central (ex. "PMC1234567" ou "pmc 1234567" -> "PMC1234567").
+ */
+export function normalizePmcId(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = String(raw).trim().replace(/\s+/g, '').toUpperCase();
+  const match = /^(?:PMC)(\d{4,10})(?:\.\d+)?$/.exec(cleaned);
+  if (!match) return undefined;
+  return `PMC${match[1]}`;
 }
 
 /**

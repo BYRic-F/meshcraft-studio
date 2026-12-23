@@ -10,6 +10,7 @@
  */
 
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { PROTOCOL_REGISTRY_MENTION_RE } from './ai/shared';
 import type { StudyPdfMetadata } from './robDecisionEngine';
 import {
   extractPubYear,
@@ -22,6 +23,7 @@ import {
 export const MAX_PDF_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 Mo
 export const MAX_PDF_PAGES = 100;
 export const DEFAULT_PDF_MAX_CHARS = 60_000;
+export const MAX_LATE_APPENDIX_CHARS = 9_000;
 
 export interface PdfPageText {
   readonly pageNumber: number;
@@ -197,6 +199,29 @@ const NON_CLINICAL_BOILERPLATE_HEADING_RE =
 const CLINICAL_SECTION_RESUME_RE =
   /^(?:\d{1,2}\.?\s+)?(?:methods?|materials?\s+and\s+methods?|patients?\s+and\s+methods?|results?|discussion|conclusions?|limitations?|tables?|table\s+\d|figures?|figure\s+\d|eTable|eFigure|eMethods?)\b/i;
 
+const PDF_ISOLATED_LINE_NUMBER_RE = /^\d{1,4}$/;
+
+const PDF_PUBLISHER_WATERMARK_RE =
+  /^(?:downloaded\s+from\s+|copyright\s*(?:©|\(c\))?\s*\d{4}|©\s*\d{4}|all\s+rights\s+reserved\b|licensed\s+to\s+|for\s+personal\s+use\s+only\b)/i;
+
+const PDF_INTRO_HEADING_RE =
+  /^(?:\d{1,2}\.?\s+)?(?:introduction|background)\s*:?$/i;
+
+const PDF_METHODS_HEADING_RE =
+  /^(?:\d{1,2}\.?\s+)?(?:methods?|materials?\s+and\s+methods?|patients?\s+and\s+methods?|study\s+design(?:\s+and\s+(?:methods?|participants?|setting))?)\s*:?$/i;
+
+function lineHasProtocolRegistryMention(line: string): boolean {
+  PROTOCOL_REGISTRY_MENTION_RE.lastIndex = 0;
+  return PROTOCOL_REGISTRY_MENTION_RE.test(line);
+}
+
+function sanitizePdfLineNoise(rawLine: string): string {
+  return rawLine
+    .replace(/\.{4,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const HIGH_PRIORITY_CLINICAL_SECTION_RE =
   /\b(?:methods?|patients?\s+and\s+methods?|study\s+design|randomi[sz]ation|allocation|blinding|masking|statistical\s+analysis|results?|outcomes?|adverse\s+events?|safety|discussion|limitations?|funding|conflict(?:s)?\s+of\s+interest|competing\s+interests?|trial\s+registration|NCT\d{8}|ISRCTN\d{6,}|EudraCT|CTIS|table\s+\d)\b/i;
 
@@ -264,10 +289,42 @@ export function cleanAndPreparePdfTextForLlm(
     }
   }
 
-  // 2. Nettoyage ligne par ligne + coupe du bloc References dès que son titre isolé apparaît après la page 3
-  //    et filtrage des sections non cliniques (Acknowledgements, Author Contributions, listes d'investigateurs)
+  // 1b. Détection sécurisée de la paire (Introduction/Background sur pages 1–2) -> (Methods sur pages 1–4)
+  //     La coupe d'Introduction n'est activée QUE si les deux ancres sont détectées dans l'ordre exact.
+  let introAnchor: { pageNumber: number; lineIndex: number } | null = null;
+  let methodsAnchor: { pageNumber: number; lineIndex: number } | null = null;
+
+  for (const page of orderedPages) {
+    if (page.pageNumber > 4) break;
+    const rawLines = (page.text || '').replace(/\r\n?/g, '\n').split('\n');
+    for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+      const cleanLine = sanitizePdfLineNoise(rawLines[lineIdx]);
+      if (!cleanLine) continue;
+      if (!introAnchor && page.pageNumber <= 2 && PDF_INTRO_HEADING_RE.test(cleanLine)) {
+        introAnchor = { pageNumber: page.pageNumber, lineIndex: lineIdx };
+        continue;
+      }
+      if (introAnchor && !methodsAnchor && PDF_METHODS_HEADING_RE.test(cleanLine)) {
+        const isAfterIntro =
+          page.pageNumber > introAnchor.pageNumber ||
+          (page.pageNumber === introAnchor.pageNumber && lineIdx > introAnchor.lineIndex);
+        if (isAfterIntro) {
+          methodsAnchor = { pageNumber: page.pageNumber, lineIndex: lineIdx };
+          break;
+        }
+      }
+    }
+    if (introAnchor && methodsAnchor) break;
+  }
+
+  const canCutIntroduction = Boolean(introAnchor && methodsAnchor);
+
+  // 2. Nettoyage ligne par ligne + coupe du bloc References dès que son titre isolé apparaît après la page 3,
+  //    coupe sécurisée d'Introduction (si ancre double confirmée, avec préservation registre),
+  //    purge du bruit pdfjs-dist et filtrage des sections non cliniques (Discussion conservée intacte)
   let insideReferences = false;
   let insideNonClinicalBoilerplate = false;
+  let insideIntroduction = false;
   const cleanedPages: Array<{ readonly pageNumber: number; readonly text: string }> = [];
 
   for (let pIdx = 0; pIdx < pageCount; pIdx++) {
@@ -276,15 +333,49 @@ export function cleanAndPreparePdfTextForLlm(
     const keptLines: string[] = [];
     const canStartReferencesCut = page.pageNumber > 3;
 
-    for (const rawLine of rawLines) {
-      const cleanLine = rawLine.replace(/\s+/g, ' ').trim();
+    for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+      const cleanLine = sanitizePdfLineNoise(rawLines[lineIdx]);
       if (!cleanLine) continue;
+
+      // Purge bruit pdfjs-dist : numéros de ligne/folio isolés & watermarks éditeur à date variable
+      if (PDF_ISOLATED_LINE_NUMBER_RE.test(cleanLine) || PDF_PUBLISHER_WATERMARK_RE.test(cleanLine)) {
+        continue;
+      }
 
       const normKey = normalizeRepeatedHeaderKey(cleanLine);
       const isProtectedHeading =
-        POST_REFERENCES_SECTION_RE.test(cleanLine) || CLINICAL_SECTION_RESUME_RE.test(cleanLine);
+        POST_REFERENCES_SECTION_RE.test(cleanLine) ||
+        CLINICAL_SECTION_RESUME_RE.test(cleanLine) ||
+        PDF_INTRO_HEADING_RE.test(cleanLine) ||
+        PDF_METHODS_HEADING_RE.test(cleanLine);
       if (!isProtectedHeading && cleanLine.length <= 140 && repeatedLineKeys.has(normKey)) {
         continue;
+      }
+
+      if (canCutIntroduction && introAnchor && methodsAnchor) {
+        if (
+          !insideIntroduction &&
+          page.pageNumber === introAnchor.pageNumber &&
+          lineIdx === introAnchor.lineIndex
+        ) {
+          insideIntroduction = true;
+          continue;
+        }
+        if (insideIntroduction) {
+          if (
+            page.pageNumber === methodsAnchor.pageNumber &&
+            lineIdx === methodsAnchor.lineIndex
+          ) {
+            insideIntroduction = false;
+            keptLines.push(cleanLine);
+            continue;
+          }
+          // Préserver impérativement toute ligne mentionnant un identifiant de protocole/registre
+          if (lineHasProtocolRegistryMention(cleanLine)) {
+            keptLines.push(cleanLine);
+          }
+          continue;
+        }
       }
 
       if (!insideReferences && canStartReferencesCut && REFERENCES_HEADING_RE.test(cleanLine)) {
@@ -324,8 +415,8 @@ export function cleanAndPreparePdfTextForLlm(
     }
   }
 
-  // 3. Assemblage avec marqueurs `[Page X]`
-  const pageBlocks = cleanedPages.map((p) => ({
+  // 3. Assemblage avec marqueurs `[Page X]` et plafonnement des pages d'annexes tardives (priority === 0 <= 9 000 car.)
+  const rawPageBlocks = cleanedPages.map((p) => ({
     pageNumber: p.pageNumber,
     block: `[Page ${p.pageNumber}]\n${p.text}`,
     priority:
@@ -338,8 +429,40 @@ export function cleanAndPreparePdfTextForLlm(
             : 1
   }));
 
+  let lateAppendixCharsUsed = 0;
+  let lateAppendixTruncatedFromPage: number | undefined;
+  const pageBlocks: typeof rawPageBlocks = [];
+
+  for (const entry of rawPageBlocks) {
+    if (entry.priority === 0) {
+      const sepLen = lateAppendixCharsUsed > 0 ? 2 : 0;
+      if (lateAppendixCharsUsed + sepLen + entry.block.length > MAX_LATE_APPENDIX_CHARS) {
+        if (lateAppendixTruncatedFromPage === undefined) {
+          lateAppendixTruncatedFromPage = entry.pageNumber;
+        }
+        continue;
+      }
+      lateAppendixCharsUsed += sepLen + entry.block.length;
+    }
+    pageBlocks.push(entry);
+  }
+
   const fullJoined = pageBlocks.map((b) => b.block).join('\n\n');
   if (fullJoined.length <= maxChars) {
+    if (lateAppendixTruncatedFromPage !== undefined) {
+      const notice = `\n\n[Annexe tronquée à partir de la page ${lateAppendixTruncatedFromPage}]`;
+      const trimmedBase =
+        fullJoined.length + notice.length <= maxChars
+          ? fullJoined
+          : fullJoined.slice(0, Math.max(0, maxChars - notice.length)).trimEnd();
+      const finalText = `${trimmedBase}${notice}`;
+      return {
+        text: finalText,
+        charCount: finalText.length,
+        truncated: true,
+        truncatedFromPage: lateAppendixTruncatedFromPage
+      };
+    }
     return {
       text: fullJoined,
       charCount: fullJoined.length,
