@@ -183,7 +183,7 @@ describe('Lot 9 — BUG-9 (négation ATC4), BUG-8b (screening C/O actifs) & PROS
         }
       );
 
-      expect(capturedCacheKey).toMatch(/^meshcraft:screen:v2:/);
+      expect(capturedCacheKey).toMatch(/^meshcraft:screen:v3:/);
       expect(capturedSystem).toContain('Comparateur actif OBLIGATOIRE (C)');
       expect(capturedSystem).toContain('Critère de jugement cible (O)');
       expect(capturedSystem).toContain('Ne JAMAIS classer en "included" une étude qui compare l\'intervention I uniquement à un placebo');

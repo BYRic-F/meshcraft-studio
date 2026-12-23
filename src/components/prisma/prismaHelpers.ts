@@ -1,5 +1,9 @@
 import { MAX_PUBMED_IMPORT_LIMIT } from '../../services/pubmedApi';
-import type { MappedBlock, PipelineSettings } from '../../services/multiAgentWorkflow';
+import {
+  isMappedBlockActive,
+  type MappedBlock,
+  type PipelineSettings
+} from '../../services/multiAgentWorkflow';
 import type { ScreenedArticle, computeScreeningMetrics } from '../../services/agentScreener';
 import type { ReadingMatrixRow } from '../../services/rayyanAndMatrixService';
 import {
@@ -7,13 +11,16 @@ import {
   type CorpusDeduplicationStats,
   type SourceImportBatch,
   getArticleKey,
+  isConferenceAbstractRecord,
   isTrialRegistryOrProtocolRecord
 } from '../../services/studyRecordTypes';
 import {
   type Rob2ArticleEvaluation,
   type StudyDesignType,
+  cleanAbstractTextForLlm,
   inferStudyDesignFromText
 } from '../../services/localAiService';
+import { getNormalizedInnExpansionsByClass } from '../../types/structuredQuery';
 import { generatePrismaReportText } from '../../services/prismaReport';
 
 export type ScreeningMetrics = ReturnType<typeof computeScreeningMetrics>;
@@ -73,6 +80,13 @@ export interface CorpusLoadProgressState {
 
 export type Step4Tab = 'flowchart' | 'rob2' | 'matrix' | 'report';
 export type StatusFilterValue = 'all' | 'included' | 'maybe' | 'excluded' | 'pending';
+export type MaybeSubFilterValue =
+  | 'all'
+  | 'ai_uncertainty'
+  | 'protocols_registries'
+  | 'conference'
+  | 'no_abstract';
+export type AbstractStatusKind = 'missing' | 'short' | 'truncated' | null;
 export type SourceFilterValue = 'all' | BibliographicSource | 'trial_registry';
 
 export interface SourceDisplayLabels {
@@ -260,15 +274,242 @@ export function filterEligibleRobArticles(
   });
 }
 
+const NO_ABSTRACT_PLACEHOLDER_RE = /aucun r[ée]sum[ée] disponible|no abstract available/i;
+
+/**
+ * Classifie la complétude du résumé d'une notice pour l'affichage de pastilles discrètes
+ * (cohérent avec le budget de 3 000 caractères de `compressAbstractForLlm` et le garde-fou < 25 car.).
+ */
+export function getAbstractStatusKind(abstractText?: string): AbstractStatusKind {
+  const { cleaned } = cleanAbstractTextForLlm(abstractText || '');
+  if (!cleaned || cleaned.length < 25 || NO_ABSTRACT_PLACEHOLDER_RE.test(cleaned)) {
+    return 'missing';
+  }
+  if (cleaned.length <= 150) {
+    return 'short';
+  }
+  if (cleaned.length > 3000) {
+    return 'truncated';
+  }
+  return null;
+}
+
+const DISCRIMINANT_PUBTYPE_RULES: ReadonlyArray<{
+  readonly priority: number;
+  readonly match: (ptLower: string) => boolean;
+  readonly label: string;
+}> = [
+  { priority: 1, match: (s) => s === 'retracted publication' || s === 'retraction of publication', label: 'Retracted' },
+  { priority: 2, match: (s) => s === 'randomized controlled trial', label: 'RCT' },
+  { priority: 3, match: (s) => s === 'network meta-analysis', label: 'NMA' },
+  { priority: 4, match: (s) => s === 'meta-analysis', label: 'Meta-Analysis' },
+  { priority: 5, match: (s) => s === 'systematic review', label: 'Systematic Review' },
+  {
+    priority: 6,
+    match: (s) =>
+      s === 'pragmatic clinical trial' ||
+      s === 'controlled clinical trial' ||
+      s === 'clinical trial' ||
+      s.startsWith('clinical trial,') ||
+      s === 'equivalence trial',
+    label: 'Clinical Trial'
+  },
+  { priority: 7, match: (s) => s === 'observational study' || s === 'cohort studies', label: 'Observational' },
+  { priority: 8, match: (s) => s === 'clinical trial protocol' || s === 'study protocol', label: 'Protocol' },
+  { priority: 9, match: (s) => s === 'practice guideline' || s === 'guideline', label: 'Guideline' },
+  { priority: 10, match: (s) => s === 'multicenter study', label: 'Multicenter' },
+  { priority: 11, match: (s) => s === 'comparative study', label: 'Comparative' },
+  { priority: 12, match: (s) => s === 'case reports', label: 'Case Report' },
+  { priority: 13, match: (s) => s === 'review', label: 'Review' },
+  {
+    priority: 14,
+    match: (s) => s === 'conference abstract' || s === 'meeting abstract' || s === 'conference paper',
+    label: 'Conference'
+  },
+  { priority: 15, match: (s) => s === 'editorial', label: 'Editorial' },
+  { priority: 16, match: (s) => s === 'comment', label: 'Comment' },
+  { priority: 17, match: (s) => s === 'letter', label: 'Letter' },
+  {
+    priority: 18,
+    match: (s) => s === 'published erratum' || s === 'corrected and republished article',
+    label: 'Erratum'
+  }
+];
+
+/**
+ * Filtre le bruit PubMed (`Journal Article`, `Research Support*`, `English Abstract`, etc.)
+ * et retourne au plus `maxCount` (défaut 2) pastilles de types de publication discriminants.
+ */
+export function extractDiscriminantPubTypePills(
+  publicationTypes?: readonly string[],
+  maxCount = 2
+): string[] {
+  if (!publicationTypes || publicationTypes.length === 0 || maxCount <= 0) return [];
+  const matched = new Map<string, number>();
+
+  for (const rawPt of publicationTypes) {
+    const ptLower = (rawPt || '').trim().toLowerCase();
+    if (!ptLower) continue;
+    for (const rule of DISCRIMINANT_PUBTYPE_RULES) {
+      if (rule.match(ptLower)) {
+        const prev = matched.get(rule.label);
+        if (prev === undefined || rule.priority < prev) {
+          matched.set(rule.label, rule.priority);
+        }
+        break;
+      }
+    }
+  }
+
+  return Array.from(matched.entries())
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, maxCount)
+    .map(([label]) => label);
+}
+
+/**
+ * Classifie une notice « À vérifier (maybe) » dans un sous-filtre opérationnel unique.
+ */
+export function classifyMaybeArticleSubFilter(
+  art: ScreenedArticle
+): Exclude<MaybeSubFilterValue, 'all'> {
+  if (isTrialRegistryOrProtocolRecord(art)) {
+    return 'protocols_registries';
+  }
+  if (isConferenceAbstractRecord(art)) {
+    return 'conference';
+  }
+  if (getAbstractStatusKind(art.abstract) === 'missing') {
+    return 'no_abstract';
+  }
+  return 'ai_uncertainty';
+}
+
+export function computeMaybeSubFilterCounts(
+  articles: readonly ScreenedArticle[]
+): Readonly<Record<MaybeSubFilterValue, number>> {
+  const counts: Record<MaybeSubFilterValue, number> = {
+    all: 0,
+    ai_uncertainty: 0,
+    protocols_registries: 0,
+    conference: 0,
+    no_abstract: 0
+  };
+  for (const art of articles) {
+    if (art.status !== 'maybe') continue;
+    counts.all += 1;
+    counts[classifyMaybeArticleSubFilter(art)] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Construit un résumé compact et borné du périmètre terminologique validé à l'Étape 2
+ * (uniquement les axes actifs : MeSH, DCI BDPM/ATC sélectionnées, synonymes clés).
+ */
+export function buildStep2ScopeSummary(mappedBlocks?: readonly MappedBlock[]): string[] {
+  if (!mappedBlocks || mappedBlocks.length === 0) return [];
+  const lines: string[] = [];
+
+  for (const block of mappedBlocks) {
+    if (!isMappedBlockActive(block)) continue;
+
+    const descriptors = Array.from(
+      new Set(
+        [
+          ...(block.descriptors || []).map((d) => (d.descriptor || '').trim()),
+          (block.descriptor || '').trim()
+        ].filter(Boolean)
+      )
+    ).slice(0, 4);
+
+    const innByClass = getNormalizedInnExpansionsByClass(block);
+    const innTerms = Array.from(
+      new Set(
+        Object.values(innByClass)
+          .flatMap((entry) => entry.terms)
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 12);
+
+    const seenLower = new Set<string>(
+      [...descriptors, ...innTerms].map((t) => t.toLowerCase())
+    );
+    const synonyms = Array.from(
+      new Set(
+        (block.entryTerms || [])
+          .map((t) => t.trim())
+          .filter((t) => Boolean(t) && !seenLower.has(t.toLowerCase()))
+      )
+    ).slice(0, 6);
+
+    const parts: string[] = [];
+    if (descriptors.length > 0) parts.push(`MeSH: ${descriptors.join(', ')}`);
+    if (innTerms.length > 0) parts.push(`DCI/ATC: ${innTerms.join(', ')}`);
+    if (synonyms.length > 0) parts.push(`Synonymes: ${synonyms.join(', ')}`);
+    if (parts.length === 0) continue;
+
+    lines.push(`${block.picoType}: ${parts.join(' | ')}`);
+  }
+
+  return lines.slice(0, 6);
+}
+
+/**
+ * Extrait la liste dédupliquée des qualificateurs / angles d'analyse actifs à l'Étape 2.
+ */
+export function buildStep2QualificationsList(
+  settings?: PipelineSettings,
+  mappedBlocks?: readonly MappedBlock[]
+): string[] {
+  const quals = new Set<string>();
+  for (const q of settings?.qualifiers || []) {
+    const clean = q.trim();
+    if (clean) quals.add(clean);
+  }
+  for (const block of mappedBlocks || []) {
+    if (!isMappedBlockActive(block)) continue;
+    for (const q of block.selectedQualifiers || []) {
+      const clean = q.trim();
+      if (clean) quals.add(clean);
+    }
+    for (const q of block.impliedSubheadings || []) {
+      const clean = q.trim();
+      if (clean) quals.add(clean);
+    }
+  }
+  const semanticQuals = settings?.qualifications;
+  if (semanticQuals) {
+    for (const axisKey of ['p', 'i', 'c', 'o', 'not'] as const) {
+      const axisQual = semanticQuals[axisKey];
+      if (!axisQual) continue;
+      for (const sh of axisQual.impliedSubheadings || []) {
+        const clean = sh.trim();
+        if (clean) quals.add(clean);
+      }
+    }
+  }
+  return Array.from(quals).slice(0, 10);
+}
+
 export function filterScreenedArticles(
   articles: readonly ScreenedArticle[],
   statusFilter: StatusFilterValue,
   sourceFilter: SourceFilterValue,
-  searchQuery: string
+  searchQuery: string,
+  maybeSubFilter: MaybeSubFilterValue = 'all'
 ): ScreenedArticle[] {
   const q = searchQuery.trim().toLowerCase();
   return articles.filter(art => {
     if (statusFilter !== 'all' && art.status !== statusFilter) return false;
+    if (
+      statusFilter === 'maybe' &&
+      maybeSubFilter !== 'all' &&
+      classifyMaybeArticleSubFilter(art) !== maybeSubFilter
+    ) {
+      return false;
+    }
     if (sourceFilter === 'trial_registry') {
       if (art.recordKind !== 'trial_registry') return false;
     } else if (sourceFilter !== 'all') {

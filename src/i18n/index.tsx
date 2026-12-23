@@ -308,6 +308,15 @@ export interface TranslationDictionary {
     readonly dedupDuplicatePlural: string;
     readonly dedupSummaryBanner: string;
     readonly dedupSummaryPartialBanner: string;
+    readonly retryFailedScreeningBtn: string;
+    readonly abstractMissingBadge: string;
+    readonly abstractShortBadge: string;
+    readonly abstractTruncatedBadge: string;
+    readonly maybeSubAll: string;
+    readonly maybeSubAiUncertainty: string;
+    readonly maybeSubProtocolsRegistries: string;
+    readonly maybeSubConference: string;
+    readonly maybeSubNoAbstract: string;
   };
   readonly step4: {
     readonly badge: string;
@@ -1017,7 +1026,16 @@ export const frDictionary: TranslationDictionary = {
     dedupDuplicateSingular: 'doublon retiré (cumulé)',
     dedupDuplicatePlural: 'doublons retirés (cumulés)',
     dedupSummaryBanner: '{total} identifiées → {dups} → {unique} uniques',
-    dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques'
+    dedupSummaryPartialBanner: '{loaded} chargées sur {total} identifiées → {dups} → {unique} uniques',
+    retryFailedScreeningBtn: 'Relancer les {n} notices en échec',
+    abstractMissingBadge: 'Sans résumé',
+    abstractShortBadge: 'Résumé court',
+    abstractTruncatedBadge: 'Tronqué (>3 000 car.)',
+    maybeSubAll: 'Tous',
+    maybeSubAiUncertainty: 'Incertitude IA',
+    maybeSubProtocolsRegistries: 'Protocoles & registres',
+    maybeSubConference: 'Congrès',
+    maybeSubNoAbstract: 'Sans résumé'
   },
   step4: {
     badge: 'Étape 4 sur 4 · Synthèse, biais et export thèse',
@@ -1727,7 +1745,16 @@ export const enDictionary: TranslationDictionary = {
     dedupDuplicateSingular: 'duplicate removed (total)',
     dedupDuplicatePlural: 'duplicates removed (total)',
     dedupSummaryBanner: '{total} identified → {dups} → {unique} unique',
-    dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique'
+    dedupSummaryPartialBanner: '{loaded} loaded of {total} identified → {dups} → {unique} unique',
+    retryFailedScreeningBtn: 'Retry {n} failed records',
+    abstractMissingBadge: 'No abstract',
+    abstractShortBadge: 'Short abstract',
+    abstractTruncatedBadge: 'Truncated (>3,000 chars)',
+    maybeSubAll: 'All',
+    maybeSubAiUncertainty: 'AI uncertainty',
+    maybeSubProtocolsRegistries: 'Protocols & registries',
+    maybeSubConference: 'Conference',
+    maybeSubNoAbstract: 'No abstract'
   },
   step4: {
     badge: 'Step 4 of 4 · Synthesis, bias and thesis export',

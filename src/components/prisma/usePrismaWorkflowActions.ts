@@ -9,8 +9,10 @@ import {
 } from '../../services/agentScreener';
 import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../../services/pubmedApi';
 import {
+  isMappedBlockActive,
   resolveEffectiveDateBounds,
   resolveSessionLoadedQueryReset,
+  type MappedBlock,
   type PipelineSettings
 } from '../../services/multiAgentWorkflow';
 import { parseRisContent } from '../../services/risParserService';
@@ -53,6 +55,8 @@ import {
   type PrismaPicoInput,
   type RobProgressState,
   type ScreeningProgressState,
+  buildStep2QualificationsList,
+  buildStep2ScopeSummary,
   getSourceDisplayBadge,
   resolveEffectiveRobDesign
 } from './prismaHelpers';
@@ -70,9 +74,12 @@ export interface UsePrismaWorkflowActionsParams {
   readonly reviewSessionId: number;
   readonly onScreeningActiveChange?: (active: boolean) => void;
   readonly settings?: PipelineSettings;
+  readonly mappedBlocks?: readonly MappedBlock[];
   readonly rawClinicalQuestion: string;
   readonly articles: ScreenedArticle[];
   readonly setArticles: React.Dispatch<React.SetStateAction<ScreenedArticle[]>>;
+  readonly failedScreeningKeys: readonly string[];
+  readonly setFailedScreeningKeys: React.Dispatch<React.SetStateAction<string[]>>;
   readonly importBatches: readonly SourceImportBatch[];
   readonly setImportBatches: React.Dispatch<React.SetStateAction<SourceImportBatch[]>>;
   readonly setDeduplicationStats: (next: CorpusDeduplicationStats | undefined) => void;
@@ -112,6 +119,7 @@ export interface PrismaWorkflowActions {
   ) => void;
   readonly handleImportRisFiles: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
   readonly handleRunBatchScreening: (limit?: number) => Promise<void>;
+  readonly handleRetryFailedScreening: () => Promise<void>;
   readonly handleStopScreening: () => void;
   readonly handleDownloadRayyan: (format: 'ris' | 'csv') => void;
   readonly handleImportRayyanFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
@@ -141,9 +149,12 @@ export function usePrismaWorkflowActions(
     reviewSessionId,
     onScreeningActiveChange,
     settings,
+    mappedBlocks,
     rawClinicalQuestion,
     articles,
     setArticles,
+    failedScreeningKeys,
+    setFailedScreeningKeys,
     importBatches,
     setImportBatches,
     setDeduplicationStats,
@@ -536,11 +547,8 @@ export function usePrismaWorkflowActions(
     }
   };
 
-  // Lancement du pré-dépouillement IA par lots (tranche de 50 en attente ou totalité après confirmation)
-  const handleRunBatchScreening = async (limit?: number) => {
-    if (isScreening || isLoadingCorpus || isImportingRis || articles.length === 0) return;
-    const pendingSlice = selectPendingArticlesBatch(articles, limit);
-    if (pendingSlice.length === 0) return;
+  const runScreeningOnTargetSlice = async (targetSlice: readonly ScreenedArticle[]) => {
+    if (isScreening || isLoadingCorpus || isImportingRis || targetSlice.length === 0) return;
 
     const activeSession = sessionIdRef.current;
     setConfirmAllScreening(false);
@@ -563,6 +571,11 @@ export function usePrismaWorkflowActions(
         ? `${effectiveBounds.pubmedStart} – ${effectiveBounds.pubmedEnd}`
         : '';
     const formattedDateRange = normalizeScreeningDateRange(rawExplicitDateRange) || undefined;
+    const step2ScopeSummary = buildStep2ScopeSummary(mappedBlocks);
+    const qualifications = buildStep2QualificationsList(settings, mappedBlocks);
+    const activeNotAxis = mappedBlocks
+      ? mappedBlocks.some(block => block.picoType === 'NOT' && isMappedBlockActive(block))
+      : settings?.activePico?.not;
 
     const screeningContext: ScreeningContext = {
       ...(settings?.approach ? { approach: settings.approach } : {}),
@@ -578,12 +591,15 @@ export function usePrismaWorkflowActions(
               o: settings.activePico.o
             }
           }
-        : {})
+        : {}),
+      ...(step2ScopeSummary.length > 0 ? { step2ScopeSummary } : {}),
+      ...(qualifications.length > 0 ? { qualifications } : {}),
+      ...(activeNotAxis !== undefined ? { activeNotAxis } : {})
     };
 
     try {
       const report = await runAgentScreeningDeep(
-        pendingSlice,
+        targetSlice,
         pico,
         (current, total, message) => {
           if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
@@ -598,14 +614,27 @@ export function usePrismaWorkflowActions(
         controller.signal,
         screeningContext
       );
-      if (sessionIdRef.current === activeSession && report.failedPendingCount && report.failedPendingCount > 0) {
-        setFeedbackBanner({
-          kind: 'error',
-          text: `${report.lastErrorMessage || t.step3.screeningBatchErrorFallback} (${t.step3.screeningBatchPartialPending.replace('{n}', String(report.failedPendingCount))})`
-        });
+      if (sessionIdRef.current === activeSession) {
+        if (report.failedPendingCount && report.failedPendingCount > 0) {
+          setFailedScreeningKeys(
+            report.failedRecordKeys && report.failedRecordKeys.length > 0
+              ? [...report.failedRecordKeys]
+              : []
+          );
+          setFeedbackBanner({
+            kind: 'error',
+            text: `${report.lastErrorMessage || t.step3.screeningBatchErrorFallback} (${t.step3.screeningBatchPartialPending.replace('{n}', String(report.failedPendingCount))})`
+          });
+        } else {
+          setFailedScreeningKeys([]);
+        }
       }
     } catch (err: unknown) {
       if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
+        const attemptedKeys = targetSlice
+          .map(art => getArticleKey(art))
+          .filter(Boolean);
+        setFailedScreeningKeys(attemptedKeys);
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
@@ -617,6 +646,28 @@ export function usePrismaWorkflowActions(
         setScreeningProgress(null);
       }
     }
+  };
+
+  // Lancement du pré-dépouillement IA par lots (tranche de 50 en attente ou totalité après confirmation)
+  const handleRunBatchScreening = async (limit?: number) => {
+    if (isScreening || isLoadingCorpus || isImportingRis || articles.length === 0) return;
+    const pendingSlice = selectPendingArticlesBatch(articles, limit);
+    if (pendingSlice.length === 0) return;
+    await runScreeningOnTargetSlice(pendingSlice);
+  };
+
+  // Relance ciblée uniquement sur les notices ayant échoué lors du dernier lot
+  const handleRetryFailedScreening = async () => {
+    if (isScreening || isLoadingCorpus || isImportingRis || failedScreeningKeys.length === 0) return;
+    const failedSet = new Set(failedScreeningKeys);
+    const retrySlice = articles.filter(
+      art => art.status === 'pending' && failedSet.has(getArticleKey(art))
+    );
+    if (retrySlice.length === 0) {
+      setFailedScreeningKeys([]);
+      return;
+    }
+    await runScreeningOnTargetSlice(retrySlice);
   };
 
   const handleStopScreening = () => {
@@ -849,6 +900,7 @@ export function usePrismaWorkflowActions(
     handleManualDecision,
     handleImportRisFiles,
     handleRunBatchScreening,
+    handleRetryFailedScreening,
     handleStopScreening,
     handleDownloadRayyan,
     handleImportRayyanFile,
