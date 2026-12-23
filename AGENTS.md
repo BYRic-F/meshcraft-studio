@@ -20,7 +20,8 @@
 | :--- | :--- |
 | `src/App.tsx` (~2.0k L) | 4-step wizard state, `resultDataRef`, `step2BusyRef`, `handleUpdatePubMedQuery` / `handleRunManualAiAudit` / `handleRefreshPubMedAndAudit`, draft/D1 sync. |
 | `src/components/PicoForm.tsx` | Step 1 clinical question, PICO/PECO toggle, filters, date range, AI extraction trigger. |
-| `src/components/EquationOutput.tsx` (~3.2k L) | Step 2 UI: MeSH/qualifier cards, BDPM/ATC picker & drawers, 3-DB editor, unified CTA bar, 5-bucket Audit panel, benchmark PMIDs, PROSPERO accordion. |
+| `src/components/EquationOutput.tsx` (~1.1k L) | Step 2 root orchestrator (`QuerySyncPayload`, `EquationOutputProps`), 3-DB editor, unified CTA bar, benchmark PMIDs & PROSPERO accordion (`src/components/equation/*`). |
+| `src/components/equation/` (`equationHelpers`, `useEquationMutations`, `PharmaExpansionDrawer`, `MeshAxesColumn`, `RefinementPreviewPanel`, `PressAuditPanel`) | Modular Step 2 layer (acyclic DAG): pure PRESS/editorial helpers, BDPM/mutation hook, BDPM/ATC drawer, MeSH/qualifier axis cards, AST refinement diff preview, 5-bucket PRESS audit panel. |
 | `src/components/PrismaFlowchart.tsx` (~665 L) | Steps 3–4 root `React.memo` orchestrator (`PrismaFlowchartProps`), session state & unconditional hook lifecycle (`src/components/prisma/*`). |
 | `src/components/prisma/` (`prismaHelpers`, `usePrismaWorkflowActions`, `Step3ScreeningView`, `Step4Rob2Tab`, `Step4SynthesisViews`) | Modular Steps 3–4 layer (acyclic DAG): pure PRISMA/RoB/report helpers, corpus/screening/RoB 2 async hook, Step 3 screening view, Step 4 RoB 2 grid & PRISMA/Matrix/Report tabs. |
 | `src/config/models.json` | Single source of truth: allowed OpenAI models, capabilities, legacy aliases, and per-role configs (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `prospero_draft`). |
@@ -117,7 +118,7 @@ npm run build       # tsc --noEmit && vite build
 
 ## 5. Agent Operating Rules (Token-Saving Protocol)
 
-- **Targeted Reads Only:** `EquationOutput.tsx` (~3.2k), `i18n/index.tsx` (~2.1k), and `App.tsx` (~2.0k) are large. Locate exact lines via search (`Select-String`) first, then read narrow line ranges — never dump whole files.
+- **Targeted Reads Only:** `i18n/index.tsx` (~2.1k) and `App.tsx` (~2.0k) are large. Locate exact lines via search (`Select-String`) first, then read narrow line ranges — never dump whole files.
 - **Audit Before Multi-File Edits:** Run a brief read-only diagnostic (exact files, lines, impacted tests) before implementing cross-cutting changes.
 - **Surgical Diffs & Pure Helpers:** Avoid cosmetic rewrites and dead code. Extract new business rules as small exported pure functions so unit tests run in milliseconds without DOM mounting.
 - **Verify Before Hand-Off:** Run single-file Vitest while iterating, then the full 4-command gate (`typecheck`, `lint`, `test`, `build`) before reporting.
