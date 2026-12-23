@@ -31,7 +31,8 @@ import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
   OpenAiParseError,
-  callOpenAiStructured
+  callOpenAiStructured,
+  recordPdfSha256CacheHit
 } from '../openAiClient';
 import { isOpenAiSecretConfigured } from '../secretsService';
 import {
@@ -206,6 +207,21 @@ function capQuoteText(raw: unknown, maxLen: number = MAX_QUOTE_CHARS): string {
   return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
+export function computeFullTextRobContextFingerprint(
+  robContext?: Rob2EvaluationContext
+): string {
+  if (!robContext) return 'default';
+  const parts = [
+    (robContext.approach || '').trim().toLowerCase(),
+    (robContext.pico?.p || '').trim().toLowerCase(),
+    (robContext.pico?.i || '').trim().toLowerCase(),
+    (robContext.pico?.c || '').trim().toLowerCase(),
+    (robContext.pico?.o || '').trim().toLowerCase()
+  ];
+  const joined = parts.join('|');
+  return joined.replace(/\|/g, '') ? joined : 'default';
+}
+
 function buildContextSummaryLines(robContext?: Rob2EvaluationContext): string {
   if (!robContext) return '';
   const lines: string[] = [];
@@ -329,7 +345,11 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
         reasoningEffort: roleCfg.reasoningEffort,
         maxCompletionTokens: roleCfg.maxCompletionTokens,
         timeoutMs: roleCfg.timeoutMs,
-        promptCacheKey: buildPromptCacheKey(`meshcraft:rob_ft_${tool}:v1`, pdfMeta.sha256.slice(0, 16)),
+        promptCacheKey: buildPromptCacheKey(
+          `meshcraft:rob_ft_${tool}:v1`,
+          computeFullTextRobContextFingerprint(robContext)
+        ),
+        role: 'rob_fulltext',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
@@ -463,7 +483,11 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
         reasoningEffort: roleCfg.reasoningEffort,
         maxCompletionTokens: roleCfg.maxCompletionTokens,
         timeoutMs: roleCfg.timeoutMs,
-        promptCacheKey: buildPromptCacheKey('meshcraft:extract_matrix:v1', getArticleKey(article)),
+        promptCacheKey: buildPromptCacheKey(
+          'meshcraft:extract_matrix:v1',
+          computeFullTextRobContextFingerprint(robContext)
+        ),
+        role: 'extract_study_data',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
@@ -587,12 +611,14 @@ export interface FullTextPdfStudyOutcome {
   readonly extractedData?: StudyExtractedMatrixData;
   readonly robError?: string;
   readonly matrixError?: string;
+  readonly skippedCacheHit?: boolean;
 }
 
 export interface FullTextPdfBatchResult {
   readonly outcomes: readonly FullTextPdfStudyOutcome[];
   readonly evaluations: ReadonlyMap<string, Rob2ArticleEvaluation>;
   readonly completedCount: number;
+  readonly skippedFromCacheCount?: number;
   readonly failedRobCount: number;
   readonly failedMatrixCount: number;
   readonly aborted: boolean;
@@ -604,6 +630,7 @@ export async function runFullTextPdfAnalysisBatch(
     readonly concurrency?: number;
     readonly abortSignal?: AbortSignal;
     readonly robContext?: Rob2EvaluationContext;
+    readonly forceReanalyze?: boolean;
     readonly onStudyComplete?: (
       outcome: FullTextPdfStudyOutcome,
       completedCount: number,
@@ -623,6 +650,7 @@ export async function runFullTextPdfAnalysisBatch(
       outcomes,
       evaluations,
       completedCount: 0,
+      skippedFromCacheCount: 0,
       failedRobCount: 0,
       failedMatrixCount: 0,
       aborted: Boolean(options?.abortSignal?.aborted)
@@ -631,12 +659,15 @@ export async function runFullTextPdfAnalysisBatch(
 
   const concurrency = Math.max(1, Math.min(2, options?.concurrency ?? 2));
   const abortSignal = options?.abortSignal;
+  const forceReanalyze = Boolean(options?.forceReanalyze);
   const totalCount = items.length;
   let nextIndex = 0;
   let completedCount = 0;
+  let skippedFromCacheCount = 0;
   let failedRobCount = 0;
   let failedMatrixCount = 0;
   let aborted = false;
+  let cacheWarmed = false;
 
   const processOne = async (item: FullTextPdfBatchItem): Promise<void> => {
     if (abortSignal?.aborted) {
@@ -657,7 +688,44 @@ export async function runFullTextPdfAnalysisBatch(
     const tool: RobToolKind | null =
       design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null;
 
-    const robPromise: Promise<Rob2ArticleEvaluation | null> = tool
+    const existingEval = item.existingEvaluation;
+    const sameSha256 =
+      !forceReanalyze &&
+      Boolean(item.pdfMeta.sha256) &&
+      existingEval?.pdfMeta?.sha256 === item.pdfMeta.sha256;
+    const hasExistingFullTextRob =
+      sameSha256 && existingEval?.sourceType === 'fulltext_pdf';
+    const hasExistingMatrix =
+      sameSha256 && Boolean(existingEval?.extractedData);
+
+    const needsRob = tool !== null && !hasExistingFullTextRob;
+    const needsMatrix = !hasExistingMatrix;
+
+    // Court-circuit intégral à 0 token si le même PDF (sha256 identique) est déjà complet
+    if (!needsRob && !needsMatrix && existingEval) {
+      recordPdfSha256CacheHit(1);
+      skippedFromCacheCount += 1;
+      evaluations.set(recordId, existingEval);
+      completedCount += 1;
+      const outcome: FullTextPdfStudyOutcome = {
+        recordId,
+        evaluation: existingEval,
+        ...(existingEval.extractedData ? { extractedData: existingEval.extractedData } : {}),
+        skippedCacheHit: true
+      };
+      outcomes.push(outcome);
+      options?.onStudyComplete?.(outcome, completedCount, totalCount);
+      options?.onProgress?.(completedCount, totalCount, item.article.title || recordId);
+      return;
+    }
+
+    // Reprise granulaire : si un seul composant existe déjà pour le même sha256, ne relancer que le manquant
+    if (sameSha256 && (hasExistingFullTextRob || hasExistingMatrix)) {
+      recordPdfSha256CacheHit(1);
+    }
+    cacheWarmed = true;
+
+    const robPromise: Promise<Rob2ArticleEvaluation | null> = needsRob && tool
       ? aiEvaluateFullTextRoB(
           item.article,
           item.preparedPdfText,
@@ -666,14 +734,16 @@ export async function runFullTextPdfAnalysisBatch(
           options?.robContext,
           abortSignal
         )
-      : Promise.resolve(null);
+      : Promise.resolve(hasExistingFullTextRob && existingEval ? existingEval : null);
 
-    const matrixPromise: Promise<StudyExtractedMatrixData> = aiExtractStudyMatrixData(
-      item.article,
-      item.preparedPdfText,
-      options?.robContext,
-      abortSignal
-    );
+    const matrixPromise: Promise<StudyExtractedMatrixData> = needsMatrix
+      ? aiExtractStudyMatrixData(
+          item.article,
+          item.preparedPdfText,
+          options?.robContext,
+          abortSignal
+        )
+      : Promise.resolve(existingEval!.extractedData!);
 
     const [robSettled, matrixSettled] = await Promise.allSettled([robPromise, matrixPromise]);
 
@@ -755,7 +825,40 @@ export async function runFullTextPdfAnalysisBatch(
     options?.onProgress?.(completedCount, totalCount, item.article.title || recordId);
   };
 
-  const workers = Array.from({ length: Math.min(concurrency, totalCount) }, async () => {
+  // Warm-up cache 30 min sur la première unité effectuant un appel IA avant de lancer la concurrence
+  if (totalCount >= 2 && concurrency > 1) {
+    while (nextIndex < totalCount && !cacheWarmed) {
+      if (abortSignal?.aborted) {
+        aborted = true;
+        return {
+          outcomes,
+          evaluations,
+          completedCount,
+          skippedFromCacheCount,
+          failedRobCount,
+          failedMatrixCount,
+          aborted
+        };
+      }
+      const warmIdx = nextIndex++;
+      await processOne(items[warmIdx]);
+      if (abortSignal?.aborted) {
+        aborted = true;
+        return {
+          outcomes,
+          evaluations,
+          completedCount,
+          skippedFromCacheCount,
+          failedRobCount,
+          failedMatrixCount,
+          aborted
+        };
+      }
+    }
+  }
+
+  const remainingCount = totalCount - nextIndex;
+  const workers = Array.from({ length: Math.min(concurrency, Math.max(0, remainingCount)) }, async () => {
     while (nextIndex < totalCount) {
       if (abortSignal?.aborted) {
         aborted = true;
@@ -772,6 +875,7 @@ export async function runFullTextPdfAnalysisBatch(
     outcomes,
     evaluations,
     completedCount,
+    skippedFromCacheCount,
     failedRobCount,
     failedMatrixCount,
     aborted

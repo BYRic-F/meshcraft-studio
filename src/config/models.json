@@ -100,7 +100,7 @@
       "primary": "gpt-6.1-terra",
       "fallbacks": ["gpt-6-luna"],
       "reasoningEffort": "none",
-      "maxCompletionTokens": 4096,
+      "maxCompletionTokens": 6144,
       "timeoutMs": 60000
     },
     "rob_fulltext": {

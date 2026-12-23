@@ -11,7 +11,7 @@
  */
 
 import modelsConfig from '../../../src/config/models.json';
-import { jsonResponse } from '../../_shared/auth';
+import { jsonResponse, sha256Hex } from '../../_shared/auth';
 import type { Env, PagesFunctionData } from '../../_shared/types';
 import {
   VaultDecryptError,
@@ -26,6 +26,69 @@ const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions'
 const MAX_CHAT_BODY_BYTES = 2 * 1024 * 1024; // 2 Mo
 const OPENAI_PROXY_TIMEOUT_MS = 90_000;
 const ALLOWED_OPENAI_MODELS = new Set<string>(Object.keys(modelsConfig.models));
+const ALLOWED_OPENAI_ROLES = new Set<string>(Object.keys(modelsConfig.roles));
+
+interface FinOpsTelemetryLog {
+  readonly event: 'openai_finops';
+  readonly role: string;
+  readonly model: string;
+  readonly prompt_tokens: number | null;
+  readonly cached_tokens: number | null;
+  readonly completion_tokens: number | null;
+  readonly reasoning_tokens: number | null;
+  readonly latency_ms: number;
+  readonly http_status: number;
+}
+
+function extractUsageForTelemetry(rawOkJson: string): {
+  readonly prompt_tokens: number | null;
+  readonly cached_tokens: number | null;
+  readonly completion_tokens: number | null;
+  readonly reasoning_tokens: number | null;
+} {
+  try {
+    const parsed = JSON.parse(rawOkJson) as {
+      usage?: {
+        prompt_tokens?: unknown;
+        completion_tokens?: unknown;
+        prompt_tokens_details?: { cached_tokens?: unknown };
+        completion_tokens_details?: { reasoning_tokens?: unknown };
+      };
+    };
+    const u = parsed?.usage;
+    if (!u || typeof u !== 'object') {
+      return {
+        prompt_tokens: null,
+        cached_tokens: null,
+        completion_tokens: null,
+        reasoning_tokens: null
+      };
+    }
+    return {
+      prompt_tokens: typeof u.prompt_tokens === 'number' ? u.prompt_tokens : null,
+      cached_tokens:
+        typeof u.prompt_tokens_details?.cached_tokens === 'number'
+          ? u.prompt_tokens_details.cached_tokens
+          : 0,
+      completion_tokens: typeof u.completion_tokens === 'number' ? u.completion_tokens : null,
+      reasoning_tokens:
+        typeof u.completion_tokens_details?.reasoning_tokens === 'number'
+          ? u.completion_tokens_details.reasoning_tokens
+          : 0
+    };
+  } catch {
+    return {
+      prompt_tokens: null,
+      cached_tokens: null,
+      completion_tokens: null,
+      reasoning_tokens: null
+    };
+  }
+}
+
+function emitFinOpsTelemetryLog(entry: FinOpsTelemetryLog): void {
+  console.info(JSON.stringify(entry));
+}
 
 function sanitizeUpstreamErrorPayload(
   rawText: string,
@@ -172,10 +235,20 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
     throw err;
   }
 
+  // Rôle interne pour télémétrie FinOps uniquement (strictement strippé avant l'envoi OpenAI)
+  const requestedRole =
+    typeof body.role === 'string' && ALLOWED_OPENAI_ROLES.has(body.role.trim())
+      ? body.role.trim()
+      : 'unknown';
+
+  // Identifiant utilisateur pseudonymisé stable (zéro PII) pour stabiliser le routage cache OpenAI
+  const safetyIdentifier = `u_${(await sha256Hex(user.id)).slice(0, 32)}`;
+
   // Construction d'un payload sortant strictement filtré (allowlist de champs OpenAI)
   const outboundPayload: Record<string, unknown> = {
     model: requestedModel,
-    messages: body.messages
+    messages: body.messages,
+    safety_identifier: safetyIdentifier
   };
   if (typeof body.max_completion_tokens === 'number' && Number.isFinite(body.max_completion_tokens)) {
     outboundPayload.max_completion_tokens = Math.max(
@@ -200,6 +273,7 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
     outboundPayload.stream = true;
   }
 
+  const startedAtMs = Date.now();
   try {
     const upstreamRes = await fetch(OPENAI_CHAT_COMPLETIONS_URL, {
       method: 'POST',
@@ -214,6 +288,17 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
     if (upstreamRes.ok) {
       const upstreamContentType = upstreamRes.headers.get('Content-Type') || '';
       if (wantsStream && upstreamContentType.toLowerCase().includes('text/event-stream')) {
+        emitFinOpsTelemetryLog({
+          event: 'openai_finops',
+          role: requestedRole,
+          model: requestedModel,
+          prompt_tokens: null,
+          cached_tokens: null,
+          completion_tokens: null,
+          reasoning_tokens: null,
+          latency_ms: Math.max(0, Date.now() - startedAtMs),
+          http_status: upstreamRes.status
+        });
         return new Response(upstreamRes.body, {
           status: 200,
           headers: {
@@ -225,6 +310,15 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
       }
 
       const okText = await upstreamRes.text();
+      const usageMetrics = extractUsageForTelemetry(okText);
+      emitFinOpsTelemetryLog({
+        event: 'openai_finops',
+        role: requestedRole,
+        model: requestedModel,
+        ...usageMetrics,
+        latency_ms: Math.max(0, Date.now() - startedAtMs),
+        http_status: upstreamRes.status
+      });
       const safeOkText = redactSecretFromText(okText, [decryptedKey]);
       return new Response(safeOkText, {
         status: 200,
@@ -248,6 +342,18 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
         ? upstreamRes.status
         : 502;
 
+    emitFinOpsTelemetryLog({
+      event: 'openai_finops',
+      role: requestedRole,
+      model: requestedModel,
+      prompt_tokens: null,
+      cached_tokens: null,
+      completion_tokens: null,
+      reasoning_tokens: null,
+      latency_ms: Math.max(0, Date.now() - startedAtMs),
+      http_status: relayedStatus
+    });
+
     const extraHeaders: Record<string, string> = {};
     const retryAfter = upstreamRes.headers.get('Retry-After');
     if (relayedStatus === 429 && retryAfter) {
@@ -266,6 +372,19 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
       raw.includes('timed out') ||
       raw.includes('aborted');
 
+    const errorStatus = isTimeout ? 504 : 502;
+    emitFinOpsTelemetryLog({
+      event: 'openai_finops',
+      role: requestedRole,
+      model: requestedModel,
+      prompt_tokens: null,
+      cached_tokens: null,
+      completion_tokens: null,
+      reasoning_tokens: null,
+      latency_ms: Math.max(0, Date.now() - startedAtMs),
+      http_status: errorStatus
+    });
+
     return jsonResponse(
       {
         error: {
@@ -275,7 +394,7 @@ export const onRequestPost: PagesFunction<Env, string, PagesFunctionData> = asyn
             : 'Impossible de joindre le serveur OpenAI.'
         }
       },
-      isTimeout ? 504 : 502
+      errorStatus
     );
   }
 };

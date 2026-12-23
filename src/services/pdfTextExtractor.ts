@@ -189,7 +189,13 @@ const REFERENCES_HEADING_RE =
   /^(?:\d{1,2}\.?\s+)?(?:references|bibliography|r[eé]f[eé]rences(?:\s+bibliographiques)?|works\s+cited)\s*:?$/i;
 
 const POST_REFERENCES_SECTION_RE =
-  /^(?:\d{1,2}\.?\s+)?(?:appendix|appendices|supplementary(?:\s+(?:material|materials|appendix|data|tables?|figures?|information|methods?))?|annexe(?:s)?|online\s+supplement|supporting\s+information|funding|conflict(?:s)?\s+of\s+interest|competing\s+interests?|declarations?|disclosures?|acknowledg(?:e)?ments?|author\s+contributions?|data\s+availability|trial\s+registration)\b/i;
+  /^(?:\d{1,2}\.?\s+)?(?:appendix|appendices|supplementary(?:\s+(?:material|materials|appendix|data|tables?|figures?|information|methods?))?|annexe(?:s)?|online\s+supplement|supporting\s+information|funding|conflict(?:s)?\s+of\s+interest|competing\s+interests?|declarations?|disclosures?|data\s+availability|trial\s+registration)\b/i;
+
+const NON_CLINICAL_BOILERPLATE_HEADING_RE =
+  /^(?:\d{1,2}\.?\s+)?(?:acknowledg(?:e)?ments?|remerciements?|author\s+contributions?|contributors?|contributions?\s+des\s+auteurs|list\s+of\s+(?:investigators?|collaborators?)|(?:study\s+)?(?:investigators?|collaborators?)(?:\s+(?:list|group))?)\s*:?$/i;
+
+const CLINICAL_SECTION_RESUME_RE =
+  /^(?:\d{1,2}\.?\s+)?(?:methods?|materials?\s+and\s+methods?|patients?\s+and\s+methods?|results?|discussion|conclusions?|limitations?|tables?|table\s+\d|figures?|figure\s+\d|eTable|eFigure|eMethods?)\b/i;
 
 const HIGH_PRIORITY_CLINICAL_SECTION_RE =
   /\b(?:methods?|patients?\s+and\s+methods?|study\s+design|randomi[sz]ation|allocation|blinding|masking|statistical\s+analysis|results?|outcomes?|adverse\s+events?|safety|discussion|limitations?|funding|conflict(?:s)?\s+of\s+interest|competing\s+interests?|trial\s+registration|NCT\d{8}|ISRCTN\d{6,}|EudraCT|CTIS|table\s+\d)\b/i;
@@ -258,34 +264,52 @@ export function cleanAndPreparePdfTextForLlm(
     }
   }
 
-  // 2. Nettoyage ligne par ligne + coupe du bloc References en seconde moitié après page 3
-  const minRefPageIndex = Math.floor(pageCount / 2);
+  // 2. Nettoyage ligne par ligne + coupe du bloc References dès que son titre isolé apparaît après la page 3
+  //    et filtrage des sections non cliniques (Acknowledgements, Author Contributions, listes d'investigateurs)
   let insideReferences = false;
+  let insideNonClinicalBoilerplate = false;
   const cleanedPages: Array<{ readonly pageNumber: number; readonly text: string }> = [];
 
   for (let pIdx = 0; pIdx < pageCount; pIdx++) {
     const page = orderedPages[pIdx];
     const rawLines = (page.text || '').replace(/\r\n?/g, '\n').split('\n');
     const keptLines: string[] = [];
-    const canStartReferencesCut = page.pageNumber > 3 && pIdx >= minRefPageIndex;
+    const canStartReferencesCut = page.pageNumber > 3;
 
     for (const rawLine of rawLines) {
       const cleanLine = rawLine.replace(/\s+/g, ' ').trim();
       if (!cleanLine) continue;
 
       const normKey = normalizeRepeatedHeaderKey(cleanLine);
-      if (cleanLine.length <= 140 && repeatedLineKeys.has(normKey)) {
+      const isProtectedHeading =
+        POST_REFERENCES_SECTION_RE.test(cleanLine) || CLINICAL_SECTION_RESUME_RE.test(cleanLine);
+      if (!isProtectedHeading && cleanLine.length <= 140 && repeatedLineKeys.has(normKey)) {
         continue;
       }
 
       if (!insideReferences && canStartReferencesCut && REFERENCES_HEADING_RE.test(cleanLine)) {
         insideReferences = true;
+        insideNonClinicalBoilerplate = false;
         continue;
       }
 
       if (insideReferences) {
         if (POST_REFERENCES_SECTION_RE.test(cleanLine)) {
           insideReferences = false;
+          insideNonClinicalBoilerplate = false;
+          keptLines.push(cleanLine);
+        }
+        continue;
+      }
+
+      if (page.pageNumber >= 2 && NON_CLINICAL_BOILERPLATE_HEADING_RE.test(cleanLine)) {
+        insideNonClinicalBoilerplate = true;
+        continue;
+      }
+
+      if (insideNonClinicalBoilerplate) {
+        if (POST_REFERENCES_SECTION_RE.test(cleanLine) || CLINICAL_SECTION_RESUME_RE.test(cleanLine)) {
+          insideNonClinicalBoilerplate = false;
           keptLines.push(cleanLine);
         }
         continue;

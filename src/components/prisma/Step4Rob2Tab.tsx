@@ -88,7 +88,7 @@ export interface Step4Rob2TabProps {
   readonly onReassignPdfQueueEntry: (queueId: string, recordId: string | null) => void;
   readonly onRemovePdfQueueEntry: (queueId: string) => void;
   readonly onClearPdfQueue: () => void;
-  readonly onAnalyzeMatchedPdfs: () => Promise<void>;
+  readonly onAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly onStopPdfAnalysis: () => void;
   readonly onUpdateSignalingQuestion: (
     recordKey: string,

@@ -190,6 +190,7 @@ export async function queryAiModel(
           reasoningEffort,
           maxCompletionTokens,
           timeoutMs,
+          role: roleForTier,
           abortSignal
         },
         (raw) => extractJsonFromLlmResponse(raw)
@@ -205,6 +206,7 @@ export async function queryAiModel(
       reasoningEffort,
       maxCompletionTokens,
       timeoutMs,
+      role: roleForTier,
       abortSignal
     });
     return rawResult.rawText || null;

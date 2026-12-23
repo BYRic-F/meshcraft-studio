@@ -24,7 +24,7 @@ export interface Step4PdfDropzoneProps {
   readonly onReassignQueueEntry: (queueId: string, recordId: string | null) => void;
   readonly onRemoveQueueEntry: (queueId: string) => void;
   readonly onClearQueue: () => void;
-  readonly onAnalyzeMatchedPdfs: () => Promise<void>;
+  readonly onAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly onStopPdfAnalysis: () => void;
 }
 
@@ -45,6 +45,7 @@ export function Step4PdfDropzone({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [confirmManyPdfs, setConfirmManyPdfs] = useState(false);
+  const [forceReanalyze, setForceReanalyze] = useState(false);
 
   const matchedEntries = pdfQueue.filter((e) => e.status === 'matched' && e.matchedRecordId);
   const unmatchedEntries = pdfQueue.filter((e) => e.status === 'unmatched');
@@ -79,7 +80,7 @@ export function Step4PdfDropzone({
       return;
     }
     setConfirmManyPdfs(false);
-    void onAnalyzeMatchedPdfs();
+    void onAnalyzeMatchedPdfs({ forceReanalyze });
   };
 
   return (
@@ -192,6 +193,20 @@ export function Step4PdfDropzone({
 
             <div className="flex flex-wrap items-center gap-2">
               {!isAnalyzingPdfs && matchedEntries.length > 0 && (
+                <label
+                  title={t.step4.pdfQueueForceReanalyzeHint}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 select-none cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={forceReanalyze}
+                    onChange={(e) => setForceReanalyze(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  />
+                  <span>{t.step4.pdfQueueForceReanalyzeLabel}</span>
+                </label>
+              )}
+              {!isAnalyzingPdfs && matchedEntries.length > 0 && (
                 <button
                   type="button"
                   onClick={handleTriggerAnalyze}
@@ -228,7 +243,7 @@ export function Step4PdfDropzone({
                   type="button"
                   onClick={() => {
                     setConfirmManyPdfs(false);
-                    void onAnalyzeMatchedPdfs();
+                    void onAnalyzeMatchedPdfs({ forceReanalyze });
                   }}
                   className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
                 >

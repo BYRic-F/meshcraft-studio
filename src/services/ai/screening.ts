@@ -753,6 +753,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         maxCompletionTokens: screenRoleConfig.maxCompletionTokens,
         timeoutMs: screenRoleConfig.timeoutMs,
         promptCacheKey: buildPromptCacheKey('meshcraft:screen:v3', picoFp),
+        role: 'screen_batch',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse(raw)

@@ -22,10 +22,11 @@ import {
   resolveModelAlias,
   type OpenAiAllowedModel,
   type OpenAiModelCapabilities,
+  type OpenAiModelRole,
   type OpenAiReasoningEffort
 } from './modelRegistry';
 
-export type { OpenAiAllowedModel, OpenAiModelCapabilities, OpenAiReasoningEffort };
+export type { OpenAiAllowedModel, OpenAiModelCapabilities, OpenAiModelRole, OpenAiReasoningEffort };
 
 export const OPENAI_ALLOWED_MODELS: readonly OpenAiAllowedModel[] = getAllowedModels();
 
@@ -85,6 +86,14 @@ export interface OpenAiUsage {
   };
 }
 
+export interface SessionOpenAiUsageBucket {
+  readonly calls: number;
+  readonly promptTokens: number;
+  readonly cachedTokens: number;
+  readonly completionTokens: number;
+  readonly reasoningTokens: number;
+}
+
 export interface SessionOpenAiUsageSummary {
   readonly callCount: number;
   readonly promptTokens: number;
@@ -92,13 +101,17 @@ export interface SessionOpenAiUsageSummary {
   readonly completionTokens: number;
   readonly reasoningTokens: number;
   readonly totalTokens: number;
-  readonly byModel: Readonly<Record<string, {
-    readonly calls: number;
-    readonly promptTokens: number;
-    readonly cachedTokens: number;
-    readonly completionTokens: number;
-    readonly reasoningTokens: number;
-  }>>;
+  readonly pdfSha256CacheHits: number;
+  readonly byModel: Readonly<Record<string, SessionOpenAiUsageBucket>>;
+  readonly byRole: Readonly<Record<string, SessionOpenAiUsageBucket>>;
+}
+
+interface MutableUsageBucket {
+  calls: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
 }
 
 let sessionUsageState: {
@@ -108,13 +121,9 @@ let sessionUsageState: {
   completionTokens: number;
   reasoningTokens: number;
   totalTokens: number;
-  byModel: Record<string, {
-    calls: number;
-    promptTokens: number;
-    cachedTokens: number;
-    completionTokens: number;
-    reasoningTokens: number;
-  }>;
+  pdfSha256CacheHits: number;
+  byModel: Record<string, MutableUsageBucket>;
+  byRole: Record<string, MutableUsageBucket>;
 } = {
   callCount: 0,
   promptTokens: 0,
@@ -122,10 +131,39 @@ let sessionUsageState: {
   completionTokens: 0,
   reasoningTokens: 0,
   totalTokens: 0,
-  byModel: {}
+  pdfSha256CacheHits: 0,
+  byModel: {},
+  byRole: {}
 };
 
-function recordSessionOpenAiUsage(modelUsed: string, usage?: OpenAiUsage): void {
+function accumulateUsageBucket(
+  map: Record<string, MutableUsageBucket>,
+  key: string,
+  usage: OpenAiUsage,
+  cached: number,
+  reasoning: number
+): void {
+  const prev = map[key] ?? {
+    calls: 0,
+    promptTokens: 0,
+    cachedTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0
+  };
+  map[key] = {
+    calls: prev.calls + 1,
+    promptTokens: prev.promptTokens + usage.prompt_tokens,
+    cachedTokens: prev.cachedTokens + cached,
+    completionTokens: prev.completionTokens + usage.completion_tokens,
+    reasoningTokens: prev.reasoningTokens + reasoning
+  };
+}
+
+function recordSessionOpenAiUsage(
+  modelUsed: string,
+  usage?: OpenAiUsage,
+  role?: OpenAiModelRole
+): void {
   if (!usage) return;
   const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
   const reasoning = usage.completion_tokens_details?.reasoning_tokens ?? 0;
@@ -136,35 +174,31 @@ function recordSessionOpenAiUsage(modelUsed: string, usage?: OpenAiUsage): void 
   sessionUsageState.reasoningTokens += reasoning;
   sessionUsageState.totalTokens += usage.total_tokens;
 
-  const prev = sessionUsageState.byModel[modelUsed] ?? {
-    calls: 0,
-    promptTokens: 0,
-    cachedTokens: 0,
-    completionTokens: 0,
-    reasoningTokens: 0
-  };
-  sessionUsageState.byModel[modelUsed] = {
-    calls: prev.calls + 1,
-    promptTokens: prev.promptTokens + usage.prompt_tokens,
-    cachedTokens: prev.cachedTokens + cached,
-    completionTokens: prev.completionTokens + usage.completion_tokens,
-    reasoningTokens: prev.reasoningTokens + reasoning
-  };
+  accumulateUsageBucket(sessionUsageState.byModel, modelUsed, usage, cached, reasoning);
+  if (role) {
+    accumulateUsageBucket(sessionUsageState.byRole, role, usage, cached, reasoning);
+  }
+}
+
+/**
+ * Incrémente le compteur de court-circuits PDF par `sha256` (0 token consommé ou reprise granulaire).
+ */
+export function recordPdfSha256CacheHit(count = 1): void {
+  if (!Number.isFinite(count) || count <= 0) return;
+  sessionUsageState.pdfSha256CacheHits += Math.floor(count);
 }
 
 /**
  * Retourne un instantané immuable de la consommation OpenAI de la session courante (FinOps).
  */
 export function getSessionOpenAiUsage(): SessionOpenAiUsageSummary {
-  const byModelCopy: Record<string, {
-    readonly calls: number;
-    readonly promptTokens: number;
-    readonly cachedTokens: number;
-    readonly completionTokens: number;
-    readonly reasoningTokens: number;
-  }> = {};
+  const byModelCopy: Record<string, SessionOpenAiUsageBucket> = {};
   for (const [model, stats] of Object.entries(sessionUsageState.byModel)) {
     byModelCopy[model] = { ...stats };
+  }
+  const byRoleCopy: Record<string, SessionOpenAiUsageBucket> = {};
+  for (const [role, stats] of Object.entries(sessionUsageState.byRole)) {
+    byRoleCopy[role] = { ...stats };
   }
   return {
     callCount: sessionUsageState.callCount,
@@ -173,7 +207,9 @@ export function getSessionOpenAiUsage(): SessionOpenAiUsageSummary {
     completionTokens: sessionUsageState.completionTokens,
     reasoningTokens: sessionUsageState.reasoningTokens,
     totalTokens: sessionUsageState.totalTokens,
-    byModel: byModelCopy
+    pdfSha256CacheHits: sessionUsageState.pdfSha256CacheHits,
+    byModel: byModelCopy,
+    byRole: byRoleCopy
   };
 }
 
@@ -188,7 +224,9 @@ export function resetSessionOpenAiUsage(): void {
     completionTokens: 0,
     reasoningTokens: 0,
     totalTokens: 0,
-    byModel: {}
+    pdfSha256CacheHits: 0,
+    byModel: {},
+    byRole: {}
   };
 }
 
@@ -209,6 +247,7 @@ export interface OpenAiStructuredCallParams {
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
   readonly promptCacheKey?: string;
+  readonly role?: OpenAiModelRole;
 }
 
 export interface OpenAiStructuredResult<T> {
@@ -441,6 +480,7 @@ export async function callOpenAiChatRaw(params: {
   readonly timeoutMs?: number;
   readonly abortSignal?: AbortSignal;
   readonly promptCacheKey?: string;
+  readonly role?: OpenAiModelRole;
 }): Promise<{ readonly rawText: string; readonly usage?: OpenAiUsage; readonly modelUsed: string }> {
   if (params.abortSignal?.aborted) throw createAbortError();
 
@@ -488,6 +528,9 @@ export async function callOpenAiChatRaw(params: {
     if (params.promptCacheKey && params.promptCacheKey.trim().length > 0) {
       requestBody.prompt_cache_key = params.promptCacheKey.trim().slice(0, 64);
     }
+    if (params.role) {
+      requestBody.role = params.role;
+    }
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (params.abortSignal?.aborted) throw createAbortError();
@@ -514,7 +557,7 @@ export async function callOpenAiChatRaw(params: {
             usage?: unknown;
           };
           const parsedUsage = parseUsage(payload?.usage);
-          recordSessionOpenAiUsage(currentModel, parsedUsage);
+          recordSessionOpenAiUsage(currentModel, parsedUsage, params.role);
           return {
             rawText: payload?.choices?.[0]?.message?.content ?? '',
             usage: parsedUsage,
@@ -562,6 +605,8 @@ export async function callOpenAiChatRaw(params: {
         }
 
         if (res.status === 429 && hasFallback) break;
+
+        if (res.status === 504) break;
 
         if (res.status === 429 || res.status >= 500) {
           if (attempt + 1 < maxAttempts) {

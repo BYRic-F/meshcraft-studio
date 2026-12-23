@@ -420,6 +420,8 @@ export interface TranslationDictionary {
     readonly pdfQueueRemoveBtn: string;
     readonly pdfQueueClearAllBtn: string;
     readonly pdfQueueAnalyzeBtn: string;
+    readonly pdfQueueForceReanalyzeLabel: string;
+    readonly pdfQueueForceReanalyzeHint: string;
     readonly pdfQueueConfirmManyTitle: string;
     readonly pdfQueueConfirmManyApply: string;
     readonly pdfQueueStopBtn: string;
@@ -1222,6 +1224,8 @@ export const frDictionary: TranslationDictionary = {
     pdfQueueRemoveBtn: 'Retirer',
     pdfQueueClearAllBtn: 'Vider la file',
     pdfQueueAnalyzeBtn: 'Analyser les {n} PDF appariés (RoB + Matrice)',
+    pdfQueueForceReanalyzeLabel: 'Forcer la ré-analyse',
+    pdfQueueForceReanalyzeHint: 'Par défaut, un PDF déjà analysé (empreinte SHA-256 identique) est réutilisé sans appel IA.',
     pdfQueueConfirmManyTitle: 'Confirmer l\'analyse complète texte intégral (RoB + Matrice) pour {n} PDF ?',
     pdfQueueConfirmManyApply: 'Confirmer ({n} PDF)',
     pdfQueueStopBtn: 'Arrêter',
@@ -2024,6 +2028,8 @@ export const enDictionary: TranslationDictionary = {
     pdfQueueRemoveBtn: 'Remove',
     pdfQueueClearAllBtn: 'Clear queue',
     pdfQueueAnalyzeBtn: 'Analyze {n} matched PDF(s) (RoB + Matrix)',
+    pdfQueueForceReanalyzeLabel: 'Force re-analysis',
+    pdfQueueForceReanalyzeHint: 'By default, an already-analyzed PDF (same SHA-256 hash) is reused with 0 AI tokens.',
     pdfQueueConfirmManyTitle: 'Confirm full-text analysis (RoB + Matrix) for {n} PDFs?',
     pdfQueueConfirmManyApply: 'Confirm ({n} PDFs)',
     pdfQueueStopBtn: 'Stop',

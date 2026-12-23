@@ -485,7 +485,8 @@ Réponds exclusivement en JSON valide conforme au schéma strict.`;
         reasoningEffort: patchRoleConfig.reasoningEffort,
         maxCompletionTokens: patchRoleConfig.maxCompletionTokens,
         timeoutMs: patchRoleConfig.timeoutMs,
-        promptCacheKey: 'meshcraft:patch:v1'
+        promptCacheKey: 'meshcraft:patch:v1',
+        role: 'patch_ast'
       },
       (raw) =>
         extractJsonFromLlmResponse<{

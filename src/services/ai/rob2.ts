@@ -497,6 +497,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         maxCompletionTokens: robRoleConfig.maxCompletionTokens,
         timeoutMs: robRoleConfig.timeoutMs,
         promptCacheKey: robPromptCacheKey,
+        role: 'rob_batch',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<unknown>(raw)
@@ -925,8 +926,39 @@ export async function runRoB2BatchEvaluationIsolated(
     }
   };
 
-  const workerCount = Math.min(concurrency, chunks.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  // Warm-up cache 30 min sur le lot 0 avant de lancer la concurrence sur les lots suivants
+  if (chunks.length >= 2 && concurrency > 1) {
+    if (abortSignal?.aborted) {
+      aborted = true;
+      return {
+        results,
+        completedCount: results.size,
+        failedBatches,
+        failedArticleKeys,
+        aborted: true
+      };
+    }
+    nextChunkIndex = 1;
+    await evaluateChunkWithIsolation(chunks[0]);
+    if (abortSignal?.aborted || fatalError !== null) {
+      if (abortSignal?.aborted) {
+        aborted = true;
+      }
+      return {
+        results,
+        completedCount: results.size,
+        failedBatches,
+        failedArticleKeys,
+        aborted: aborted || Boolean(abortSignal?.aborted)
+      };
+    }
+  }
+
+  const remainingChunks = chunks.length - nextChunkIndex;
+  const workerCount = Math.min(concurrency, Math.max(0, remainingChunks));
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
 
   return {
     results,

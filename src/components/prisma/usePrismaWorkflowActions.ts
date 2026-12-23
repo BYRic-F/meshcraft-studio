@@ -155,7 +155,7 @@ export interface PrismaWorkflowActions {
   readonly handleReassignPdfQueueEntry: (queueId: string, recordId: string | null) => void;
   readonly handleRemovePdfQueueEntry: (queueId: string) => void;
   readonly handleClearPdfQueue: () => void;
-  readonly handleAnalyzeMatchedPdfs: () => Promise<void>;
+  readonly handleAnalyzeMatchedPdfs: (options?: { readonly forceReanalyze?: boolean }) => Promise<void>;
   readonly handleStopPdfAnalysis: () => void;
   readonly handleUpdateSignalingQuestion: (
     recordKey: string,
@@ -1035,7 +1035,7 @@ export function usePrismaWorkflowActions(
     setPdfQueue([]);
   };
 
-  const handleAnalyzeMatchedPdfs = async () => {
+  const handleAnalyzeMatchedPdfs = async (options?: { readonly forceReanalyze?: boolean }) => {
     if (isAnalyzingPdfs || isExtractingPdfs) return;
     const articleById = new Map<string, ScreenedArticle>();
     for (const art of step4ScopedArticles) {
@@ -1087,6 +1087,7 @@ export function usePrismaWorkflowActions(
         {
           concurrency: 2,
           abortSignal: controller.signal,
+          forceReanalyze: Boolean(options?.forceReanalyze),
           robContext: {
             ...(settings?.approach ? { approach: settings.approach } : {}),
             pico: {
