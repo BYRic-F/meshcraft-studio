@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Sparkles,
   ExternalLink,
   Square,
@@ -12,10 +13,22 @@ import {
   getArticleKey,
   sanitizeExternalUrl
 } from '../../services/studyRecordTypes';
-import type { Rob2ArticleEvaluation, StudyDesignType } from '../../services/localAiService';
+import type {
+  Rob2ArticleEvaluation,
+  RobToolKind,
+  StudyDesignType
+} from '../../services/localAiService';
+import { exportRobvisCsv } from '../../services/rayyanAndMatrixService';
+import {
+  buildRobSummaryBarSvg,
+  buildRobTrafficLightSvg,
+  downloadSvgAsPng,
+  downloadSvgFile
+} from '../../services/step4VisualExports';
 import { useTranslation } from '../../i18n';
 import {
   type RobProgressState,
+  buildRobVisualItemsForTool,
   resolveEffectiveRobDesign
 } from './prismaHelpers';
 import {
@@ -77,7 +90,44 @@ export function Step4Rob2Tab({
   handleCycleRobDomain,
   onBackToStep3
 }: Step4Rob2TabProps) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
+  const [selectedExportTool, setSelectedExportTool] = useState<RobToolKind>('rob2');
+
+  const rob2VisualItems = useMemo(
+    () => buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'rob2'),
+    [step4ScopedArticles, robEvaluations]
+  );
+  const robinsIVisualItems = useMemo(
+    () => buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'robins_i'),
+    [step4ScopedArticles, robEvaluations]
+  );
+  const activeExportTool: RobToolKind =
+    selectedExportTool === 'rob2'
+      ? rob2VisualItems.length > 0
+        ? 'rob2'
+        : robinsIVisualItems.length > 0
+          ? 'robins_i'
+          : 'rob2'
+      : robinsIVisualItems.length > 0
+        ? 'robins_i'
+        : rob2VisualItems.length > 0
+          ? 'rob2'
+          : 'robins_i';
+  const activeVisualItems =
+    activeExportTool === 'robins_i' ? robinsIVisualItems : rob2VisualItems;
+  const hasAnyAssessedVisual = activeVisualItems.length > 0;
+  const hasBothToolsAssessed = rob2VisualItems.length > 0 && robinsIVisualItems.length > 0;
+
+  const handleDownloadRobvisCsv = () => {
+    const csv = exportRobvisCsv(step4ScopedArticles, robEvaluations, activeExportTool);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activeExportTool === 'robins_i' ? 'robvis_robins_i.csv' : 'robvis_rob2.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
@@ -118,49 +168,161 @@ export function Step4Rob2Tab({
         <Step4EmptyScopeState onBackToStep3={onBackToStep3} />
       ) : (
         <>
-          {/* Barre de contrôle du pré-repérage IA borné par lots de 20 */}
-          <div className="flex flex-wrap items-center gap-2">
-            {!isEvaluatingRob ? (
-              unassessedRobArticles.length > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleRunBatchRob2(20)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>
-                      {t.step4.robRunNext20Btn.replace('{n}', String(nextRobBatchSize))}
-                    </span>
-                  </button>
-
-                  {unassessedRobArticles.length > 20 && (
+          {/* Barre de contrôle du pré-repérage IA borné par lots de 20 + Exports RoB */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {!isEvaluatingRob ? (
+                unassessedRobArticles.length > 0 ? (
+                  <>
                     <button
                       type="button"
-                      onClick={() => setConfirmAllRob(prev => !prev)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                      onClick={() => void handleRunBatchRob2(20)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors"
                     >
+                      <Sparkles className="w-3.5 h-3.5" />
                       <span>
-                        {t.step4.robRunAllBtn.replace('{n}', String(unassessedRobArticles.length))}
+                        {t.step4.robRunNext20Btn.replace('{n}', String(nextRobBatchSize))}
                       </span>
                     </button>
-                  )}
-                </>
-              ) : eligibleRobArticles.length > 0 ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>{t.step4.robAllAssessedBadge}</span>
+
+                    {unassessedRobArticles.length > 20 && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAllRob(prev => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        <span>
+                          {t.step4.robRunAllBtn.replace('{n}', String(unassessedRobArticles.length))}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                ) : eligibleRobArticles.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{t.step4.robAllAssessedBadge}</span>
+                  </span>
+                ) : null
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStopRob}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  <span>{t.step4.robStopBtn}</span>
+                </button>
+              )}
+            </div>
+
+            {eligibleRobArticles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                  {t.step4.robExportSectionLabel}
                 </span>
-              ) : null
-            ) : (
-              <button
-                type="button"
-                onClick={handleStopRob}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5" />
-                <span>{t.step4.robStopBtn}</span>
-              </button>
+                {hasBothToolsAssessed && (
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 gap-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportTool('rob2')}
+                      className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                        activeExportTool === 'rob2'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      RoB 2 ({rob2VisualItems.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportTool('robins_i')}
+                      className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                        activeExportTool === 'robins_i'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ROBINS-I ({robinsIVisualItems.length})
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!hasAnyAssessedVisual}
+                  onClick={handleDownloadRobvisCsv}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                >
+                  <Download className="w-3 h-3 text-indigo-600" />
+                  <span>{t.step4.robExportRobvisCsvBtn}</span>
+                </button>
+
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+                  <span className="px-2 py-1.5 bg-slate-50 text-slate-600 font-semibold border-r border-slate-200">
+                    {t.step4.robExportTrafficLightLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hasAnyAssessedVisual}
+                    onClick={() =>
+                      downloadSvgFile(
+                        buildRobTrafficLightSvg(activeVisualItems, activeExportTool, locale),
+                        `rob_traffic_light_${activeExportTool}.svg`
+                      )
+                    }
+                    className="px-2 py-1.5 hover:bg-slate-50 disabled:opacity-45 text-slate-700 font-semibold cursor-pointer border-r border-slate-200"
+                  >
+                    SVG
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasAnyAssessedVisual}
+                    onClick={() => {
+                      void downloadSvgAsPng(
+                        buildRobTrafficLightSvg(activeVisualItems, activeExportTool, locale),
+                        `rob_traffic_light_${activeExportTool}_hd.png`,
+                        3
+                      );
+                    }}
+                    className="px-2 py-1.5 hover:bg-slate-50 disabled:opacity-45 text-indigo-700 font-semibold cursor-pointer"
+                  >
+                    PNG
+                  </button>
+                </div>
+
+                <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+                  <span className="px-2 py-1.5 bg-slate-50 text-slate-600 font-semibold border-r border-slate-200">
+                    {t.step4.robExportSummaryLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hasAnyAssessedVisual}
+                    onClick={() =>
+                      downloadSvgFile(
+                        buildRobSummaryBarSvg(activeVisualItems, activeExportTool, locale),
+                        `rob_summary_${activeExportTool}.svg`
+                      )
+                    }
+                    className="px-2 py-1.5 hover:bg-slate-50 disabled:opacity-45 text-slate-700 font-semibold cursor-pointer border-r border-slate-200"
+                  >
+                    SVG
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasAnyAssessedVisual}
+                    onClick={() => {
+                      void downloadSvgAsPng(
+                        buildRobSummaryBarSvg(activeVisualItems, activeExportTool, locale),
+                        `rob_summary_${activeExportTool}_hd.png`,
+                        3
+                      );
+                    }}
+                    className="px-2 py-1.5 hover:bg-slate-50 disabled:opacity-45 text-indigo-700 font-semibold cursor-pointer"
+                  >
+                    PNG
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -309,6 +471,23 @@ export function Step4Rob2Tab({
                           >
                             {art.status === 'included' ? t.step4.statusIncludedShort : t.step4.statusMaybeShort}
                           </span>
+                          {rob && !isOtherFormat && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                rob.sourceType === 'fulltext_pdf'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : rob.sourceType === 'manual'
+                                    ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                    : 'bg-amber-50/80 text-amber-800 border-amber-200/80'
+                              }`}
+                            >
+                              {rob.sourceType === 'fulltext_pdf'
+                                ? t.step4.robSourceFulltextPdfBadge
+                                : rob.sourceType === 'manual'
+                                  ? t.step4.robSourceManualBadge
+                                  : t.step4.robSourceAbstractBadge}
+                            </span>
+                          )}
                         </div>
                         {rob?.justification && !isOtherFormat && (
                           <div className="mt-1 text-[11px] text-slate-500 italic">{rob.justification}</div>

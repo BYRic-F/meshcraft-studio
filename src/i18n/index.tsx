@@ -400,6 +400,15 @@ export interface TranslationDictionary {
     readonly designReviewTag: string;
     readonly designObsTag: string;
     readonly designOtherTag: string;
+    readonly downloadSvgBtn: string;
+    readonly downloadPngHdBtn: string;
+    readonly robSourceAbstractBadge: string;
+    readonly robSourceFulltextPdfBadge: string;
+    readonly robSourceManualBadge: string;
+    readonly robExportSectionLabel: string;
+    readonly robExportRobvisCsvBtn: string;
+    readonly robExportTrafficLightLabel: string;
+    readonly robExportSummaryLabel: string;
     readonly matrixTitle: string;
     readonly matrixSubtitle: string;
     readonly matrixColStudy: string;
@@ -1119,6 +1128,15 @@ export const frDictionary: TranslationDictionary = {
     designReviewTag: 'Revue syst. (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
     designOtherTag: 'Autre (Hors grille)',
+    downloadSvgBtn: 'Télécharger SVG',
+    downloadPngHdBtn: 'Télécharger PNG (HD)',
+    robSourceAbstractBadge: 'Résumé seul (indicatif)',
+    robSourceFulltextPdfBadge: 'PDF texte intégral',
+    robSourceManualBadge: 'Évaluation manuelle',
+    robExportSectionLabel: 'Exports RoB :',
+    robExportRobvisCsvBtn: 'CSV robvis',
+    robExportTrafficLightLabel: 'Traffic-light',
+    robExportSummaryLabel: 'Résumé RoB',
     matrixTitle: 'Matrice de synthèse des études',
     matrixSubtitle: 'Tableau consolidé par étude (référence, plan d\'étude, synthèse titre/résumé et risque de biais).',
     matrixColStudy: 'Étude (Auteur, Année, Revue, Référence)',
@@ -1838,6 +1856,15 @@ export const enDictionary: TranslationDictionary = {
     designReviewTag: 'Syst. review (AMSTAR 2)',
     designObsTag: 'Obs. (ROBINS-I / JBI)',
     designOtherTag: 'Other (N/A)',
+    downloadSvgBtn: 'Download SVG',
+    downloadPngHdBtn: 'Download PNG (HD)',
+    robSourceAbstractBadge: 'Abstract only (indicative)',
+    robSourceFulltextPdfBadge: 'Full-text PDF',
+    robSourceManualBadge: 'Manual appraisal',
+    robExportSectionLabel: 'RoB exports:',
+    robExportRobvisCsvBtn: 'robvis CSV',
+    robExportTrafficLightLabel: 'Traffic-light',
+    robExportSummaryLabel: 'RoB summary',
     matrixTitle: 'Study synthesis matrix',
     matrixSubtitle: 'Per-study consolidated table (reference, study design, title/abstract synthesis and risk of bias).',
     matrixColStudy: 'Study (Author, Year, Journal, Reference)',

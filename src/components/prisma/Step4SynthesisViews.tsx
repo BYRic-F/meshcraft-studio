@@ -14,6 +14,11 @@ import {
   type ReadingMatrixRow,
   exportReadingMatrixCsv
 } from '../../services/rayyanAndMatrixService';
+import {
+  buildPrisma2020FlowSvg,
+  downloadSvgAsPng,
+  downloadSvgFile
+} from '../../services/step4VisualExports';
 import { useTranslation } from '../../i18n';
 import type {
   ExclusionReasonSummary,
@@ -182,7 +187,7 @@ export function Step4FlowchartTab({
   metrics,
   exclusionSummary
 }: Step4FlowchartTabProps) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
   const {
     totalCohort,
     pubmedIdentified,
@@ -205,8 +210,55 @@ export function Step4FlowchartTab({
   } = derived;
   const { top5ExclusionReasons, remainingExclusionReasons, remainingExclusionRecords } = exclusionSummary;
 
+  const buildFlowSvg = (): string =>
+    buildPrisma2020FlowSvg(
+      {
+        pubmedIdentified,
+        embaseIdentified,
+        cochraneReviewsIdentified,
+        cochraneCentralIdentified,
+        cochraneIdentified,
+        otherRisIdentified,
+        registersIdentified,
+        identifiedTotal,
+        duplicatesRemoved,
+        totalCohort,
+        screenedCount,
+        pendingCount: metrics.totalPending,
+        excludedCount: metrics.totalExcluded,
+        exclusionBreakdown: metrics.exclusionBreakdown,
+        fullTextAssessed,
+        maybeCount: metrics.totalMaybe,
+        includedFinal,
+        isPubmedPartial,
+        loadedPubmedCount
+      },
+      locale
+    );
+
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-6">
+      <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => downloadSvgFile(buildFlowSvg(), 'prisma_2020_flowchart.svg')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+        >
+          <Download className="w-3.5 h-3.5 text-indigo-600" />
+          <span>{t.step4.downloadSvgBtn}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void downloadSvgAsPng(buildFlowSvg(), 'prisma_2020_flowchart_hd.png', 3);
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>{t.step4.downloadPngHdBtn}</span>
+        </button>
+      </div>
+
       <div className="max-w-3xl mx-auto space-y-4">
         {/* Phase 1 : Identification */}
         <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-200 flex items-center justify-between gap-4">

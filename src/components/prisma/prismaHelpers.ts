@@ -16,10 +16,12 @@ import {
 } from '../../services/studyRecordTypes';
 import {
   type Rob2ArticleEvaluation,
+  type RobToolKind,
   type StudyDesignType,
   cleanAbstractTextForLlm,
   inferStudyDesignFromText
 } from '../../services/localAiService';
+import type { RobVisualItem } from '../../services/step4VisualExports';
 import { getNormalizedInnExpansionsByClass } from '../../types/structuredQuery';
 import { generatePrismaReportText } from '../../services/prismaReport';
 
@@ -628,4 +630,39 @@ export function buildStep4MethodsReportText(params: {
       mappedBlocks
     }
   );
+}
+
+/**
+ * Construit la liste des études évaluées prêtes pour les graphiques Traffic-light & Summary
+ * filtrée par grille (`rob2` ou `robins_i`).
+ */
+export function buildRobVisualItemsForTool(
+  articles: readonly ScreenedArticle[],
+  robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  tool: RobToolKind
+): RobVisualItem[] {
+  const items: RobVisualItem[] = [];
+  for (const art of articles) {
+    const key = getArticleKey(art);
+    const rob = robEvaluations[key] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
+    if (!rob || rob.overall === 'na') continue;
+    const design = resolveEffectiveRobDesign(art, robEvaluations);
+    const resolvedTool: RobToolKind | null =
+      rob.tool ?? (design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null);
+    if (resolvedTool !== tool) continue;
+    const firstAuthor = (art.authors || 'Unknown').split(',')[0].trim() || 'Unknown';
+    const yearMatch = /\b(19\d{2}|20\d{2})\b/.exec(art.pubDate || '');
+    const year = yearMatch ? yearMatch[1] : art.pubDate || 'N/A';
+    items.push({
+      label: `${firstAuthor} (${year})`,
+      d1: rob.d1,
+      d2: rob.d2,
+      d3: rob.d3,
+      d4: rob.d4,
+      d5: rob.d5,
+      overall: rob.overall,
+      ...(rob.robinsI ? { robinsI: rob.robinsI } : {})
+    });
+  }
+  return items;
 }

@@ -10,6 +10,8 @@ import {
   PRISMA_EXCLUSION_LABELS_FR,
   Rob2ArticleEvaluation,
   Rob2Judgment,
+  RobToolKind,
+  RobinsIJudgment,
   inferStudyDesignFromText,
   StudyDesignType
 } from './localAiService';
@@ -972,4 +974,84 @@ export function exportReadingMatrixMarkdown(
   }).join('\n');
 
   return `${header}\n${body}\n`;
+}
+
+function formatRobvisRob2Value(val?: Rob2Judgment | RobinsIJudgment): string {
+  if (val === 'low') return 'Low';
+  if (val === 'moderate') return 'Some concerns';
+  if (val === 'high' || val === 'serious' || val === 'critical') return 'High';
+  return 'No information';
+}
+
+function formatRobvisRobinsIValue(val?: Rob2Judgment | RobinsIJudgment): string {
+  if (val === 'low') return 'Low';
+  if (val === 'moderate') return 'Moderate';
+  if (val === 'serious' || val === 'high') return 'Serious';
+  if (val === 'critical') return 'Critical';
+  return 'No information';
+}
+
+/**
+ * Exporte un fichier CSV directement compatible avec l'outil officiel `robvis` (McGuinness & Higgins 2020) :
+ * - Format RoB 2 : `Study,D1,D2,D3,D4,D5,Overall` (`Low`, `Some concerns`, `High`, `No information`)
+ * - Format ROBINS-I : `Study,D1,D2,D3,D4,D5,D6,D7,Overall` (`Low`, `Moderate`, `Serious`, `Critical`, `No information`)
+ */
+export function exportRobvisCsv(
+  articles: readonly ScreenedArticle[],
+  robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  tool: RobToolKind
+): string {
+  const header =
+    tool === 'robins_i'
+      ? 'Study,D1,D2,D3,D4,D5,D6,D7,Overall'
+      : 'Study,D1,D2,D3,D4,D5,Overall';
+
+  const rows: string[] = [header];
+
+  for (const art of articles) {
+    const key = getArticleKey(art);
+    const rob = robEvaluations[key] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
+    if (!rob || rob.overall === 'na') continue;
+
+    const design: StudyDesignType =
+      rob.studyDesign ||
+      inferStudyDesignFromText(art.title, art.abstract, art.publicationTypes, art.recordKind, art);
+    const resolvedTool: RobToolKind | null =
+      rob.tool ?? (design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null);
+
+    if (resolvedTool !== tool) continue;
+
+    const firstAuthor = (art.authors || 'Unknown').split(',')[0].trim() || 'Unknown';
+    const year = extractYearFromPubDate(art.pubDate);
+    const studyLabel = `${firstAuthor} (${year})`;
+
+    if (tool === 'robins_i') {
+      const r = rob.robinsI;
+      const line = [
+        escapeCsvCell(studyLabel),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d1 : rob.d1)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d2 : rob.d2)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d3 : rob.d3)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d4 : rob.d4)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d5 : rob.d5)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d6 : undefined)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d7 : undefined)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.overall : rob.overall))
+      ].join(',');
+      rows.push(line);
+    } else {
+      const line = [
+        escapeCsvCell(studyLabel),
+        escapeCsvCell(formatRobvisRob2Value(rob.d1)),
+        escapeCsvCell(formatRobvisRob2Value(rob.d2)),
+        escapeCsvCell(formatRobvisRob2Value(rob.d3)),
+        escapeCsvCell(formatRobvisRob2Value(rob.d4)),
+        escapeCsvCell(formatRobvisRob2Value(rob.d5)),
+        escapeCsvCell(formatRobvisRob2Value(rob.overall))
+      ].join(',');
+      rows.push(line);
+    }
+  }
+
+  return '\uFEFF' + rows.join('\r\n');
 }
