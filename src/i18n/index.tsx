@@ -85,7 +85,6 @@ export interface TranslationDictionary {
     readonly addBtn: string;
     readonly noExplodeLabel: string;
     readonly majorTopicLabel: string;
-    readonly rebuildQueryBtn: string;
     readonly equationColumnTitle: string;
     readonly pubmedHitsLabel: string;
     readonly auditScoreLabel: string;
@@ -128,6 +127,8 @@ export interface TranslationDictionary {
     readonly patchOpsTitle: string;
     readonly patchAppliedCountLabel: string;
     readonly patchRejectedCountLabel: string;
+    readonly patchPendingNlmBadge: string;
+    readonly patchSubsumedByAxisNote: string;
     readonly patchOpAddGroup: string;
     readonly patchOpAddSynonyms: string;
     readonly patchOpRemoveSynonyms: string;
@@ -136,10 +137,46 @@ export interface TranslationDictionary {
     readonly patchOpRemoveGroup: string;
     readonly patchOpDeactivateAxis: string;
     readonly patchGuardrailTitle: string;
+    readonly patchMalformedOpsTitle: string;
     readonly patchIncrementalAppliedNotice: string;
     readonly patchNoAppliedOpsNotice: string;
     readonly patchNoChangesCompliantNotice: string;
     readonly patchStabilizedBadge: string;
+    readonly editorialDecisionBadge: string;
+    readonly editorialDecisionPanelTitle: string;
+    readonly editorialDecisionPanelHint: string;
+    readonly editorialDecisionReadyHint: string;
+    readonly ownerTagScreening: string;
+    readonly axisActiveLabel: string;
+    readonly axisDisabledLabel: string;
+    readonly axisExcludedFromQueryBadge: string;
+    readonly axisCannotDisableLastTooltip: string;
+    readonly editorialShortcutDisableOutcomeBtn: string;
+    readonly editorialShortcutDisableComparatorBtn: string;
+    readonly editorialShortcutEditPicoBtn: string;
+    readonly editorialShortcutAddPharmaClassBtn: string;
+    readonly removeDescriptorTooltip: string;
+    readonly cannotRemoveLastDescriptorTooltip: string;
+    readonly addQualifierBtn: string;
+    readonly qualifiersPickerTitle: string;
+    readonly addPharmaClassBtn: string;
+    readonly pharmaClassSearchPlaceholder: string;
+    readonly pharmaClassReplaceGenericLabel: string;
+    readonly pharmaClassNoResults: string;
+    readonly pharmaClassMoleculesCount: string;
+    readonly refreshPubMedAndAuditBtn: string;
+    readonly refreshingPubMedAndAuditBtn: string;
+    readonly testVolumeOnlyBtn: string;
+    readonly resetFromBlocksLink: string;
+    readonly staleAuditPreservedBanner: string;
+    readonly compliantChecksSummarySingle: string;
+    readonly compliantChecksSummaryPlural: string;
+    readonly editorialDetailsToggleLabel: string;
+    readonly editorialShortcutRemoveDescriptorBtn: string;
+    readonly editorialSuggestedPharmaChip: string;
+    readonly attentionAutoPatchSectionLabel: string;
+    readonly attentionScreeningSectionLabel: string;
+    readonly attentionInformativeSectionLabel: string;
     readonly copyQueryBtn: string;
     readonly copiedLabel: string;
     readonly openOnPubMedBtn: string;
@@ -168,7 +205,6 @@ export interface TranslationDictionary {
     readonly pharmaSnapshotTraceIntlBadge: string;
     readonly pharmaSnapshotStaleWarning: string;
     readonly pharmaScopeHint: string;
-    readonly applyEditedQueryBtn: string;
     readonly pubmedCountStaleBadge: string;
     readonly pubmedRecountingBeforeStep3: string;
     readonly pubmedRecountRequiredForStep3: string;
@@ -733,7 +769,6 @@ export const frDictionary: TranslationDictionary = {
     addBtn: 'Ajouter',
     noExplodeLabel: 'Sans explosion (:NoExp)',
     majorTopicLabel: 'Sujet majeur ([Majr])',
-    rebuildQueryBtn: 'Recalculer les équations & Relancer PubMed',
     equationColumnTitle: 'Équations booléennes & Audit méthodologique',
     pubmedHitsLabel: 'Notices PubMed identifiées',
     auditScoreLabel: 'Statut PRESS',
@@ -791,8 +826,10 @@ export const frDictionary: TranslationDictionary = {
     refineNoChangesNotice: 'Aucun champ textuel modifié : seul le profil de sensibilité ou les axes actifs sont ajustés.',
     refinedSuccessBanner: 'Descripteurs MeSH et équations PubMed, Embase et CENTRAL recalculés selon l\'audit.',
     patchOpsTitle: 'Opérations atomiques proposées',
-    patchAppliedCountLabel: 'appliquée(s)',
+    patchAppliedCountLabel: 'retenue(s)',
     patchRejectedCountLabel: 'bloquée(s) par garde-fou',
+    patchPendingNlmBadge: 'Vérification NLM à l’application',
+    patchSubsumedByAxisNote: 'Synonymes textuels déjà couverts par la troncature existante de cet axe.',
     patchOpAddGroup: 'Ajout de concept',
     patchOpAddSynonyms: 'Ajout de synonymes',
     patchOpRemoveSynonyms: 'Retrait de synonymes',
@@ -801,10 +838,47 @@ export const frDictionary: TranslationDictionary = {
     patchOpRemoveGroup: 'Retrait de concept',
     patchOpDeactivateAxis: 'Désactivation d\'axe',
     patchGuardrailTitle: 'Opérations bloquées par les garde-fous méthodologiques',
+    patchMalformedOpsTitle: 'Opérations IA écartées (format invalide)',
     patchIncrementalAppliedNotice: 'Patch atomique appliqué : {applied} opération(s), {dirty} groupe(s) résolu(s) de manière incrémentale.',
     patchNoAppliedOpsNotice: 'Aucune opération atomique valide à appliquer après filtrage par les garde-fous.',
-    patchNoChangesCompliantNotice: 'Aucune modification nécessaire (stratégie déjà conforme).',
+    patchNoChangesCompliantNotice: 'Aucun ajustement automatique supplémentaire applicable.',
     patchStabilizedBadge: 'Stratégie stabilisée — aucune nouvelle opération applicable sans modifier manuellement les axes ou filtres.',
+    editorialDecisionBadge: 'Affinage auto terminé · décision méthodologique requise',
+    editorialDecisionPanelTitle: 'Décision méthodologique requise (étape 2 · cadrage PICO ou périmètre)',
+    editorialDecisionPanelHint: 'Ces arbitrages relèvent du périmètre scientifique du chercheur (ex. périmètre des interventions, comparateurs, classes thérapeutiques ou critères de jugement) et ne sont pas modifiés automatiquement par l’IA.',
+    editorialDecisionReadyHint: 'Si le compromis actuel vous convient, votre équation est prête à être copiée ou sauvegardée.',
+    ownerTagScreening: 'Dépouillement',
+    axisActiveLabel: 'Actif',
+    axisDisabledLabel: 'Désactivé',
+    axisExcludedFromQueryBadge: 'Exclu de l’équation',
+    axisCannotDisableLastTooltip: 'Impossible de désactiver le dernier axe clinique actif.',
+    editorialShortcutDisableOutcomeBtn: 'Désactiver l’axe O pour tester',
+    editorialShortcutDisableComparatorBtn: 'Désactiver l’axe C pour tester',
+    editorialShortcutEditPicoBtn: 'Modifier le PICO (Étape 1)',
+    editorialShortcutAddPharmaClassBtn: '+ Ajouter une classe thérapeutique (BDPM/ATC)',
+    removeDescriptorTooltip: 'Retirer ce descripteur de l’axe',
+    cannotRemoveLastDescriptorTooltip: 'Impossible de retirer le dernier terme émettable de cet axe.',
+    addQualifierBtn: '+ Qualif.',
+    qualifiersPickerTitle: 'Sous-descripteurs MeSH autorisés (NLM)',
+    addPharmaClassBtn: '+ Ajouter une classe thérapeutique (BDPM/ATC)',
+    pharmaClassSearchPlaceholder: 'Classe FR/EN, code ATC4 ou DCI (ex. antipsychotiques, N05A, haloperidol)...',
+    pharmaClassReplaceGenericLabel: 'Remplacer le descripteur générique actuel ({label})',
+    pharmaClassNoResults: 'Aucune classe BDPM/ATC correspondante.',
+    pharmaClassMoleculesCount: '{count} DCI FR',
+    refreshPubMedAndAuditBtn: 'Actualiser PubMed & Audit IA',
+    refreshingPubMedAndAuditBtn: 'Actualisation PubMed & Audit IA...',
+    testVolumeOnlyBtn: 'Tester le volume seul',
+    resetFromBlocksLink: 'Réinitialiser depuis les blocs',
+    staleAuditPreservedBanner:
+      'Audit basé sur la version précédente — actualisez l’audit IA pour réévaluer',
+    compliantChecksSummarySingle: '1 point conforme',
+    compliantChecksSummaryPlural: '{count} points conformes',
+    editorialDetailsToggleLabel: 'Voir les constats détaillés ({count})',
+    editorialShortcutRemoveDescriptorBtn: 'Retirer « {label} » de l’axe {axis}',
+    editorialSuggestedPharmaChip: '+ {label} ({count} DCI)',
+    attentionAutoPatchSectionLabel: 'Ajustements techniques suggérés',
+    attentionScreeningSectionLabel: 'Points de vigilance au dépouillement',
+    attentionInformativeSectionLabel: 'Notes méthodologiques & traçabilité',
     copyQueryBtn: 'Copier l\'équation',
     copiedLabel: 'Copié !',
     openOnPubMedBtn: 'Ouvrir sur PubMed',
@@ -833,7 +907,6 @@ export const frDictionary: TranslationDictionary = {
     pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + OMS ATC · {month}',
     pharmaSnapshotStaleWarning: 'Instantané ANSM/BDPM de plus de 90 jours ({month}) — vérifiez les nouvelles AMM récentes.',
     pharmaScopeHint: 'Injectées en texte libre [tiab] (sans troncature *) dans le bloc OR de la classe.',
-    applyEditedQueryBtn: 'Recalculer le volume PubMed',
     pubmedCountStaleBadge: 'Volume à recalculer',
     pubmedRecountingBeforeStep3: 'Recalcul PubMed en cours...',
     pubmedRecountRequiredForStep3: 'Le volume PubMed n\'a pas pu être recalculé pour l\'équation modifiée. Recalculez le volume avant de passer à la sélection des études.',
@@ -1406,7 +1479,6 @@ export const enDictionary: TranslationDictionary = {
     addBtn: 'Add',
     noExplodeLabel: 'No Explosion (:NoExp)',
     majorTopicLabel: 'Major Topic ([Majr])',
-    rebuildQueryBtn: 'Rebuild Equations & Rerun PubMed',
     equationColumnTitle: 'Boolean Queries & Methodological Audit',
     pubmedHitsLabel: 'PubMed records retrieved',
     auditScoreLabel: 'PRESS Status',
@@ -1464,8 +1536,10 @@ export const enDictionary: TranslationDictionary = {
     refineNoChangesNotice: 'No text field changed: only sensitivity profile or active axes are adjusted.',
     refinedSuccessBanner: 'MeSH descriptors and PubMed, Embase, and CENTRAL equations recalculated from audit.',
     patchOpsTitle: 'Proposed atomic operations',
-    patchAppliedCountLabel: 'applied',
+    patchAppliedCountLabel: 'staged',
     patchRejectedCountLabel: 'blocked by guardrail',
+    patchPendingNlmBadge: 'NLM verification on apply',
+    patchSubsumedByAxisNote: 'Free-text synonyms are already covered by this axis truncation.',
     patchOpAddGroup: 'Add concept',
     patchOpAddSynonyms: 'Add synonyms',
     patchOpRemoveSynonyms: 'Remove synonyms',
@@ -1474,10 +1548,47 @@ export const enDictionary: TranslationDictionary = {
     patchOpRemoveGroup: 'Remove concept',
     patchOpDeactivateAxis: 'Deactivate axis',
     patchGuardrailTitle: 'Operations blocked by methodological guardrails',
+    patchMalformedOpsTitle: 'AI operations discarded (invalid format)',
     patchIncrementalAppliedNotice: 'Atomic patch applied: {applied} operation(s), {dirty} group(s) resolved incrementally.',
     patchNoAppliedOpsNotice: 'No valid atomic operations to apply after guardrail filtering.',
-    patchNoChangesCompliantNotice: 'No changes needed (strategy already compliant).',
+    patchNoChangesCompliantNotice: 'No additional automatic adjustment applicable.',
     patchStabilizedBadge: 'Strategy stabilized — no further patch applicable without manual axis or filter changes.',
+    editorialDecisionBadge: 'Auto-refinement complete · methodological decision required',
+    editorialDecisionPanelTitle: 'Methodological decision required (Step 2 · PICO scope or criteria)',
+    editorialDecisionPanelHint: "These choices belong to the researcher's scientific scope (e.g. intervention, comparator, drug class, or outcome boundaries) and are not modified automatically by AI.",
+    editorialDecisionReadyHint: 'If the current trade-off suits your review, your query is ready to be copied or saved.',
+    ownerTagScreening: 'Screening',
+    axisActiveLabel: 'Active',
+    axisDisabledLabel: 'Disabled',
+    axisExcludedFromQueryBadge: 'Excluded from query',
+    axisCannotDisableLastTooltip: 'Cannot disable the last active clinical axis.',
+    editorialShortcutDisableOutcomeBtn: 'Disable axis O to test',
+    editorialShortcutDisableComparatorBtn: 'Disable C axis to test',
+    editorialShortcutEditPicoBtn: 'Edit PICO (Step 1)',
+    editorialShortcutAddPharmaClassBtn: '+ Add therapeutic class (BDPM/ATC)',
+    removeDescriptorTooltip: 'Remove this descriptor from axis',
+    cannotRemoveLastDescriptorTooltip: 'Cannot remove the last emittable term on this axis.',
+    addQualifierBtn: '+ Qualif.',
+    qualifiersPickerTitle: 'Allowed MeSH subheadings (NLM)',
+    addPharmaClassBtn: '+ Add therapeutic class (BDPM/ATC)',
+    pharmaClassSearchPlaceholder: 'FR/EN class, ATC4 code, or INN (e.g. antipsychotics, N05A, haloperidol)...',
+    pharmaClassReplaceGenericLabel: 'Replace current generic descriptor ({label})',
+    pharmaClassNoResults: 'No matching BDPM/ATC class.',
+    pharmaClassMoleculesCount: '{count} FR INNs',
+    refreshPubMedAndAuditBtn: 'Refresh PubMed & AI Audit',
+    refreshingPubMedAndAuditBtn: 'Refreshing PubMed & AI Audit...',
+    testVolumeOnlyBtn: 'Test hit count only',
+    resetFromBlocksLink: 'Reset from blocks',
+    staleAuditPreservedBanner:
+      'Audit based on previous version — refresh AI audit to re-evaluate',
+    compliantChecksSummarySingle: '1 compliant check',
+    compliantChecksSummaryPlural: '{count} compliant checks',
+    editorialDetailsToggleLabel: 'View detailed findings ({count})',
+    editorialShortcutRemoveDescriptorBtn: 'Remove "{label}" from axis {axis}',
+    editorialSuggestedPharmaChip: '+ {label} ({count} INNs)',
+    attentionAutoPatchSectionLabel: 'Suggested technical adjustments',
+    attentionScreeningSectionLabel: 'Screening-stage watchpoints',
+    attentionInformativeSectionLabel: 'Methodological notes & traceability',
     copyQueryBtn: 'Copy Query',
     copiedLabel: 'Copied!',
     openOnPubMedBtn: 'Open in PubMed',
@@ -1506,7 +1617,6 @@ export const enDictionary: TranslationDictionary = {
     pharmaSnapshotTraceIntlBadge: 'ANSM/BDPM + WHO ATC · {month}',
     pharmaSnapshotStaleWarning: 'ANSM/BDPM snapshot is older than 90 days ({month}) — check recent approvals.',
     pharmaScopeHint: 'Injected as exact free-text [tiab] terms (no * truncation) inside the class OR block.',
-    applyEditedQueryBtn: 'Recalculate PubMed volume',
     pubmedCountStaleBadge: 'Count out of date',
     pubmedRecountingBeforeStep3: 'Recalculating PubMed...',
     pubmedRecountRequiredForStep3: 'PubMed volume could not be recalculated for the modified query. Recalculate the volume before proceeding to study screening.',

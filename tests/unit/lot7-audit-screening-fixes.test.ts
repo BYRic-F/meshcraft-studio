@@ -87,13 +87,14 @@ describe('Lot 7 — BUG-7 (convergence & audit IA), QUALITÉ-1 (littérature sec
       ).toBe(true);
     });
 
-    it('transmet isAiAuditStale et isPubMedQueryModified dans EquationOutput.tsx et expose le CTA Relancer l audit IA', () => {
+    it('transmet isAiAuditStale et isPubMedQueryModified dans EquationOutput.tsx et expose les CTAs unifiés de relance', () => {
       const source = readFileSync(
         resolve(process.cwd(), 'src/components/EquationOutput.tsx'),
         'utf-8'
       );
       expect(source).toMatch(/isAiAuditStale,\s+isPubMedQueryModified/);
-      expect(source).toContain('isAiAuditStale && !isPubMedQueryModified && onRunAiAudit');
+      expect(source).toContain("refinementCta.state === 'refresh_pubmed_and_audit'");
+      expect(source).toContain("refinementCta.state === 're_audit' && onRunAiAudit");
     });
   });
 

@@ -1,6 +1,7 @@
 import {
   ConceptGroup,
   PatchApplicationResult,
+  PatchOpPreviewMeta,
   QueryPatchOp,
   StructuredAxis,
   cloneInnExpansionMeta,
@@ -15,6 +16,7 @@ import {
 } from './meshDatabase';
 import {
   compileStructuredAxisRust,
+  type CompiledAxisOutputRust,
   type MeshDescriptorItem,
   type MeshDescriptorNodeRust
 } from './rustEngineService';
@@ -141,6 +143,7 @@ export interface IncrementalResolutionResult {
   resolvedAxes: StructuredAxis[];
   rolledBackGroupIds: string[];
   resolvedCount: number;
+  readonly mergedGroupLabels?: readonly string[];
 }
 
 export interface IncrementalResolutionWithMetadataResult extends IncrementalResolutionResult {
@@ -254,10 +257,10 @@ function normalizeMeshDescriptorLabelForComparison(raw: string): string {
     .toLowerCase();
 }
 
-function compileAxisDryRunPubmedClause(
+function compileAxisDryRunResult(
   axis: StructuredAxis,
   disableTruncation = false
-): string {
+): CompiledAxisOutputRust {
   const syntheticMeta = new Map<string, MeshDescriptorNodeRust>();
   let idx = 1;
   for (const group of axis.groups) {
@@ -288,7 +291,39 @@ function compileAxisDryRunPubmedClause(
     strategy: 'balanced',
     useTruncation: !disableTruncation,
     descriptorMetadata: syntheticMeta
-  }).pubmedClause;
+  });
+}
+
+function compileAxisDryRunPubmedClause(
+  axis: StructuredAxis,
+  disableTruncation = false
+): string {
+  return compileAxisDryRunResult(axis, disableTruncation).pubmedClause;
+}
+
+function extractActiveStemsFromTruncations(truncationsEmitted: readonly string[]): string[] {
+  const stems: string[] = [];
+  for (const raw of truncationsEmitted) {
+    const cleaned = raw
+      .replace(/\[[^\]]+\]/g, '')
+      .replace(/["*]/g, '')
+      .trim()
+      .toLowerCase();
+    if (cleaned.length >= 5 && !stems.includes(cleaned)) {
+      stems.push(cleaned);
+    }
+  }
+  return stems;
+}
+
+function isTermSubsumedByAxisTruncations(
+  rawTerm: string,
+  truncationsEmitted: readonly string[]
+): boolean {
+  const activeStems = extractActiveStemsFromTruncations(truncationsEmitted);
+  if (activeStems.length === 0) return false;
+  const words = rawTerm.trim().toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  return words.some((word) => activeStems.some((stem) => word.startsWith(stem)));
 }
 
 /**
@@ -325,6 +360,7 @@ export function applyQueryPatchTransaction(
   const appliedOps: QueryPatchOp[] = [];
   const rejectedOps: Array<{ op: QueryPatchOp; reason: string }> = [];
   const dirtyGroupIds = new Set<string>();
+  const opPreviewMeta: Record<number, PatchOpPreviewMeta> = {};
 
   const initialComparatorAxis = currentAxes.find((a) => a.picoType === 'C');
   const wasComparatorActive =
@@ -352,7 +388,71 @@ export function applyQueryPatchTransaction(
           ? op.broaderMeshRoot.trim()
           : undefined;
 
-      let targetAxis = nextAxes.find((a) => a.picoType === op.axis);
+      const existingAxis = nextAxes.find((a) => a.picoType === op.axis);
+      const existingAxisDryRun =
+        existingAxis &&
+        existingAxis.active &&
+        existingAxis.groups.some((g) => !g.excludedByCochraneDefault)
+          ? compileAxisDryRunResult(existingAxis, Boolean(options?.disableTruncation))
+          : null;
+
+      if (existingAxis && existingAxis.active) {
+        const cleanConceptLower = cleanConceptEn.toLowerCase();
+        const duplicateGroup = existingAxis.groups.find(
+          (g) =>
+            !g.excludedByCochraneDefault &&
+            g.conceptEn.trim().toLowerCase() === cleanConceptLower
+        );
+        if (duplicateGroup) {
+          const cleanBroaderLower = cleanBroaderRoot?.toLowerCase();
+          const hasNewBroaderRoot = Boolean(
+            cleanBroaderLower &&
+              cleanBroaderLower !== (duplicateGroup.broaderMeshRoot || '').trim().toLowerCase() &&
+              !duplicateGroup.meshDescriptors.some(
+                (d) => normalizeMeshDescriptorLabelForComparison(d) === cleanBroaderLower
+              )
+          );
+          const existingDupTerms = new Set<string>(
+            [
+              ...duplicateGroup.freeTermsEn,
+              ...(duplicateGroup.expandedInnTerms ?? []),
+              ...duplicateGroup.scrTerms
+            ]
+              .map((t) => t.trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const hasNovelNonSubsumedFreeTerm = filteredFreeTerms.some(
+            (t) =>
+              !existingDupTerms.has(t.toLowerCase()) &&
+              !(
+                existingAxisDryRun &&
+                isTermSubsumedByAxisTruncations(t, existingAxisDryRun.truncationsEmitted)
+              )
+          );
+
+          if (!hasNewBroaderRoot && !hasNovelNonSubsumedFreeTerm) {
+            rejectedOps.push({
+              op,
+              reason: `Opération sans effet (no-op) : le concept "${cleanConceptEn}" existe déjà sur l'axe "${op.axis}" sans nouvelle racine MeSH ni synonyme non subsumé.`
+            });
+            continue;
+          }
+        }
+      }
+
+      const freeTermsSubsumedInAxis = Boolean(
+        existingAxis &&
+          existingAxis.active &&
+          existingAxis.interGroupOperator === 'OR' &&
+          existingAxisDryRun &&
+          existingAxisDryRun.truncationsEmitted.length > 0 &&
+          filteredFreeTerms.length > 0 &&
+          filteredFreeTerms.every((t) =>
+            isTermSubsumedByAxisTruncations(t, existingAxisDryRun.truncationsEmitted)
+          )
+      );
+
+      let targetAxis = existingAxis;
       if (!targetAxis) {
         targetAxis = {
           picoType: op.axis,
@@ -381,12 +481,17 @@ export function applyQueryPatchTransaction(
 
       targetAxis.groups.push(newGroup);
       dirtyGroupIds.add(newId);
+      const opIdx = appliedOps.length;
       appliedOps.push({
         ...op,
         conceptEn: cleanConceptEn,
         broaderMeshRoot: cleanBroaderRoot ?? null,
         freeTermsEn: filteredFreeTerms
       });
+      opPreviewMeta[opIdx] = {
+        pendingNlmResolution: true,
+        ...(freeTermsSubsumedInAxis ? { freeTermsSubsumedInAxis: true } : {})
+      };
       continue;
     }
 
@@ -655,10 +760,14 @@ export function applyQueryPatchTransaction(
         broaderMeshRoot: cleanBroader
       };
       dirtyGroupIds.add(targetGroup.id);
+      const opIdx = appliedOps.length;
       appliedOps.push({
         ...op,
         broaderMeshRoot: cleanBroader
       });
+      opPreviewMeta[opIdx] = {
+        pendingNlmResolution: true
+      };
       continue;
     }
 
@@ -829,7 +938,8 @@ export function applyQueryPatchTransaction(
     nextAxes,
     appliedOps,
     rejectedOps,
-    dirtyGroupIds: Array.from(dirtyGroupIds)
+    dirtyGroupIds: Array.from(dirtyGroupIds),
+    ...(Object.keys(opPreviewMeta).length > 0 ? { opPreviewMeta } : {})
   };
 }
 
@@ -851,6 +961,7 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
   }
 
   const rolledBackGroupIds: string[] = [];
+  const mergedGroupLabels: string[] = [];
   const descriptorMetadataByAxis = new Map<
     'P' | 'I' | 'C' | 'O' | 'NOT',
     Map<string, MeshDescriptorItem>
@@ -985,6 +1096,16 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
       dirtySet
     );
 
+    const survivingGroupIds = new Set(postInvariantAxis.groups.map((g) => g.id));
+    for (const preGroup of resolvedGroups) {
+      if (!preGroup.excludedByCochraneDefault && !survivingGroupIds.has(preGroup.id)) {
+        const label = `[${axis.picoType}] ${preGroup.conceptEn || preGroup.labelFr}`;
+        if (!mergedGroupLabels.includes(label)) {
+          mergedGroupLabels.push(label);
+        }
+      }
+    }
+
     resolvedAxes.push(postInvariantAxis);
   }
 
@@ -992,6 +1113,7 @@ export async function resolveDirtyGroupsIncrementalWithMetadata(
     resolvedAxes,
     rolledBackGroupIds,
     resolvedCount,
+    ...(mergedGroupLabels.length > 0 ? { mergedGroupLabels } : {}),
     descriptorMetadataByAxis
   };
 }

@@ -190,6 +190,7 @@ export interface CompiledAxisInventory {
   readonly twTermsEmitted: readonly string[];
   readonly truncationsEmitted: readonly string[];
   readonly tiabTermsEmitted: readonly string[];
+  readonly prunedBySubsumption?: readonly string[];
 }
 
 export type QueryPatchOp =
@@ -236,6 +237,12 @@ export type QueryPatchOp =
 export interface QueryPatchProposal {
   rationaleFr: string;
   operations: QueryPatchOp[];
+  readonly droppedMalformedOps?: readonly string[];
+}
+
+export interface PatchOpPreviewMeta {
+  readonly pendingNlmResolution?: boolean;
+  readonly freeTermsSubsumedInAxis?: boolean;
 }
 
 export interface PatchApplicationResult {
@@ -243,6 +250,7 @@ export interface PatchApplicationResult {
   appliedOps: QueryPatchOp[];
   rejectedOps: Array<{ op: QueryPatchOp; reason: string }>;
   dirtyGroupIds: string[];
+  readonly opPreviewMeta?: Readonly<Record<number, PatchOpPreviewMeta>>;
 }
 
 const FRENCH_DIACRITICS_RE = /[àâäæçéèêëîïôöœùûüÿ]/i;

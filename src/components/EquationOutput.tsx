@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -17,16 +17,28 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  Pill
+  Pill,
+  Search
 } from 'lucide-react';
 import {
   buildQuerySyntax,
   buildEffectivePipelineSettings,
+  canShowDeactivateComparatorEditorialShortcut,
+  canShowDeactivateOutcomeEditorialShortcut,
+  isLikelyPharmaAxisBlock,
+  isMappedBlockActive,
   isPubMedCountStaleForResult,
   recompileBlockMutation,
   addEntryTermToBlock,
   removeEntryTermFromBlock,
+  toggleBlockActiveState,
   toggleDescriptorOptionOnBlock,
+  addPharmaClassToBlock,
+  getGenericPlaceholderDescriptorIds,
+  removeDescriptorOrGroupFromBlock,
+  resolveVerifiedRemovableConcepts,
+  shouldShowAddPharmaClassShortcut,
+  toggleDescriptorQualifierOnBlock,
   getActivePharmaExpansionForClass,
   getSiblingCoveredInnTermsForClass,
   updateBlockPharmaExpansion,
@@ -52,19 +64,62 @@ import {
   isPubMedGetUrlTooLong,
   lookupExcludedSuperclassesForDescriptors,
   lookupPharmaClassesForBlock,
+  resolveVerifiedPharmaHintsAsync,
+  searchPharmaClasses,
   type ExcludedPharmaSuperclassInfo,
   type PharmaClassLookupResult
 } from '../services/pharmaExpansionService';
-import { AuditRefinementResult, isPassiveComparatorConcept } from '../services/localAiService';
+import {
+  AuditRefinementResult,
+  inferDeterministicAxisQualification,
+  isPassiveComparatorConcept
+} from '../services/localAiService';
 import {
   auditMultiBaseTranslationDeterministic,
+  partitionAuditObservations,
+  resolveEffectiveDescriptorQualifiers,
+  resolveRefinementCtaState,
   shouldDisplayStrategyConverged,
-  type MeshDescriptorItem
+  type MeshDescriptorItem,
+  type StructuredAuditRecommendation,
+  type SuggestedDeactivatableAxis,
+  type SuggestedRemovableConcept
 } from '../services/rustEngineService';
 import { parseBenchmarkPmids, evaluateBenchmarkCoverage, BenchmarkCoverageResult } from '../services/rayyanAndMatrixService';
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from '../services/prosperoService';
 import ProsperoPrepPanel from './ProsperoPrepPanel';
 import { useTranslation } from '../i18n';
+
+const PRIORITY_MESH_QUALIFIERS: readonly string[] = [
+  'chemically induced',
+  'adverse effects',
+  'drug therapy',
+  'therapeutic use',
+  'etiology',
+  'toxicity',
+  'prevention and control',
+  'therapy',
+  'diagnosis',
+  'epidemiology',
+  'mortality',
+  'pharmacology'
+];
+
+function sortSubheadingsClinically(subheadings: readonly string[]): string[] {
+  const unique = Array.from(
+    new Set(subheadings.map((s) => s.trim().toLowerCase()).filter(Boolean))
+  );
+  const priorityMap = new Map<string, number>();
+  PRIORITY_MESH_QUALIFIERS.forEach((sh, idx) => priorityMap.set(sh, idx));
+  return unique.sort((a, b) => {
+    const pa = priorityMap.get(a);
+    const pb = priorityMap.get(b);
+    if (pa !== undefined && pb !== undefined) return pa - pb;
+    if (pa !== undefined) return -1;
+    if (pb !== undefined) return 1;
+    return a.localeCompare(b);
+  });
+}
 
 export interface QuerySyncPayload {
   readonly mappedBlocks?: MappedBlock[];
@@ -96,6 +151,10 @@ export interface EquationOutputProps {
       readonly pressAlertCount?: number;
       readonly observations: readonly AuditObservationEntry[];
       readonly recommendations: readonly string[];
+      readonly structuredRecommendations?: readonly StructuredAuditRecommendation[];
+      readonly suggestedPharmaClassHints?: readonly string[];
+      readonly suggestedRemovableConcepts?: readonly SuggestedRemovableConcept[];
+      readonly suggestedAxesToTest?: readonly SuggestedDeactivatableAxis[];
       readonly pressBreakdown?: readonly PressCriterionScore[];
       readonly evaluatorModel?: string;
     };
@@ -111,6 +170,7 @@ export interface EquationOutputProps {
   readonly isPatchStabilized?: boolean;
   readonly refinementCount?: number;
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
+  readonly onRefreshPubMedAndAudit?: (newQuery?: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
   readonly onSyncBlocksAndQueries?: (payload: {
     readonly mappedBlocks: MappedBlock[];
@@ -119,6 +179,7 @@ export interface EquationOutputProps {
     readonly cochraneQuery: string;
     readonly compiledInventory?: CompiledAxisInventory[];
   }) => void;
+  readonly onToggleAxisActive?: (picoType: MappedBlock['picoType'], nextActive: boolean) => void;
   readonly isUpdatingQuery?: boolean;
   readonly isPubMedCountStale?: boolean;
   readonly onRunAiAudit?: () => void | Promise<void>;
@@ -144,8 +205,10 @@ export default function EquationOutput({
   isPatchStabilized = false,
   refinementCount = 0,
   onUpdatePubMedQuery,
+  onRefreshPubMedAndAudit,
   onUpdateSecondaryQuery,
   onSyncBlocksAndQueries,
+  onToggleAxisActive,
   isUpdatingQuery,
   isPubMedCountStale,
   onRunAiAudit,
@@ -189,6 +252,23 @@ export default function EquationOutput({
     Record<string, boolean>
   >({});
   const [customInnInputs, setCustomInnInputs] = useState<Record<string, string>>({});
+  const [openQualifierPickerKey, setOpenQualifierPickerKey] = useState<string | null>(null);
+  const [openPharmaClassPickerByBlock, setOpenPharmaClassPickerByBlock] = useState<
+    Record<number, boolean>
+  >({});
+  const [pharmaClassQueryByBlock, setPharmaClassQueryByBlock] = useState<Record<number, string>>(
+    {}
+  );
+  const [pharmaClassResultsByBlock, setPharmaClassResultsByBlock] = useState<
+    Record<number, readonly PharmaClassLookupResult[]>
+  >({});
+  const [replaceGenericByBlock, setReplaceGenericByBlock] = useState<Record<number, boolean>>({});
+  const [verifiedSuggestedPharmaClasses, setVerifiedSuggestedPharmaClasses] = useState<
+    readonly PharmaClassLookupResult[]
+  >([]);
+  const blockRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const pharmaSearchInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const pharmaSearchSeqRef = useRef<Record<number, number>>({});
 
   if (resultData !== syncedResultData) {
     const blocksChanged = resultData?.mappedBlocks !== syncedResultData?.mappedBlocks;
@@ -216,6 +296,11 @@ export default function EquationOutput({
     }
     if (isExternalBlocksChange) {
       setExpandedSynonymsByBlock({});
+      setOpenQualifierPickerKey(null);
+      setOpenPharmaClassPickerByBlock({});
+      setPharmaClassQueryByBlock({});
+      setPharmaClassResultsByBlock({});
+      setReplaceGenericByBlock({});
     }
   }
 
@@ -327,6 +412,96 @@ export default function EquationOutput({
       idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b
     );
     commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleRemoveDescriptor = (blockIdx: number, desc: MeshDescriptorItem) => {
+    const block = editableBlocks[blockIdx];
+    if (!block) return;
+    const result = removeDescriptorOrGroupFromBlock(block, desc.meshId || desc.descriptor);
+    if (!result.removed) return;
+    setOpenQualifierPickerKey(null);
+    const updatedBlocks = editableBlocks.map((b, idx) => (idx === blockIdx ? result.block : b));
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleToggleQualifier = (
+    blockIdx: number,
+    desc: MeshDescriptorItem,
+    qualifier: string
+  ) => {
+    const updatedBlocks = editableBlocks.map((b, idx) =>
+      idx === blockIdx
+        ? toggleDescriptorQualifierOnBlock(b, desc.meshId || desc.descriptor, qualifier)
+        : b
+    );
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleTogglePharmaClassPicker = (blockIdx: number) => {
+    const nextOpen = !openPharmaClassPickerByBlock[blockIdx];
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [blockIdx]: nextOpen }));
+    if (nextOpen) {
+      setTimeout(() => {
+        pharmaSearchInputRefs.current[blockIdx]?.focus();
+      }, 40);
+    }
+  };
+
+  const handlePharmaClassSearchChange = (blockIdx: number, query: string) => {
+    setPharmaClassQueryByBlock((prev) => ({ ...prev, [blockIdx]: query }));
+    const nextSeq = (pharmaSearchSeqRef.current[blockIdx] || 0) + 1;
+    pharmaSearchSeqRef.current[blockIdx] = nextSeq;
+    if (query.trim().length < 2) {
+      setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: [] }));
+      return;
+    }
+    void searchPharmaClasses(query, 12).then((results) => {
+      if (pharmaSearchSeqRef.current[blockIdx] === nextSeq) {
+        setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: results }));
+      }
+    });
+  };
+
+  const handleSelectPharmaClassToAdd = (blockIdx: number, cls: PharmaClassLookupResult) => {
+    const block = editableBlocks[blockIdx];
+    if (!block) return;
+    const genericIds = getGenericPlaceholderDescriptorIds(block);
+    const shouldReplaceGeneric = replaceGenericByBlock[blockIdx] ?? true;
+    const nextBlock = addPharmaClassToBlock(
+      block,
+      cls,
+      shouldReplaceGeneric && genericIds.length > 0
+        ? { replaceGenericDescriptorIds: genericIds }
+        : undefined
+    );
+    const updatedBlocks = editableBlocks.map((b, idx) => (idx === blockIdx ? nextBlock : b));
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [blockIdx]: false }));
+    setPharmaClassQueryByBlock((prev) => ({ ...prev, [blockIdx]: '' }));
+    setPharmaClassResultsByBlock((prev) => ({ ...prev, [blockIdx]: [] }));
+    setOpenPharmaDrawers((prev) => ({ ...prev, [`${blockIdx}-${cls.meshUi}`]: true }));
+    commitLocalBlockMutation(updatedBlocks);
+  };
+
+  const handleOpenPharmaClassPickerFromEditorial = () => {
+    const targetIdx = editableBlocks.findIndex(
+      (b) => b.picoType === 'I' && isMappedBlockActive(b)
+    );
+    if (targetIdx < 0) return;
+    setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [targetIdx]: true }));
+    blockRefs.current['I']?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => {
+      pharmaSearchInputRefs.current[targetIdx]?.focus();
+    }, 100);
+  };
+
+  const handleToggleAxisActive = (picoType: MappedBlock['picoType'], nextActive: boolean) => {
+    if (onToggleAxisActive) {
+      onToggleAxisActive(picoType, nextActive);
+      return;
+    }
+    const toggled = toggleBlockActiveState(editableBlocks, picoType, nextActive);
+    if (!toggled.changed) return;
+    commitLocalBlockMutation(toggled.blocks);
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
@@ -573,21 +748,8 @@ export default function EquationOutput({
     }
   };
 
-  const handleRebuildFromBlocks = async () => {
-    setStatusBanner(null);
-    const effectiveSettings = buildEffectivePipelineSettings(settings);
-    const rebuilt = buildQuerySyntax(editableBlocks, effectiveSettings);
-    setCustomPubMedQuery(rebuilt.pubmedQuery);
-    setCustomEmbaseQuery(rebuilt.embaseQuery);
-    setCustomCochraneQuery(rebuilt.cochraneQuery);
-    if (onUpdatePubMedQuery) {
-      await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
-        mappedBlocks: editableBlocks,
-        embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery,
-        compiledInventory: rebuilt.compiledInventory
-      });
-    }
+  const handleResetQueryFromBlocks = () => {
+    commitLocalBlockMutation(editableBlocks);
   };
 
   const handleRefineFromAudit = async () => {
@@ -659,6 +821,138 @@ export default function EquationOutput({
     isAiAuditStale,
     isPubMedQueryModified
   });
+  const refinementCta = resolveRefinementCtaState({
+    computedPressStatus,
+    isStrategyConverged,
+    isPatchStabilized: Boolean(isPatchStabilized),
+    isAiAuditStale: Boolean(isAiAuditStale),
+    isPubMedQueryModified,
+    refinementCount,
+    hitCount,
+    pubmedError,
+    observations: rawObservations,
+    structuredRecommendations: resultData?.critiqueReport?.structuredRecommendations
+  });
+  const critiqueObservationsProp = resultData?.critiqueReport?.observations;
+  const critiqueStructuredRecsProp = resultData?.critiqueReport?.structuredRecommendations;
+  const critiqueSuggestedPharmaHintsProp = resultData?.critiqueReport?.suggestedPharmaClassHints;
+  const critiqueSuggestedRemovableProp = resultData?.critiqueReport?.suggestedRemovableConcepts;
+  const critiqueSuggestedAxesToTestProp = resultData?.critiqueReport?.suggestedAxesToTest;
+
+  const partitionedObservations = useMemo(
+    () => partitionAuditObservations(critiqueObservationsProp),
+    [critiqueObservationsProp]
+  );
+
+  const editorialRecommendations = useMemo(() => {
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const rec of critiqueStructuredRecsProp ?? []) {
+      if (rec.resolutionOwner === 'user_editorial_decision' && rec.text.trim()) {
+        const key = rec.text.trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push(rec.text.trim());
+        }
+      }
+    }
+    return items;
+  }, [critiqueStructuredRecsProp]);
+
+  const editorialObservationTexts = useMemo(() => {
+    const recKeys = new Set(editorialRecommendations.map((r) => r.trim().toLowerCase()));
+    const seen = new Set<string>();
+    const items: string[] = [];
+    for (const obs of partitionedObservations.editorialDecisions) {
+      const clean = obs.text.trim();
+      const key = clean.toLowerCase();
+      if (clean && !recKeys.has(key) && !seen.has(key)) {
+        seen.add(key);
+        items.push(clean);
+      }
+    }
+    return items;
+  }, [partitionedObservations.editorialDecisions, editorialRecommendations]);
+
+  const editorialDecisionItems = useMemo(
+    () => [...editorialRecommendations, ...editorialObservationTexts],
+    [editorialRecommendations, editorialObservationTexts]
+  );
+
+  const showDisableOutcomeShortcut = useMemo(
+    () =>
+      canShowDeactivateOutcomeEditorialShortcut({
+        blocks: editableBlocks,
+        editorialDecisionTexts: editorialDecisionItems,
+        suggestedAxesToTest: critiqueSuggestedAxesToTestProp
+      }),
+    [editableBlocks, editorialDecisionItems, critiqueSuggestedAxesToTestProp]
+  );
+  const showDisableComparatorShortcut = useMemo(
+    () =>
+      canShowDeactivateComparatorEditorialShortcut({
+        blocks: editableBlocks,
+        editorialDecisionTexts: editorialDecisionItems,
+        suggestedAxesToTest: critiqueSuggestedAxesToTestProp
+      }),
+    [editableBlocks, editorialDecisionItems, critiqueSuggestedAxesToTestProp]
+  );
+  const activePositiveBlockCount = editableBlocks.filter(
+    (b) => b.picoType !== 'NOT' && isMappedBlockActive(b)
+  ).length;
+  const activeIBlockIdx = editableBlocks.findIndex(
+    (b) => b.picoType === 'I' && isMappedBlockActive(b)
+  );
+  const activeIBlock = activeIBlockIdx >= 0 ? editableBlocks[activeIBlockIdx] : undefined;
+
+  const verifiedRemovableConcepts = useMemo(
+    () => resolveVerifiedRemovableConcepts(editableBlocks, critiqueSuggestedRemovableProp, 3),
+    [editableBlocks, critiqueSuggestedRemovableProp]
+  );
+
+  useEffect(() => {
+    if (!critiqueSuggestedPharmaHintsProp || critiqueSuggestedPharmaHintsProp.length === 0 || !activeIBlock) {
+      return;
+    }
+    let cancelled = false;
+    void resolveVerifiedPharmaHintsAsync(critiqueSuggestedPharmaHintsProp, activeIBlock, 5).then(
+      (resolved) => {
+        if (!cancelled) {
+          setVerifiedSuggestedPharmaClasses(resolved);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [critiqueSuggestedPharmaHintsProp, activeIBlock]);
+
+  const effectiveVerifiedPharmaSuggestions =
+    critiqueSuggestedPharmaHintsProp && critiqueSuggestedPharmaHintsProp.length > 0 && activeIBlock
+      ? verifiedSuggestedPharmaClasses
+      : [];
+
+  const showAddPharmaClassShortcut = shouldShowAddPharmaClassShortcut({
+    activeIBlock,
+    verifiedPharmaHintsCount: effectiveVerifiedPharmaSuggestions.length,
+    excludedSuperclassesCount:
+      activeIBlockIdx >= 0
+        ? (effectiveExcludedSuperclassesByBlock[activeIBlockIdx]?.length ?? 0)
+        : 0,
+    pharmaMatchesCount:
+      activeIBlockIdx >= 0 ? (effectivePharmaMatchesByBlock[activeIBlockIdx]?.length ?? 0) : 0,
+    editorialDecisionTexts: editorialDecisionItems
+  });
+
+  const compiledFromBlocksPubMed = useMemo(
+    () =>
+      buildQuerySyntax(editableBlocks, buildEffectivePipelineSettings(settings)).pubmedQuery.trim(),
+    [editableBlocks, settings]
+  );
+  const isManualTextareaDivergent =
+    activeDbTab === 'pubmed' &&
+    customPubMedQuery.trim().length > 0 &&
+    customPubMedQuery.trim() !== compiledFromBlocksPubMed;
 
   return (
     <section className="space-y-6">
@@ -690,29 +984,9 @@ export default function EquationOutput({
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
               <span>{t.step2.pubmedHitsLabel}</span>
               {!pubmedError && isPubMedQueryModified && (
-                <>
-                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
-                    {t.step2.pubmedCountStaleBadge}
-                  </span>
-                  {onUpdatePubMedQuery && (
-                    <button
-                      type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-                      onClick={() => {
-                        void onUpdatePubMedQuery(customPubMedQuery, {
-                          mappedBlocks: editableBlocks,
-                          embaseQuery: customEmbaseQuery,
-                          cochraneQuery: customCochraneQuery,
-                          compiledInventory: resultData.compiledInventory
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 text-[10px] font-semibold cursor-pointer transition-colors"
-                    >
-                      <RefreshCw className={`w-2.5 h-2.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                      <span>{t.step2.applyEditedQueryBtn}</span>
-                    </button>
-                  )}
-                </>
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                  {t.step2.pubmedCountStaleBadge}
+                </span>
               )}
             </div>
             <div className={`text-lg font-bold font-mono ${pubmedError ? 'text-rose-700' : 'text-slate-900'}`}>
@@ -807,40 +1081,75 @@ export default function EquationOutput({
             <h2 className="text-sm font-bold text-slate-900">
               {t.step2.meshColumnTitle}
             </h2>
-            <button
-              type="button"
-              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
-              onClick={handleRebuildFromBlocks}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-700 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-              <span>{t.step2.rebuildQueryBtn}</span>
-            </button>
           </div>
 
           <div className="space-y-3">
             {editableBlocks.map((block, bIdx) => {
               const isNot = block.picoType === 'NOT';
+              const blockActive = isMappedBlockActive(block);
+              const isLastPositiveActive = blockActive && !isNot && activePositiveBlockCount <= 1;
               return (
                 <div
                   key={`${block.picoType}-${bIdx}`}
-                  className={`p-3.5 rounded-xl border space-y-2.5 ${
-                    isNot ? 'bg-rose-50/30 border-rose-200' : 'bg-slate-50/60 border-slate-200'
+                  ref={(el) => {
+                    blockRefs.current[block.picoType] = el;
+                  }}
+                  className={`p-3.5 rounded-xl border space-y-2.5 transition-opacity ${
+                    !blockActive
+                      ? 'bg-slate-50/40 border-slate-200/80 opacity-60'
+                      : isNot
+                        ? 'bg-rose-50/30 border-rose-200'
+                        : 'bg-slate-50/60 border-slate-200'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0">
                       <span
                         className={`px-2 py-0.5 rounded text-xs font-bold font-mono shrink-0 ${
-                          isNot ? 'bg-rose-100 text-rose-700' : 'bg-indigo-100 text-indigo-800'
+                          !blockActive
+                            ? 'bg-slate-200 text-slate-600'
+                            : isNot
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-indigo-100 text-indigo-800'
                         }`}
                       >
                         {block.picoType}
                       </span>
-                      <span className="text-xs font-semibold text-slate-800 whitespace-normal break-words leading-relaxed">
-                        {block.originalText}
-                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <span className="block text-xs font-semibold text-slate-800 whitespace-normal break-words leading-relaxed">
+                          {block.originalText}
+                        </span>
+                        {!blockActive && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold">
+                            {t.step2.axisExcludedFromQueryBadge}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={blockActive}
+                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isLastPositiveActive)}
+                      title={isLastPositiveActive ? t.step2.axisCannotDisableLastTooltip : undefined}
+                      onClick={() => handleToggleAxisActive(block.picoType, !blockActive)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors shrink-0 ${
+                        isLastPositiveActive
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700 opacity-60 cursor-not-allowed'
+                          : blockActive
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100/70 cursor-pointer'
+                            : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          blockActive ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {blockActive ? t.step2.axisActiveLabel : t.step2.axisDisabledLabel}
+                      </span>
+                    </button>
                   </div>
 
                   {/* Descripteurs officiels NLM Dxxxxxx ou Texte libre [tiab] */}
@@ -850,57 +1159,183 @@ export default function EquationOutput({
                         desc.meshId === 'Concept-Libre' ||
                         desc.meshId === 'Custom' ||
                         desc.meshId.startsWith('Concept-');
+                      const canRemoveDesc = removeDescriptorOrGroupFromBlock(
+                        block,
+                        desc.meshId || desc.descriptor
+                      ).removed;
+                      const allowedSubheadings = desc.allowedSubheadings || [];
+                      const showQualifierControls =
+                        !isNot && !isFreeTextConcept && allowedSubheadings.length > 0;
+                      const deterministicImplied = showQualifierControls
+                        ? inferDeterministicAxisQualification(
+                            block.picoType,
+                            block.originalText || block.descriptor
+                          ).impliedSubheadings
+                        : [];
+                      const blockImpliedSubheadings = showQualifierControls
+                        ? Array.from(
+                            new Set([...(block.impliedSubheadings || []), ...deterministicImplied])
+                          )
+                        : [];
+                      const activeQualifiers = showQualifierControls
+                        ? resolveEffectiveDescriptorQualifiers(
+                            desc,
+                            block.selectedQualifiers || [],
+                            blockImpliedSubheadings
+                          )
+                        : [];
+                      const qualifierPickerKey = `${bIdx}-${dIdx}`;
+                      const isQualifierPickerOpen = openQualifierPickerKey === qualifierPickerKey;
 
                       return (
                         <div
                           key={`${desc.meshId}-${dIdx}`}
-                          className="p-2 rounded-lg bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2"
+                          className="p-2 rounded-lg bg-white border border-slate-200 space-y-1.5"
                         >
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            {isFreeTextConcept ? (
-                              <>
-                                <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">
-                                  {t.step2.freeTextConceptBadge}
-                                </span>
-                                <span className="text-xs font-bold text-slate-900 font-mono break-words">
-                                  "{desc.descriptor}"[tiab]
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold shrink-0">
-                                  {desc.meshId}
-                                </span>
-                                <span className="text-xs font-bold text-slate-900 font-mono break-words">
-                                  "{desc.descriptor}"[Mesh]
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          {!isFreeTextConcept && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              {isFreeTextConcept ? (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">
+                                    {t.step2.freeTextConceptBadge}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900 font-mono break-words">
+                                    "{desc.descriptor}"[tiab]
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold shrink-0">
+                                    {desc.meshId}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900 font-mono break-words">
+                                    "{desc.descriptor}"[Mesh]
+                                  </span>
+                                </>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5">
+                              {!isFreeTextConcept && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleDescriptorOption(bIdx, dIdx, 'noExp')}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                      desc.noExp
+                                        ? 'bg-amber-50 border-amber-400 text-amber-800'
+                                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    :NoExp
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleDescriptorOption(bIdx, dIdx, 'isMajor')}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                      desc.isMajor
+                                        ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    [Majr]
+                                  </button>
+                                  {showQualifierControls && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOpenQualifierPickerKey(
+                                          isQualifierPickerOpen ? null : qualifierPickerKey
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                        isQualifierPickerOpen || activeQualifiers.length > 0
+                                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {t.step2.addQualifierBtn}
+                                    </button>
+                                  )}
+                                </>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => toggleDescriptorOption(bIdx, dIdx, 'noExp')}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                                  desc.noExp
-                                    ? 'bg-amber-50 border-amber-400 text-amber-800'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                                disabled={!canRemoveDesc || Boolean(isUpdatingQuery || isRefiningAudit)}
+                                title={
+                                  canRemoveDesc
+                                    ? t.step2.removeDescriptorTooltip
+                                    : t.step2.cannotRemoveLastDescriptorTooltip
+                                }
+                                aria-label={
+                                  canRemoveDesc
+                                    ? t.step2.removeDescriptorTooltip
+                                    : t.step2.cannotRemoveLastDescriptorTooltip
+                                }
+                                onClick={() => handleRemoveDescriptor(bIdx, desc)}
+                                className={`p-1 rounded border transition-colors ${
+                                  !canRemoveDesc || isUpdatingQuery || isRefiningAudit
+                                    ? 'border-slate-100 text-slate-300 cursor-not-allowed'
+                                    : 'border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 cursor-pointer'
                                 }`}
                               >
-                                :NoExp
+                                <X className="w-3 h-3" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleDescriptorOption(bIdx, dIdx, 'isMajor')}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                                  desc.isMajor
-                                    ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
-                                }`}
-                              >
-                                [Majr]
-                              </button>
+                            </div>
+                          </div>
+
+                          {showQualifierControls && activeQualifiers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {activeQualifiers.map((sh) => (
+                                <span
+                                  key={sh}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-mono text-emerald-800"
+                                >
+                                  <span>/{sh}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleQualifier(bIdx, desc, sh)}
+                                    className="text-emerald-600 hover:text-rose-600 cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {showQualifierControls && isQualifierPickerOpen && (
+                            <div className="p-2 rounded-md bg-slate-50 border border-slate-200 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-semibold text-slate-600">
+                                  {t.step2.qualifiersPickerTitle}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenQualifierPickerKey(null)}
+                                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                                {sortSubheadingsClinically(allowedSubheadings).map((sh) => {
+                                  const isActive = activeQualifiers.includes(sh);
+                                  return (
+                                    <button
+                                      key={sh}
+                                      type="button"
+                                      onClick={() => handleToggleQualifier(bIdx, desc, sh)}
+                                      className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                                        isActive
+                                          ? 'bg-emerald-600 border-emerald-600 text-white font-semibold'
+                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      /{sh}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1282,6 +1717,143 @@ export default function EquationOutput({
                       </div>
                     )}
 
+                  {/* Sélecteur local bilingue de classes thérapeutiques BDPM/ATC (mis en avant uniquement si axe pharmacologique ou tiroir/picker ouvert) */}
+                  {(block.picoType === 'I' || block.picoType === 'C') && (() => {
+                    const isPickerOpen = Boolean(openPharmaClassPickerByBlock[bIdx]);
+                    const hasOpenPharmaContext =
+                      isLikelyPharmaAxisBlock(block) ||
+                      (effectivePharmaMatchesByBlock[bIdx]?.length ?? 0) > 0 ||
+                      (effectiveExcludedSuperclassesByBlock[bIdx]?.length ?? 0) > 0;
+                    if (!hasOpenPharmaContext && !isPickerOpen) {
+                      return null;
+                    }
+                    const searchQuery = pharmaClassQueryByBlock[bIdx] || '';
+                    const searchResults = pharmaClassResultsByBlock[bIdx] || [];
+                    const genericIds = getGenericPlaceholderDescriptorIds(block);
+                    const genericDescriptorLabel =
+                      genericIds.length > 0
+                        ? (block.descriptors || []).find((d) => genericIds.includes(d.meshId))
+                            ?.descriptor || genericIds[0]
+                        : '';
+                    const shouldReplaceGeneric = replaceGenericByBlock[bIdx] ?? true;
+
+                    return (
+                      <div className="pt-1 space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => handleTogglePharmaClassPicker(bIdx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-800 text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          <Pill className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>{t.step2.addPharmaClassBtn}</span>
+                        </button>
+
+                        {isPickerOpen && (
+                          <div className="p-2.5 rounded-lg border border-indigo-200 bg-white space-y-2 shadow-2xs">
+                            <div className="flex items-center gap-1.5">
+                              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <input
+                                ref={(el) => {
+                                  pharmaSearchInputRefs.current[bIdx] = el;
+                                }}
+                                type="text"
+                                value={searchQuery}
+                                onChange={(e) =>
+                                  handlePharmaClassSearchChange(bIdx, e.target.value)
+                                }
+                                placeholder={t.step2.pharmaClassSearchPlaceholder}
+                                className="flex-1 rounded-md border border-slate-200 bg-slate-50/60 focus:bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenPharmaClassPickerByBlock((prev) => ({
+                                    ...prev,
+                                    [bIdx]: false
+                                  }))
+                                }
+                                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            {genericIds.length > 0 && (
+                              <label className="flex items-start gap-1.5 text-[11px] text-amber-900 bg-amber-50/70 border border-amber-200 rounded-md px-2 py-1.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={shouldReplaceGeneric}
+                                  onChange={(e) =>
+                                    setReplaceGenericByBlock((prev) => ({
+                                      ...prev,
+                                      [bIdx]: e.target.checked
+                                    }))
+                                  }
+                                  className="mt-0.5 rounded border-amber-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                />
+                                <span>
+                                  {t.step2.pharmaClassReplaceGenericLabel.replace(
+                                    '{label}',
+                                    genericDescriptorLabel
+                                  )}
+                                </span>
+                              </label>
+                            )}
+
+                            {searchQuery.trim().length >= 2 && (
+                              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-md border border-slate-200">
+                                {searchResults.length === 0 ? (
+                                  <div className="px-2.5 py-2 text-[11px] text-slate-500">
+                                    {t.step2.pharmaClassNoResults}
+                                  </div>
+                                ) : (
+                                  searchResults.map((cls) => {
+                                    const primaryLabel = cls.labelFr || cls.meshLabel;
+                                    const showSecondaryMeshLabel =
+                                      Boolean(cls.labelFr) &&
+                                      cls.labelFr!.toLowerCase() !== cls.meshLabel.toLowerCase();
+                                    const codeBadge = cls.atcCodes[0] || cls.meshUi;
+                                    return (
+                                      <button
+                                        key={cls.meshUi}
+                                        type="button"
+                                        onClick={() => handleSelectPharmaClassToAdd(bIdx, cls)}
+                                        className="w-full px-2.5 py-1.5 text-left hover:bg-indigo-50/60 transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-semibold text-slate-800 break-words">
+                                            {primaryLabel}
+                                          </div>
+                                          {showSecondaryMeshLabel && (
+                                            <div className="text-[10px] font-mono text-slate-500 break-words">
+                                              {cls.meshLabel}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                                          <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-600">
+                                            {codeBadge}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700">
+                                            {t.step2.pharmaClassMoleculesCount.replace(
+                                              '{count}',
+                                              String(cls.molecules.length)
+                                            )}
+                                          </span>
+                                        </div>
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Synonymes [TiAb] */}
                   {(() => {
                     const allTerms = block.entryTerms || [];
@@ -1399,6 +1971,25 @@ export default function EquationOutput({
                         </div>
                       );
                     })()}
+
+                  {/* Lien discret en bas de carte pour les axes I/C non pharmacologiques (comparaisons mixtes) */}
+                  {(block.picoType === 'I' || block.picoType === 'C') &&
+                    !openPharmaClassPickerByBlock[bIdx] &&
+                    !isLikelyPharmaAxisBlock(block) &&
+                    (effectivePharmaMatchesByBlock[bIdx]?.length ?? 0) === 0 &&
+                    (effectiveExcludedSuperclassesByBlock[bIdx]?.length ?? 0) === 0 && (
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => handleTogglePharmaClassPicker(bIdx)}
+                          className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <Pill className="w-3 h-3 shrink-0" />
+                          <span>{t.step2.addPharmaClassBtn}</span>
+                        </button>
+                      </div>
+                    )}
                 </div>
               );
             })}
@@ -1508,30 +2099,45 @@ export default function EquationOutput({
             </div>
 
             {/* Zone d'édition de l'équation avec police monospace haute lisibilité et hauteur adaptative */}
-            <textarea
-              rows={Math.max(8, Math.min(24, currentQueryText.split('\n').length + 3))}
-              value={currentQueryText}
-              onChange={e => {
-                const nextVal = e.target.value;
-                if (activeDbTab === 'pubmed') {
-                  setCustomPubMedQuery(nextVal);
-                  onSyncBlocksAndQueries?.({
-                    mappedBlocks: editableBlocks,
-                    pubmedQuery: nextVal,
-                    embaseQuery: customEmbaseQuery,
-                    cochraneQuery: customCochraneQuery,
-                    compiledInventory: resultData.compiledInventory
-                  });
-                } else if (activeDbTab === 'embase') {
-                  setCustomEmbaseQuery(nextVal);
-                  onUpdateSecondaryQuery?.('embase', nextVal);
-                } else {
-                  setCustomCochraneQuery(nextVal);
-                  onUpdateSecondaryQuery?.('cochrane', nextVal);
-                }
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
-            />
+            <div className="space-y-1.5">
+              {isManualTextareaDivergent && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                    onClick={handleResetQueryFromBlocks}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{t.step2.resetFromBlocksLink}</span>
+                  </button>
+                </div>
+              )}
+              <textarea
+                rows={Math.max(8, Math.min(24, currentQueryText.split('\n').length + 3))}
+                value={currentQueryText}
+                onChange={e => {
+                  const nextVal = e.target.value;
+                  if (activeDbTab === 'pubmed') {
+                    setCustomPubMedQuery(nextVal);
+                    onSyncBlocksAndQueries?.({
+                      mappedBlocks: editableBlocks,
+                      pubmedQuery: nextVal,
+                      embaseQuery: customEmbaseQuery,
+                      cochraneQuery: customCochraneQuery,
+                      compiledInventory: resultData.compiledInventory
+                    });
+                  } else if (activeDbTab === 'embase') {
+                    setCustomEmbaseQuery(nextVal);
+                    onUpdateSecondaryQuery?.('embase', nextVal);
+                  } else {
+                    setCustomCochraneQuery(nextVal);
+                    onUpdateSecondaryQuery?.('cochrane', nextVal);
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+              />
+            </div>
 
             {activeDbTab === 'pubmed' && isPubMedUrlTooLong && (
               <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
@@ -1593,16 +2199,46 @@ export default function EquationOutput({
             )}
 
             {(onPreviewAuditRefinement ||
-              (isAiAuditStale && !isPubMedQueryModified && onRunAiAudit) ||
-              (activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery)) && (
+              refinementCta.state === 'refresh_pubmed_and_audit' ||
+              (refinementCta.state === 're_audit' && onRunAiAudit)) && (
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  {onPreviewAuditRefinement && isStrategyConverged ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>{t.step2.strategyConvergedBadge}</span>
-                    </span>
-                  ) : isAiAuditStale && !isPubMedQueryModified && onRunAiAudit ? (
+                  {refinementCta.state === 'refresh_pubmed_and_audit' ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(
+                        customPubMedQuery.trim().length === 0 ||
+                          isRunningAiAudit ||
+                          isUpdatingQuery ||
+                          isRefiningAudit
+                      )}
+                      onClick={() => {
+                        const syncPayload: QuerySyncPayload = {
+                          mappedBlocks: editableBlocks,
+                          embaseQuery: customEmbaseQuery,
+                          cochraneQuery: customCochraneQuery,
+                          compiledInventory: resultData.compiledInventory
+                        };
+                        if (onRefreshPubMedAndAudit) {
+                          void onRefreshPubMedAndAudit(customPubMedQuery, syncPayload);
+                        } else if (onUpdatePubMedQuery) {
+                          void onUpdatePubMedQuery(customPubMedQuery, syncPayload);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          isUpdatingQuery || isRunningAiAudit ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {isUpdatingQuery || isRunningAiAudit
+                          ? t.step2.refreshingPubMedAndAuditBtn
+                          : t.step2.refreshPubMedAndAuditBtn}
+                      </span>
+                    </button>
+                  ) : refinementCta.state === 're_audit' && onRunAiAudit ? (
                     <button
                       type="button"
                       disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
@@ -1612,7 +2248,17 @@ export default function EquationOutput({
                       <RefreshCw className={`w-3.5 h-3.5 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
                       <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
                     </button>
-                  ) : onPreviewAuditRefinement && isPatchStabilized && !isPubMedQueryModified ? (
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'converged_green' ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{t.step2.strategyConvergedBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'editorial_decision_required' ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>{t.step2.editorialDecisionBadge}</span>
+                    </span>
+                  ) : onPreviewAuditRefinement && refinementCta.state === 'stabilized_neutral' ? (
                     <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
                       <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span>{t.step2.patchStabilizedBadge}</span>
@@ -1636,10 +2282,15 @@ export default function EquationOutput({
                   )}
                 </div>
 
-                {activeDbTab === 'pubmed' && isPubMedQueryModified && onUpdatePubMedQuery && (
+                {refinementCta.state === 'refresh_pubmed_and_audit' && onUpdatePubMedQuery && (
                   <button
                     type="button"
-                    disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                    disabled={Boolean(
+                      customPubMedQuery.trim().length === 0 ||
+                        isUpdatingQuery ||
+                        isRefiningAudit ||
+                        isRunningAiAudit
+                    )}
                     onClick={() => {
                       void onUpdatePubMedQuery(customPubMedQuery, {
                         mappedBlocks: editableBlocks,
@@ -1651,7 +2302,7 @@ export default function EquationOutput({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium transition-colors cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                    <span>{t.step2.applyEditedQueryBtn}</span>
+                    <span>{t.step2.testVolumeOnlyBtn}</span>
                   </button>
                 )}
               </div>
@@ -1923,10 +2574,11 @@ export default function EquationOutput({
                         </div>
 
                         {preview.appliedOps.length === 0 ? (
-                          <div className="flex items-center gap-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <div className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                            <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                             <span>
-                              {preview.rejectedOps.length > 0
+                              {preview.rejectedOps.length > 0 ||
+                              (pendingRefinement.droppedMalformedOps?.length ?? 0) > 0
                                 ? t.step2.patchNoAppliedOpsNotice
                                 : t.step2.patchNoChangesCompliantNotice}
                             </span>
@@ -1935,22 +2587,35 @@ export default function EquationOutput({
                           <ul className="space-y-1.5">
                             {preview.appliedOps.map((opItem, idx) => {
                               const { axisBadge, detail } = describeOp(opItem);
+                              const opMeta = preview.opPreviewMeta?.[idx];
                               return (
                                 <li
                                   key={`${opItem.op}-${idx}`}
-                                  className="flex flex-wrap items-center gap-1.5 text-xs text-slate-800"
+                                  className="space-y-1 text-xs text-slate-800"
                                 >
-                                  {axisBadge && (
-                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
-                                      {axisBadge}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {axisBadge && (
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono font-bold text-[10px]">
+                                        {axisBadge}
+                                      </span>
+                                    )}
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
+                                      {getOpLabel(opItem.op)}
                                     </span>
+                                    {opMeta?.pendingNlmResolution && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-medium text-[10px]">
+                                        {t.step2.patchPendingNlmBadge}
+                                      </span>
+                                    )}
+                                    <span className="font-mono text-[11px] text-slate-700 break-all">
+                                      {detail}
+                                    </span>
+                                  </div>
+                                  {opMeta?.freeTermsSubsumedInAxis && (
+                                    <div className="text-[11px] text-amber-800 pl-1">
+                                      {t.step2.patchSubsumedByAxisNote}
+                                    </div>
                                   )}
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-[10px]">
-                                    {getOpLabel(opItem.op)}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-slate-700 break-all">
-                                    {detail}
-                                  </span>
                                 </li>
                               );
                             })}
@@ -1993,6 +2658,24 @@ export default function EquationOutput({
                           </ul>
                         </div>
                       )}
+                      {pendingRefinement.droppedMalformedOps &&
+                        pendingRefinement.droppedMalformedOps.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                            <div className="text-[11px] font-bold text-slate-700">
+                              {t.step2.patchMalformedOpsTitle}
+                            </div>
+                            <ul className="space-y-1">
+                              {pendingRefinement.droppedMalformedOps.map((reason, idx) => (
+                                <li
+                                  key={`malformed-${idx}`}
+                                  className="text-[11px] text-slate-600 leading-snug"
+                                >
+                                  {reason}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                     </div>
                   );
                 })()}
@@ -2108,61 +2791,326 @@ export default function EquationOutput({
                         {resultData.critiqueReport.evaluatorModel}
                       </span>
                     )}
-                    {onRunAiAudit && (
-                      <button
-                        type="button"
-                        disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
-                        onClick={() => void onRunAiAudit()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
-                        <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
-                      </button>
-                    )}
+                    {onRunAiAudit &&
+                      refinementCta.state !== 'refresh_pubmed_and_audit' &&
+                      refinementCta.state !== 're_audit' && (
+                        <button
+                          type="button"
+                          disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                          onClick={() => void onRunAiAudit()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isRunningAiAudit ? 'animate-spin' : ''}`} />
+                          <span>{isRunningAiAudit ? t.step2.rerunningAiAuditBtn : t.step2.rerunAiAuditBtn}</span>
+                        </button>
+                      )}
                   </div>
                 </div>
 
-                <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
-                  {(resultData.critiqueReport.observations || []).map((obs, idx) => {
-                    const normalized = normalizeAuditObservation(obs);
-                    if (!normalized) return null;
-                    const isWarning = normalized.severity === 'warning';
-                    const isInfo = normalized.severity === 'info';
-                    return (
-                      <li key={idx} className="flex items-start gap-2">
-                        {isWarning ? (
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        ) : isInfo ? (
-                          <Info className="w-3.5 h-3.5 text-sky-600 shrink-0 mt-0.5" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                        )}
-                        <span
-                          className={`whitespace-normal break-words ${
-                            isWarning
-                              ? 'text-amber-900 font-medium'
-                              : isInfo
-                                ? 'text-slate-600'
-                                : 'text-slate-700'
-                          }`}
-                        >
-                          {normalized.text}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-
-                {(resultData.critiqueReport.recommendations || []).length > 0 && (
-                  <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                    {(resultData.critiqueReport.recommendations || []).map((rec, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-3 py-2 leading-relaxed">
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        <span className="whitespace-normal break-words">{rec}</span>
-                      </div>
-                    ))}
+                {isAiAuditStale && (
+                  <div className="px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>{t.step2.staleAuditPreservedBanner}</span>
                   </div>
                 )}
+
+                <div className={`space-y-3 transition-opacity ${isAiAuditStale ? 'opacity-75' : ''}`}>
+                  {/* Zone 1 : Encart ambre « Décision méthodologique requise » (0 doublon dans la liste principale) */}
+                  {(editorialDecisionItems.length > 0 ||
+                    effectiveVerifiedPharmaSuggestions.length > 0 ||
+                    verifiedRemovableConcepts.length > 0) && (
+                    <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-950">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>{t.step2.editorialDecisionPanelTitle}</span>
+                        </div>
+                        <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                          {t.step2.editorialDecisionPanelHint}
+                        </p>
+                        {refinementCta.state === 'editorial_decision_required' && (
+                          <p className="text-[11px] text-amber-950 font-medium leading-relaxed">
+                            {t.step2.editorialDecisionReadyHint}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Actions concrètes vérifiées en tête d'encart */}
+                      {(effectiveVerifiedPharmaSuggestions.length > 0 ||
+                        verifiedRemovableConcepts.length > 0 ||
+                        showAddPharmaClassShortcut ||
+                        showDisableOutcomeShortcut ||
+                        showDisableComparatorShortcut ||
+                        onBackToStep1) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {activeIBlockIdx >= 0 &&
+                            effectiveVerifiedPharmaSuggestions.map((cls) => (
+                              <button
+                                key={`suggested-pharma-${cls.meshUi}`}
+                                type="button"
+                                disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                                onClick={() => handleSelectPharmaClassToAdd(activeIBlockIdx, cls)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer shadow-2xs"
+                              >
+                                <Pill className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {t.step2.editorialSuggestedPharmaChip
+                                    .replace('{label}', cls.labelFr || cls.meshLabel)
+                                    .replace('{count}', String(cls.molecules.length))}
+                                </span>
+                              </button>
+                            ))}
+
+                          {verifiedRemovableConcepts.map((item) => (
+                            <button
+                              key={`removable-${item.axis}-${item.meshId || item.descriptor}`}
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                              onClick={() => handleRemoveDescriptor(item.blockIdx, item.descriptorItem)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 border border-rose-300 text-rose-900 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <X className="w-3 h-3 shrink-0" />
+                              <span>
+                                {t.step2.editorialShortcutRemoveDescriptorBtn
+                                  .replace('{label}', item.descriptor)
+                                  .replace('{axis}', item.axis)}
+                              </span>
+                            </button>
+                          ))}
+
+                          {showAddPharmaClassShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={handleOpenPharmaClassPickerFromEditorial}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg disabled:opacity-60 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                effectiveVerifiedPharmaSuggestions.length > 0
+                                  ? 'bg-white hover:bg-indigo-50 border border-indigo-300 text-indigo-800'
+                                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                              }`}
+                            >
+                              <Pill className="w-3 h-3" />
+                              <span>{t.step2.editorialShortcutAddPharmaClassBtn}</span>
+                            </button>
+                          )}
+
+                          {showDisableOutcomeShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={() => handleToggleAxisActive('O', false)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <span>{t.step2.editorialShortcutDisableOutcomeBtn}</span>
+                            </button>
+                          )}
+
+                          {showDisableComparatorShortcut && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={() => handleToggleAxisActive('C', false)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <span>{t.step2.editorialShortcutDisableComparatorBtn}</span>
+                            </button>
+                          )}
+
+                          {onBackToStep1 && (
+                            <button
+                              type="button"
+                              disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                              onClick={onBackToStep1}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 disabled:opacity-60 border border-amber-300/80 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
+                            >
+                              <ArrowLeft className="w-3 h-3" />
+                              <span>{t.step2.editorialShortcutEditPicoBtn}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Pistes d'arbitrage (recommandations éditoriales) */}
+                      {editorialRecommendations.length > 0 && (
+                        <ul className="space-y-1 pt-1 border-t border-amber-200/70">
+                          {editorialRecommendations.map((itemText, idx) => (
+                            <li
+                              key={`editorial-rec-${idx}`}
+                              className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-400 font-medium"
+                            >
+                              {itemText}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {/* Constats détaillés : repliés si des recommandations éditoriales sont déjà présentes */}
+                      {editorialObservationTexts.length > 0 &&
+                        (editorialRecommendations.length > 0 ? (
+                          <details className="pt-1 border-t border-amber-200/60">
+                            <summary className="text-[11px] font-semibold text-amber-900 hover:text-amber-950 cursor-pointer select-none">
+                              {t.step2.editorialDetailsToggleLabel.replace(
+                                '{count}',
+                                String(editorialObservationTexts.length)
+                              )}
+                            </summary>
+                            <ul className="space-y-1 pt-1.5">
+                              {editorialObservationTexts.map((itemText, idx) => (
+                                <li
+                                  key={`editorial-obs-${idx}`}
+                                  className="text-xs text-amber-950/90 leading-relaxed pl-2 border-l-2 border-amber-300"
+                                >
+                                  {itemText}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : (
+                          <ul className="space-y-1 pt-1 border-t border-amber-200/70">
+                            {editorialObservationTexts.map((itemText, idx) => (
+                              <li
+                                key={`editorial-obs-${idx}`}
+                                className="text-xs text-amber-950 leading-relaxed pl-2 border-l-2 border-amber-300"
+                              >
+                                {itemText}
+                              </li>
+                            ))}
+                          </ul>
+                        ))}
+                    </div>
+                  )}
+
+                  {/* Zone 2a : Ajustements techniques suggérés (alignement 1:1 avec autoPatchableWarningCount) */}
+                  {partitionedObservations.autoPatchableWarnings.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                        {t.step2.attentionAutoPatchSectionLabel}
+                      </div>
+                      <ul className="space-y-2 text-xs text-slate-700 leading-relaxed">
+                        {partitionedObservations.autoPatchableWarnings.map((item, idx) => (
+                          <li key={`auto-warn-${idx}`} className="flex items-start gap-2">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words text-amber-900 font-medium">
+                              {item.text}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Zone 2b : Points de vigilance au dépouillement (screening_stage) */}
+                  {partitionedObservations.screeningNotes.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {t.step2.attentionScreeningSectionLabel}
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
+                        {partitionedObservations.screeningNotes.map((item, idx) => (
+                          <li key={`screen-att-${idx}`} className="flex items-start gap-2">
+                            <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
+                                {t.step2.ownerTagScreening}
+                              </span>
+                              <span className="whitespace-normal break-words">{item.text}</span>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Zone 2c : Notes méthodologiques & traçabilité (info hors screening/éditorial) */}
+                  {partitionedObservations.informativeNotes.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {t.step2.attentionInformativeSectionLabel}
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-600 leading-relaxed">
+                        {partitionedObservations.informativeNotes.map((item, idx) => (
+                          <li key={`info-note-${idx}`} className="flex items-start gap-2">
+                            <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words">{item.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Recommandations non-éditoriales */}
+                  {(() => {
+                    const structuredRecs = resultData.critiqueReport.structuredRecommendations;
+                    const visibleRecs: Array<{
+                      text: string;
+                      owner?: 'auto_patchable' | 'user_editorial_decision' | 'screening_stage' | 'none';
+                    }> =
+                      structuredRecs && structuredRecs.length > 0
+                        ? structuredRecs
+                            .filter((r) => r.resolutionOwner !== 'user_editorial_decision')
+                            .map((r) => ({ text: r.text, owner: r.resolutionOwner }))
+                        : (resultData.critiqueReport.recommendations || []).map((text) => ({ text }));
+
+                    if (visibleRecs.length === 0) return null;
+                    return (
+                      <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                        {visibleRecs.map((rec, idx) => {
+                          const isActionRec =
+                            rec.owner === 'auto_patchable' || rec.owner === undefined;
+                          return (
+                            <div
+                              key={idx}
+                              className={`flex items-start gap-2 text-xs rounded-lg px-3 py-2 leading-relaxed border ${
+                                isActionRec
+                                  ? 'text-amber-900 bg-amber-50/70 border-amber-200/80'
+                                  : 'text-slate-700 bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              {isActionRec ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <Info className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                              )}
+                              <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                                {rec.owner === 'screening_stage' && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold shrink-0">
+                                    {t.step2.ownerTagScreening}
+                                  </span>
+                                )}
+                                <span className="whitespace-normal break-words">{rec.text}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Zone 3 : Constats positifs (ok) compacts et repliés par défaut */}
+                  {partitionedObservations.okItems.length > 0 && (
+                    <details className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 px-3 py-2">
+                      <summary className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 cursor-pointer select-none">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {partitionedObservations.okItems.length === 1
+                            ? t.step2.compliantChecksSummarySingle
+                            : t.step2.compliantChecksSummaryPlural.replace(
+                                '{count}',
+                                String(partitionedObservations.okItems.length)
+                              )}
+                        </span>
+                      </summary>
+                      <ul className="mt-2 pt-2 border-t border-emerald-200/60 space-y-1.5 text-xs text-slate-700 leading-relaxed">
+                        {partitionedObservations.okItems.map((item, idx) => (
+                          <li key={`ok-item-${idx}`} className="flex items-start gap-2">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                            <span className="whitespace-normal break-words">{item.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -2268,24 +3216,6 @@ export default function EquationOutput({
               <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 <span>{t.step2.step3BlockedRecountHint}</span>
-                {onUpdatePubMedQuery && (
-                  <button
-                    type="button"
-                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
-                    onClick={() => {
-                      void onUpdatePubMedQuery(customPubMedQuery, {
-                        mappedBlocks: editableBlocks,
-                        embaseQuery: customEmbaseQuery,
-                        cochraneQuery: customCochraneQuery,
-                        compiledInventory: resultData.compiledInventory
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 font-semibold cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isUpdatingQuery ? 'animate-spin' : ''}`} />
-                    <span>{t.step2.applyEditedQueryBtn}</span>
-                  </button>
-                )}
               </div>
             )}
             <button

@@ -73,19 +73,19 @@
     },
     "audit_press": {
       "tier": "reasoning",
-      "primary": "gpt-5.4",
-      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6.2-sol", "gpt-5.4", "gpt-6-luna"],
       "reasoningEffort": "medium",
       "maxCompletionTokens": 8192,
-      "timeoutMs": 75000
+      "timeoutMs": 60000
     },
     "patch_ast": {
       "tier": "reasoning",
-      "primary": "gpt-5.4",
-      "fallbacks": ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"],
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6.2-sol", "gpt-5.4", "gpt-6-luna"],
       "reasoningEffort": "low",
       "maxCompletionTokens": 8192,
-      "timeoutMs": 75000
+      "timeoutMs": 45000
     },
     "screen_batch": {
       "tier": "batch",

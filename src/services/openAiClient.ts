@@ -353,6 +353,19 @@ function isExternalAbortError(err: unknown, externalSignal?: AbortSignal): boole
   return err instanceof DOMException && err.name === 'AbortError' && Boolean(externalSignal?.aborted);
 }
 
+function isClientTimeoutError(err: unknown): boolean {
+  if (err instanceof DOMException) {
+    return err.name === 'TimeoutError' || err.name === 'AbortError';
+  }
+  if (err instanceof Error) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      return true;
+    }
+    return /\b(?:timed?\s*out|timeout)\b/i.test(err.message);
+  }
+  return false;
+}
+
 function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   return externalSignal ? AbortSignal.any([externalSignal, timeoutSignal]) : timeoutSignal;
@@ -572,6 +585,9 @@ export async function callOpenAiChatRaw(params: {
         if (isExternalAbortError(err, params.abortSignal)) throw createAbortError();
         const msg = redactSecretPatterns(err instanceof Error ? err.message : String(err));
         lastErrorMessage = msg;
+        if (isClientTimeoutError(err)) {
+          break;
+        }
         if (attempt + 1 < maxAttempts) {
           await sleepWithAbort(computeBackoffDelayMs(attempt, 1500, 8000), params.abortSignal);
           continue;
