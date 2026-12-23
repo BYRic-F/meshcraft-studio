@@ -409,11 +409,16 @@ function sliceSectionBudget(text: string, budget: number): string {
 }
 
 /**
- * Compression clinique structurée des résumés PubMed / Cochrane / Embase avant envoi au LLM.
- * Préserve les sections METHODS, RESULTS et CONCLUSIONS sur les résumés longs (1 800–2 800 caractères).
+ * Nettoie un résumé brut (suppression Plain Language Summary, conflits d'intérêts, copyrights,
+ * normalisation des espaces) en conservant les retours à la ligne utiles à la détection de sections.
  */
-export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): string {
-  if (!rawAbstract) return 'Aucun résumé disponible.';
+export function cleanAbstractTextForLlm(rawAbstract: string): {
+  readonly withNewlines: string;
+  readonly cleaned: string;
+} {
+  if (!rawAbstract) {
+    return { withNewlines: '', cleaned: '' };
+  }
   let withNewlines = rawAbstract
     .replace(/[\u2028\u2029]/g, '\n')
     .replace(/\r\n?/g, '\n')
@@ -434,6 +439,16 @@ export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): st
     .trim();
 
   const cleaned = withNewlines.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+  return { withNewlines, cleaned };
+}
+
+/**
+ * Compression clinique structurée des résumés PubMed / Cochrane / Embase avant envoi au LLM.
+ * Préserve les sections BACKGROUND/OBJECTIVE, METHODS, RESULTS et CONCLUSIONS sur les résumés longs.
+ */
+export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): string {
+  if (!rawAbstract) return 'Aucun résumé disponible.';
+  const { withNewlines, cleaned } = cleanAbstractTextForLlm(rawAbstract);
   if (!cleaned) return 'Aucun résumé disponible.';
   if (cleaned.length <= maxChars) return cleaned;
 
@@ -468,18 +483,29 @@ export function compressAbstractForLlm(rawAbstract: string, maxChars = 1200): st
 
     const hasPriorityStructured = Boolean(bucketText.results || bucketText.conclusions);
     if (hasPriorityStructured) {
-      // Ordre logique conservé : (intro/methods) -> results -> conclusions
+      // Ordre logique conservé : intro -> methods -> results -> conclusions (sans supprimer intro si methods existe)
       const partsToInclude: Array<{ kind: 'intro' | 'methods' | 'results' | 'conclusions'; text: string; weight: number }> = [];
-      if (bucketText.methods) {
+      if (bucketText.intro && bucketText.methods) {
+        partsToInclude.push({ kind: 'intro', text: bucketText.intro, weight: 0.15 });
+        partsToInclude.push({ kind: 'methods', text: bucketText.methods, weight: 0.27 });
+      } else if (bucketText.methods) {
         partsToInclude.push({ kind: 'methods', text: bucketText.methods, weight: 0.28 });
       } else if (bucketText.intro) {
         partsToInclude.push({ kind: 'intro', text: bucketText.intro, weight: 0.24 });
       }
       if (bucketText.results) {
-        partsToInclude.push({ kind: 'results', text: bucketText.results, weight: 0.42 });
+        partsToInclude.push({
+          kind: 'results',
+          text: bucketText.results,
+          weight: bucketText.intro && bucketText.methods ? 0.36 : 0.42
+        });
       }
       if (bucketText.conclusions) {
-        partsToInclude.push({ kind: 'conclusions', text: bucketText.conclusions, weight: 0.30 });
+        partsToInclude.push({
+          kind: 'conclusions',
+          text: bucketText.conclusions,
+          weight: bucketText.intro && bucketText.methods ? 0.22 : 0.30
+        });
       }
 
       const availableBudget = Math.max(60, maxChars - sep.length * Math.max(0, partsToInclude.length - 1));

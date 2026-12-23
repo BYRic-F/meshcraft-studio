@@ -22,6 +22,7 @@ import {
   UNTRUSTED_RECORDS_SECURITY_DIRECTIVE,
   buildPromptCacheKey,
   buildUntrustedRecordsBlock,
+  cleanAbstractTextForLlm,
   compressAbstractForLlm,
   createAbortError,
   extractJsonFromLlmResponse,
@@ -261,6 +262,7 @@ export interface BatchScreenItemResult {
   exclusionCategory?: PrismaExclusionCategory;
   exclusionReason?: string;
   evidenceSnippet?: string;
+  evaluatedModel?: string;
 }
 
 export interface ScreeningContext {
@@ -274,6 +276,9 @@ export interface ScreeningContext {
     readonly c?: boolean;
     readonly o?: boolean;
   };
+  readonly step2ScopeSummary?: readonly string[];
+  readonly qualifications?: readonly string[];
+  readonly activeNotAxis?: boolean;
 }
 
 const UMBRELLA_REVIEW_INTENT_RE =
@@ -372,7 +377,25 @@ export function computePicoFingerprint(
       ].join(',')
     : '';
 
-  const ctxSegment = [approach, rawQ, filters, dateRange, activePico].join('|');
+  const step2Scope = (screeningContext.step2ScopeSummary || [])
+    .map((s) => s.replace(/\s+/g, ' ').trim().toLowerCase())
+    .filter(Boolean)
+    .join(';');
+  const qualifications = Array.from(
+    new Set((screeningContext.qualifications || []).map((q) => q.trim().toLowerCase()).filter(Boolean))
+  ).sort().join(',');
+  const activeNot =
+    screeningContext.activeNotAxis === true
+      ? 'not:1'
+      : screeningContext.activeNotAxis === false
+        ? 'not:0'
+        : '';
+
+  const baseCtxParts = [approach, rawQ, filters, dateRange, activePico];
+  const extendedCtxParts = [step2Scope, qualifications, activeNot];
+  const ctxSegment = extendedCtxParts.some(Boolean)
+    ? [...baseCtxParts, ...extendedCtxParts].join('|')
+    : baseCtxParts.join('|');
   return ctxSegment.replace(/\|/g, '') ? `${base}||ctx:${ctxSegment}` : base;
 }
 
@@ -399,6 +422,7 @@ export interface BatchScreeningArticleInput {
   readonly doi?: string;
   readonly url?: string;
   readonly source?: string;
+  readonly pubDate?: string;
   readonly identifiers?: StudyIdentifiers;
   readonly sources?: readonly BibliographicSource[];
   readonly recordKind?: StudyRecordKind;
@@ -431,12 +455,17 @@ export async function aiScreenBatchArticles(
   );
 
   const picoFp = computePicoFingerprint(pico, screeningContext);
+  const candidateCacheModels = Array.from(new Set([safeBatchPrimary, ...safeBatchFallbacks]));
   const cachedResults: BatchScreenItemResult[] = [];
   const uncachedArticles: BatchScreeningArticleInput[] = [];
 
   for (const art of articles) {
-    const key = `${getArticleKey(art)}::${picoFp}::${safeBatchPrimary}`;
-    const hit = screeningDecisionCache.get(key);
+    const artKey = getArticleKey(art);
+    let hit: BatchScreenItemResult | undefined;
+    for (const candidateModel of candidateCacheModels) {
+      hit = screeningDecisionCache.get(`${artKey}::${picoFp}::${candidateModel}`);
+      if (hit) break;
+    }
     if (hit) {
       cachedResults.push(hit);
     } else {
@@ -465,7 +494,8 @@ Tu assures la pré-sélection rigoureuse sur titres et résumés (Title & Abstra
 DIRECTIVES MÉDICALES D'ÉVALUATION (3 STATUTS : "included", "maybe", "excluded") :
 1. STATUT "included" :
    - La population étudiée (P), l'intervention ou l'exposition évaluée (I/E), le comparateur actif nommé (C, lorsqu'un comparateur actif spécifique est exigé), le domaine du critère de jugement cible (O, lorsqu'il est renseigné) et le contexte clinique concordent manifestement avec les critères PICO/PECO de la revue.
-   - Exigence sur le critère de jugement (O) : lorsqu'un critère O est renseigné (y compris s'il a été retiré du AND de l'équation), le statut "included" exige qu'au moins un critère O (ou une composante directe de O) soit réellement évalué dans les RÉSULTATS (pas simplement mentionné dans le contexte / Background). Si un ECR valide concorde sur P/I/C mais que le résumé ne rapporte que des biomarqueurs ou critères intermédiaires sans mention de O dans les résultats, classer en "maybe" (ou en "excluded" avec exclusionCategory "outcome" si totalement hors sujet), JAMAIS en "included".
+   - Exigence sur le critère de jugement (O) : lorsqu'un critère O est renseigné (y compris s'il a été retiré du AND de l'équation), le statut "included" accepte toute mesure clinique validée ou composante directe du domaine O rapportée dans les RÉSULTATS (ex. PSQI, ISI, efficacité/latence/maintien du sommeil pour « qualité du sommeil »), et pas simplement citée dans le contexte / Background. Si un ECR valide concorde sur P/I/C mais que le résumé ne rapporte que des biomarqueurs intermédiaires isolés ou aucun critère de O dans les résultats, classer en "maybe" (ou en "excluded" avec exclusionCategory "outcome" si totalement hors sujet), JAMAIS en "included".
+   - Contexte de soins (soins primaires / ambulatoire) : si P mentionne un cadre large de soins primaires ou ambulatoire et que le résumé décrit une étude ambulatoire ou en population générale concordant sur P/I/C/O sans préciser le lieu exact de recrutement, le silence sur le lieu exact ne bloque PAS le statut "included". Si le résumé indique explicitement un cadre hospitalier, tertiaire ou une clinique ultra-spécialisée potentiellement hors soins primaires (ou une population comorbide non visée), classer en "maybe" en signalant ce contexte dans evidenceSnippet.
 ${studyDesignIncludedDirective}
    - Ne JAMAIS classer en "included" une étude qui compare l'intervention I uniquement à un placebo, à l'absence de traitement ou à une autre classe active lorsqu'un comparateur actif spécifique (C) est exigé, ni une étude centrée exclusivement sur un événement/objectif hors du critère de jugement cible (O).
    - Essais contrôlés randomisés multi-bras (≥ 3 bras) : un essai comportant un bras Intervention (I) éligible et un bras Comparateur (C) éligible distincts reste éligible — ne JAMAIS l'exclure du seul fait de la présence d'un 3e bras supplémentaire.
@@ -473,7 +503,8 @@ ${studyDesignIncludedDirective}
    - Lorsqu'un résumé présente des résultats cliniques pertinents concordant avec tous les critères PICO/PECO exigibles sans critère d'exclusion formel, préférer "included" (ou "maybe" en cas d'ambiguïté résiduelle) plutôt que d'exclure à tort.
 2. STATUT "maybe" (À vérifier sur texte intégral — PRINCIPE DE PRÉCAUTION COCHRANE OBLIGATOIRE) :
    - PRINCIPE DE PRÉCAUTION STRICT : en cas de doute ou d'ambiguïté dans le titre/résumé sur un critère PICO/PECO ou sur un bras comparateur, classer impérativement en "maybe" (JAMAIS en "excluded").
-   - Toute notice dépourvue de résumé exploitable (résumé absent, tronqué ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
+   - Toute notice dépourvue de résumé exploitable (résumé absent ou uniquement descriptif) NE DOIT JAMAIS être exclue sur seule absence d'information : la classer impérativement en "maybe", sauf si le titre établit de manière univoque un modèle exclusivement préclinique/animal/in vitro ou un type d'article formellement hors périmètre (éditorial, lettre d'opinion sans données).
+   - Notice à résumé tronqué ("abstractTruncated": true) : autoriser "excluded" UNIQUEMENT sur une preuve positive explicite visible dans le titre, les publicationTypes, les meshHeadings ou la portion visible du résumé (ex. modèle animal, revue narrative, comparateur incompatible nommé, population exclue). Ne JAMAIS exclure sur la seule absence d'un critère susceptible de figurer dans la partie tronquée -> classer impérativement en "maybe".
    - RÈGLE COCHRANE ANTI-FAUX-NÉGATIF (SENSIBILITÉ TITRE/RÉSUMÉ) : lorsque le résumé reste compatible avec le PICO mais ne détaille pas les critères secondaires (O muet) ou ne précise pas le bras comparateur (C non précisé), ou lorsqu'un axe est passif/non renseigné, NE JAMAIS exclure par défaut : classer impérativement en "maybe". En revanche, cette prudence NE s'applique PAS lorsque le résumé documente explicitement un comparateur incompatible (ex. placebo seul, traitement de fond commun ou autre classe active sans bras C) ou porte exclusivement sur un critère/objectif sans lien avec O (dans ces cas -> "excluded").
    - Classer également en "maybe" toute étude dont l'intervention, la population, le comparateur ou le critère de jugement reste partiellement ambigu au stade titre/résumé ou nécessite la consultation des tableaux/annexes du texte intégral pour trancher l'éligibilité.
    - Protocoles d'essais sans résultats publiés ("Study protocol", "Rationale and design for...", "Trial design", "Baseline characteristics" sans résultats comparatifs), fiches de registres ClinicalTrials/ICTRP seules et abstracts de congrès isolés ("Conference Abstract", "Meeting Abstract", "Conference Paper") : ne JAMAIS les classer en "included" — les classer en "maybe" par précaution Cochrane (pour vérifier l'existence d'une publication complète de résultats), ou en "excluded" uniquement si le sujet (P/I/C/O) est manifestement hors périmètre.
@@ -619,9 +650,35 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
       );
     }
   }
+  const cleanStep2Scope = (screeningContext?.step2ScopeSummary || [])
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  if (cleanStep2Scope.length > 0) {
+    contextLines.push(
+      `- Périmètre terminologique validé à l'Étape 2 (descripteurs MeSH, classes BDPM/ATC, DCI et synonymes retenus) :`,
+      ...cleanStep2Scope.map((line) => `  * ${truncateUntrustedText(line, 260)}`)
+    );
+  }
+  const cleanQualifications = Array.from(
+    new Set((screeningContext?.qualifications || []).map((q) => q.trim()).filter(Boolean))
+  ).slice(0, 10);
+  if (cleanQualifications.length > 0) {
+    contextLines.push(
+      `- Qualificateurs / angles d'analyse actifs (Étape 2) : ${JSON.stringify(cleanQualifications)}`
+    );
+  }
+  if (screeningContext?.activeNotAxis === true && (pico.not || '').trim()) {
+    contextLines.push(
+      `- Axe d'exclusion NOT actif à l'Étape 2 : appliquer strictement les exclusions configurées dans NOT lors du tri.`
+    );
+  }
   const cleanDateRange = normalizeScreeningDateRange(screeningContext?.dateRange);
   if (cleanDateRange) {
-    contextLines.push(`- Bornes temporelles configurées : ${JSON.stringify(cleanDateRange)}`);
+    contextLines.push(
+      `- Bornes temporelles configurées : ${JSON.stringify(cleanDateRange)}`,
+      `  -> Utiliser le champ "pubDate" de chaque notice uniquement pour contrôler cette fenêtre temporelle active ; si "pubDate" est clairement hors fenêtre, exclure avec exclusionCategory "other". En l'absence de date exploitable, ne pas exclure.`
+    );
   }
 
   const contextSection =
@@ -656,14 +713,26 @@ ${outcomeHeaderLine}
 - Critères d'exclusion formels (NOT) : ${JSON.stringify(pico.not || 'Aucun')}${contextSection}`;
 
   const untrustedPayload = {
-    records: uncachedArticles.map((a, idx) => ({
-      idLot: String(idx + 1),
-      title: truncateUntrustedText(a.title, 250),
-      abstract: truncateUntrustedText(compressAbstractForLlm(a.abstract || '', 1100), 1200),
-      publicationTypes: (a.publicationTypes || []).slice(0, 4).map((pt) => truncateUntrustedText(pt, 80)),
-      meshHeadings: (a.meshHeadings || []).slice(0, 8).map((mh) => truncateUntrustedText(mh, 120)),
-      isTrialRegistryOrProtocol: isTrialRegistryOrProtocolRecord(a)
-    }))
+    records: uncachedArticles.map((a, idx) => {
+      const { cleaned: cleanedAbstract } = cleanAbstractTextForLlm(a.abstract || '');
+      const compressedAbstract = compressAbstractForLlm(a.abstract || '', 3000);
+      const finalAbstract = truncateUntrustedText(compressedAbstract, 3200);
+      const abstractTruncated =
+        cleanedAbstract.length > 3000 ||
+        compressedAbstract !== cleanedAbstract ||
+        finalAbstract.includes('[…]');
+      return {
+        idLot: String(idx + 1),
+        title: truncateUntrustedText(a.title, 250),
+        abstract: finalAbstract,
+        abstractTruncated,
+        ...(a.pubDate && a.pubDate.trim() ? { pubDate: truncateUntrustedText(a.pubDate, 32) } : {}),
+        ...(a.source && a.source.trim() ? { source: truncateUntrustedText(a.source, 100) } : {}),
+        publicationTypes: (a.publicationTypes || []).slice(0, 4).map((pt) => truncateUntrustedText(pt, 80)),
+        meshHeadings: (a.meshHeadings || []).slice(0, 8).map((mh) => truncateUntrustedText(mh, 120)),
+        isTrialRegistryOrProtocol: isTrialRegistryOrProtocolRecord(a)
+      };
+    })
   };
 
   const prompt = `Évalue uniquement les notices bibliographiques ci-dessous. Pour chaque notice, recopie exactement son "idLot" ("1".."${uncachedArticles.length}") dans le champ "pmid" du JSON.
@@ -683,7 +752,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         reasoningEffort: screenRoleConfig.reasoningEffort,
         maxCompletionTokens: screenRoleConfig.maxCompletionTokens,
         timeoutMs: screenRoleConfig.timeoutMs,
-        promptCacheKey: buildPromptCacheKey('meshcraft:screen:v2', picoFp),
+        promptCacheKey: buildPromptCacheKey('meshcraft:screen:v3', picoFp),
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse(raw)
@@ -747,7 +816,8 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       const finalItem: BatchScreenItemResult = {
         ...cleanItem,
         recordId: canonicalKey,
-        pmid: matchedArticle.pmid?.trim() || canonicalKey
+        pmid: matchedArticle.pmid?.trim() || canonicalKey,
+        ...(actualModelUsed ? { evaluatedModel: actualModelUsed } : {})
       };
       if (actualModelUsed) {
         setBoundedScreeningCache(`${canonicalKey}::${picoFp}::${actualModelUsed}`, finalItem);

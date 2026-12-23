@@ -380,7 +380,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         })
       );
 
-      // 1 notice sans résumé (pré-filtrée localement en maybe) + 65 notices avec résumé (>= 4 lots / 2 vagues)
+      // 1 notice sans résumé (pré-filtrée localement en maybe) + 80 notices avec résumé (>= 6 lots / 2 vagues de 4x15)
       const corpus = [
         {
           pmid: '50000000',
@@ -390,7 +390,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
           pubDate: '2025',
           abstract: ''
         },
-        ...Array.from({ length: 65 }, (_, i) => ({
+        ...Array.from({ length: 80 }, (_, i) => ({
           pmid: String(50000001 + i),
           title: `Randomized trial #${i + 1}`,
           authors: 'Smith A',
@@ -404,8 +404,8 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         runAgentScreeningDeep(corpus, { p: 'Adults', i: 'Drug X', c: 'Placebo', o: 'Mortality', not: '' })
       ).rejects.toThrow(/clé api|401|authentification|en attente/i);
 
-      // CONCURRENCY = 2 -> seule la 1re vague (<= 2 appels) est tentée avant arrêt immédiat
-      expect(fetchCalls).toBeLessThanOrEqual(2);
+      // CONCURRENCY = 4 -> seule la 1re vague (<= 4 appels) est tentée avant arrêt immédiat
+      expect(fetchCalls).toBeLessThanOrEqual(4);
     });
   });
 
@@ -676,8 +676,8 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         })
       );
 
-      // 105 notices avec résumé = 6 lots (3 vagues de 2 lots) -> doit stopper dès la 1re vague
-      const corpus = Array.from({ length: 105 }, (_, i) => ({
+      // 135 notices avec résumé = 9 lots (3 vagues de 4 lots) -> doit stopper dès la 1re vague
+      const corpus = Array.from({ length: 135 }, (_, i) => ({
         pmid: String(60000001 + i),
         title: `Randomized trial #${i + 1}`,
         authors: 'Martin L',
@@ -690,9 +690,9 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         runAgentScreeningDeep(corpus, { p: 'Adults', i: 'Active therapy', c: 'Placebo', o: 'Mortality', not: '' })
       ).rejects.toThrow(/404|déprécié|introuvable|en attente/i);
 
-      // 1re vague uniquement (2 lots concurrents x taille de la cascade batch, jamais 3 vagues complètes)
+      // 1re vague uniquement (4 lots concurrents x taille de la cascade batch, jamais 3 vagues complètes)
       const batchCascadeLen = getRoleModelConfig('screen_batch').fallbacks.length + 1;
-      expect(fetchCalls).toBeLessThanOrEqual(2 * batchCascadeLen);
+      expect(fetchCalls).toBeLessThanOrEqual(4 * batchCascadeLen);
     });
   });
 });

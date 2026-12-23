@@ -36,6 +36,7 @@ import {
   PAGE_SIZE,
   type CorpusLoadProgressState,
   type FeedbackBannerState,
+  type MaybeSubFilterValue,
   type RobProgressState,
   type ScreeningProgressState,
   type SourceFilterValue,
@@ -44,6 +45,7 @@ import {
   buildStep4MethodsReportText,
   computeExclusionReasonSummary,
   computeIncludedDesignCounts,
+  computeMaybeSubFilterCounts,
   computePrismaDerivedMetrics,
   filterEligibleRobArticles,
   filterScreenedArticles,
@@ -176,11 +178,13 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
   // État Étape 3 : Filtres, pagination client & Rayyan
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all');
+  const [maybeSubFilter, setMaybeSubFilter] = useState<MaybeSubFilterValue>('all');
   const [sourceFilter, setSourceFilter] = useState<SourceFilterValue>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [expandedAbstracts, setExpandedAbstracts] = useState<Record<string, boolean>>({});
   const [includeAiNotesInRayyan, setIncludeAiNotesInRayyan] = useState<boolean>(true);
+  const [failedScreeningKeys, setFailedScreeningKeys] = useState<string[]>([]);
 
   // État du chargement exhaustif à la demande (jusqu'à 5 000 notices PubMed)
   const [isLoadingCorpus, setIsLoadingCorpus] = useState<boolean>(false);
@@ -214,10 +218,12 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   if (reviewSessionId !== prevSessionId) {
     setPrevSessionId(reviewSessionId);
     setStatusFilter('all');
+    setMaybeSubFilter('all');
     setSourceFilter('all');
     setSearchQuery('');
     setCurrentPage(1);
     setExpandedAbstracts({});
+    setFailedScreeningKeys([]);
     setStep4Tab('flowchart');
     setStep4IncludeMaybe(false);
     setStep4Page(1);
@@ -289,9 +295,29 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     [articles, importBatches]
   );
 
+  const maybeSubFilterCounts = useMemo(
+    () => (wizardMode === 'step3' ? computeMaybeSubFilterCounts(articles) : { all: 0, ai_uncertainty: 0, protocols_registries: 0, conference: 0, no_abstract: 0 }),
+    [wizardMode, articles]
+  );
+
+  const activeFailedPendingCount = useMemo(() => {
+    if (failedScreeningKeys.length === 0) return 0;
+    const failedSet = new Set(failedScreeningKeys);
+    let count = 0;
+    for (const art of articles) {
+      if (art.status === 'pending' && failedSet.has(getArticleKey(art))) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [articles, failedScreeningKeys]);
+
   const filteredArticles = useMemo(
-    () => (wizardMode === 'step3' ? filterScreenedArticles(articles, statusFilter, sourceFilter, searchQuery) : []),
-    [wizardMode, articles, statusFilter, sourceFilter, searchQuery]
+    () =>
+      wizardMode === 'step3'
+        ? filterScreenedArticles(articles, statusFilter, sourceFilter, searchQuery, maybeSubFilter)
+        : [],
+    [wizardMode, articles, statusFilter, sourceFilter, searchQuery, maybeSubFilter]
   );
 
   const step3PageSlice = paginateItems(filteredArticles, currentPage, PAGE_SIZE);
@@ -312,9 +338,12 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     reviewSessionId,
     onScreeningActiveChange,
     settings,
+    mappedBlocks,
     rawClinicalQuestion,
     articles,
     setArticles,
+    failedScreeningKeys,
+    setFailedScreeningKeys,
     importBatches,
     setImportBatches,
     setDeduplicationStats,
@@ -442,6 +471,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         activeEngineLabel={activeEngineLabel}
         statusFilter={statusFilter}
         setStatusFilter={setStatusFilter}
+        maybeSubFilter={maybeSubFilter}
+        setMaybeSubFilter={setMaybeSubFilter}
+        maybeSubFilterCounts={maybeSubFilterCounts}
+        activeFailedPendingCount={activeFailedPendingCount}
         sourceFilter={sourceFilter}
         setSourceFilter={setSourceFilter}
         searchQuery={searchQuery}
@@ -476,6 +509,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         handleManualDecision={actions.handleManualDecision}
         handleImportRisFiles={actions.handleImportRisFiles}
         handleRunBatchScreening={actions.handleRunBatchScreening}
+        handleRetryFailedScreening={actions.handleRetryFailedScreening}
         handleStopScreening={actions.handleStopScreening}
         handleDownloadRayyan={actions.handleDownloadRayyan}
         handleImportRayyanFile={actions.handleImportRayyanFile}

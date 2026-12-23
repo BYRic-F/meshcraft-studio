@@ -371,6 +371,9 @@ export function hydrateLegacyScreenedArticle(raw: ScreenedArticle): CanonicalStu
       : {}),
     ...(typeof raw.evaluatedBy === 'string' && raw.evaluatedBy.trim()
       ? { evaluatedBy: raw.evaluatedBy }
+      : {}),
+    ...(typeof raw.evaluatedModel === 'string' && raw.evaluatedModel.trim()
+      ? { evaluatedModel: raw.evaluatedModel.trim() }
       : {})
   };
 }

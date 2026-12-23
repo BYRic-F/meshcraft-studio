@@ -10,6 +10,7 @@ import {
   allowsSecondaryLiterature,
   isFatalAuthErrorMessage,
   isSystematicOnlyScreening,
+  normalizeScreeningDateRange,
   BatchScreenItemResult,
   PRISMA_EXCLUSION_LABELS_FR,
   ScreeningContext,
@@ -71,6 +72,7 @@ export interface ScreenedArticle {
   evidenceSnippet?: string;
   url: string;
   evaluatedBy?: StudyEvaluatorKind;
+  evaluatedModel?: string;
 }
 
 export interface ScreeningReport {
@@ -80,6 +82,7 @@ export interface ScreeningReport {
   totalExcluded: number;
   totalPending?: number;
   failedPendingCount?: number;
+  failedRecordKeys?: readonly string[];
   lastErrorMessage?: string;
   exclusionBreakdown: Array<{ reason: string; count: number; pmids: string[] }>;
   screenedArticles: ScreenedArticle[];
@@ -138,11 +141,83 @@ const PURE_NON_ORIGINAL_PUBTYPE_SET = new Set([
   'letter'
 ]);
 
+const RETRACTED_ERRATUM_OR_GUIDELINE_PUBTYPE_SET = new Set([
+  'retracted publication',
+  'retraction of publication',
+  'published erratum',
+  'corrected and republished article',
+  'practice guideline',
+  'guideline'
+]);
+
+const SECONDARY_OR_REVIEW_PUBTYPE_SET = new Set([
+  'review',
+  'systematic review',
+  'meta-analysis',
+  'network meta-analysis'
+]);
+
+const PRIMARY_EXCLUDING_REVIEW_PUBTYPE_SET = new Set([
+  ...PRIMARY_STUDY_PUBTYPE_SET,
+  'case reports',
+  'evaluation study',
+  'validation study'
+]);
+
+const PRIMARY_STUDY_MARKER_RE =
+  /\b(?:randomi[sz]ed|clinical\s+trial|cohort|case[\s-]control|cross[\s-]sectional|observational|multicenter|double[\s-]blind|placebo[\s-]controlled)\b/i;
+
+const SR_MA_PROTOCOL_TITLE_RE =
+  /\b(?:protocol\s+for\s+a\s+(?:systematic\s+review|scoping\s+review|meta[\s-]analysis)|(?:systematic\s+review|scoping\s+review|meta[\s-]analysis|network\s+meta[\s-]analysis)(?:\s+and\s+(?:network\s+)?meta[\s-]analysis)?(?:\s*[:\-–—]?\s*(?:a\s+)?(?:study\s+)?protocol|\s+protocol)|protocol\s+(?:of|for)\s+(?:a\s+)?(?:systematic|scoping)\s+review)\b/i;
+
+const FOUR_DIGIT_YEAR_RE = /\b(19\d{2}|20\d{2})\b/;
+
 const ELIGIBLE_STUDY_PUBTYPE_RE =
   /\b(?:randomized\s+controlled\s+trial|controlled\s+clinical\s+trial|pragmatic\s+clinical\s+trial|clinical\s+trial|clinical\s+study|observational\s+study|comparative\s+study|multicenter\s+study|cohort\s+studies|systematic\s+review|meta[\s-]analysis|equivalence\s+trial|evaluation\s+study|validation\s+study|case\s+reports)\b/i;
 
 const RESEARCH_LETTER_OR_BRIEF_REPORT_RE =
   /\b(?:research\s+letter|brief\s+(?:report|communication)|short\s+(?:report|communication)|original\s+investigation)\b/i;
+
+function parseScreeningDateRangeYearBounds(
+  rawDateRange?: string
+): { readonly startYear?: number; readonly endYear?: number; readonly normalizedLabel: string } | null {
+  const normalized = normalizeScreeningDateRange(rawDateRange);
+  if (!normalized) return null;
+
+  const yearMatches = Array.from(normalized.matchAll(/\b(19\d{2}|20\d{2})\b/g)).map((m) =>
+    Number.parseInt(m[1], 10)
+  );
+  if (yearMatches.length >= 2) {
+    const first = yearMatches[0];
+    const second = yearMatches[1];
+    return {
+      startYear: Math.min(first, second),
+      endYear: Math.max(first, second),
+      normalizedLabel: normalized
+    };
+  }
+  if (yearMatches.length === 1) {
+    const singleYear = yearMatches[0];
+    if (/^\s*[-–—≤<=]|(?:until|before|jusqu|avant)\b/i.test(normalized)) {
+      return { endYear: singleYear, normalizedLabel: normalized };
+    }
+    if (/[-–—]\s*$|^(?:from|since|after|depuis|>=|≥)/i.test(normalized)) {
+      return { startYear: singleYear, normalizedLabel: normalized };
+    }
+    return { startYear: singleYear, endYear: singleYear, normalizedLabel: normalized };
+  }
+  return null;
+}
+
+function isHumanClinicalReviewScope(screeningContext?: ScreeningContext): boolean {
+  if (!screeningContext) return true;
+  const normalizedFilters = (screeningContext.activeFilters ?? [])
+    .map((f) => f.trim().toLowerCase())
+    .filter(Boolean);
+  if (normalizedFilters.includes('humans_cochrane')) return true;
+  if (screeningContext.approach === 'pico' || screeningContext.approach === 'peco') return true;
+  return true;
+}
 
 export interface DeterministicScreeningPreFilterDecision {
   readonly status: 'maybe' | 'excluded';
@@ -154,8 +229,9 @@ export interface DeterministicScreeningPreFilterDecision {
 /**
  * Pré-filtre déterministe avant tout appel LLM (`aiScreenBatchArticles`) :
  * court-circuite avec 0 token les notices déjà caractérisables par leurs métadonnées structurées
- * (protocoles/registres, abstracts de congrès, types purement non originaux Editorial/Comment/Letter
- * hors Clinical Trial / RCT / Research Letter, et résumés absents).
+ * (rétractations/errata/guidelines purs, hors-fenêtre temporelle certaine, préclinique animal pur,
+ * protocoles de RS/MA hors littérature secondaire, protocoles/registres, abstracts de congrès,
+ * types purement non originaux Editorial/Comment/Letter, revues narratives/secondaires pures, et résumés absents).
  */
 export function evaluateDeterministicScreeningPreFilter(
   record: {
@@ -164,14 +240,97 @@ export function evaluateDeterministicScreeningPreFilter(
     readonly doi?: string;
     readonly url?: string;
     readonly source?: string;
+    readonly pubDate?: string;
     readonly title?: string;
     readonly abstract?: string;
     readonly recordKind?: StudyRecordKind;
     readonly publicationTypes?: readonly string[];
+    readonly meshHeadings?: readonly string[];
     readonly identifiers?: StudyIdentifiers;
   },
   screeningContext?: ScreeningContext
 ): DeterministicScreeningPreFilterDecision | null {
+  const rawPubTypes = (record.publicationTypes ?? []).map((pt) => pt.trim()).filter(Boolean);
+  const normalizedPubTypes = rawPubTypes.map((pt) => pt.toLowerCase());
+  const hasPrimaryOrSystematicType = normalizedPubTypes.some((pt) =>
+    PRIMARY_OR_SYSTEMATIC_PUBTYPE_SET.has(pt)
+  );
+  const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
+    EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
+  );
+  const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
+    PRIMARY_STUDY_PUBTYPE_SET.has(pt)
+  );
+  const secondaryAllowed = allowsSecondaryLiterature(screeningContext);
+
+  // 1. Notices rétractées, errata et recommandations pures (hors type d'étude éligible)
+  const matchedRetractedOrGuideline = rawPubTypes.filter((pt) =>
+    RETRACTED_ERRATUM_OR_GUIDELINE_PUBTYPE_SET.has(pt.toLowerCase())
+  );
+  if (matchedRetractedOrGuideline.length > 0 && !hasPrimaryOrSystematicType) {
+    return {
+      status: 'excluded',
+      exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
+      evidenceSnippet: `Type de publication exclu (${matchedRetractedOrGuideline.join(', ')}) : exclu de façon déterministe avant dépouillement IA.`,
+      evaluatedBy: 'local_guardrail'
+    };
+  }
+
+  // 2. Hors fenêtre temporelle certaine (`dateRange` actif + année 4 chiffres univoque sur `pubDate`)
+  const dateBounds = parseScreeningDateRangeYearBounds(screeningContext?.dateRange);
+  if (dateBounds) {
+    const pubYearMatch = FOUR_DIGIT_YEAR_RE.exec(record.pubDate || '');
+    if (pubYearMatch) {
+      const pubYear = Number.parseInt(pubYearMatch[1], 10);
+      const isBeforeStart = dateBounds.startYear !== undefined && pubYear < dateBounds.startYear;
+      const isAfterEnd = dateBounds.endYear !== undefined && pubYear > dateBounds.endYear;
+      if (isBeforeStart || isAfterEnd) {
+        return {
+          status: 'excluded',
+          exclusionReason: PRISMA_EXCLUSION_LABELS_FR.other,
+          evidenceSnippet: `Année de publication (${pubYear}) hors fenêtre temporelle configurée (${dateBounds.normalizedLabel}) : exclu de façon déterministe.`,
+          evaluatedBy: 'local_guardrail'
+        };
+      }
+    }
+  }
+
+  // 3. Modèle préclinique animal pur (`Animals` sans `Humans` dans `meshHeadings` + aucun type d'étude clinique humaine)
+  if (isHumanClinicalReviewScope(screeningContext) && (record.meshHeadings?.length ?? 0) > 0) {
+    const mainMeshHeadings = (record.meshHeadings ?? []).map((mh) =>
+      mh.split('/')[0].replace(/^\*+/, '').trim().toLowerCase()
+    );
+    const hasAnimalsMesh = mainMeshHeadings.includes('animals');
+    const hasHumansMesh = mainMeshHeadings.includes('humans');
+    const hasHumanClinicalPubType = normalizedPubTypes.some(
+      (pt) => PRIMARY_STUDY_PUBTYPE_SET.has(pt) || ELIGIBLE_STUDY_PUBTYPE_RE.test(pt)
+    );
+    if (hasAnimalsMesh && !hasHumansMesh && !hasHumanClinicalPubType) {
+      return {
+        status: 'excluded',
+        exclusionReason: PRISMA_EXCLUSION_LABELS_FR.preclinical,
+        evidenceSnippet:
+          'Descripteur MeSH Animals sans Humans ni type d\'étude clinique humaine : modèle préclinique exclu de façon déterministe.',
+        evaluatedBy: 'local_guardrail'
+      };
+    }
+  }
+
+  // 4. Protocoles de revues systématiques / méta-analyses lorsque la littérature secondaire n'est pas autorisée
+  if (
+    !secondaryAllowed &&
+    !hasPrimaryStudyType &&
+    SR_MA_PROTOCOL_TITLE_RE.test(record.title || '')
+  ) {
+    return {
+      status: 'excluded',
+      exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
+      evidenceSnippet:
+        'Protocole de revue systématique / méta-analyse exclu en revue d\'études primaires (0 token).',
+      evaluatedBy: 'local_guardrail'
+    };
+  }
+
   if (isTrialRegistryOrProtocolRecord(record)) {
     return {
       status: 'maybe',
@@ -190,8 +349,6 @@ export function evaluateDeterministicScreeningPreFilter(
     };
   }
 
-  const rawPubTypes = (record.publicationTypes ?? []).map((pt) => pt.trim()).filter(Boolean);
-  const normalizedPubTypes = rawPubTypes.map((pt) => pt.toLowerCase());
   const matchedNonOriginal = rawPubTypes.filter((pt) =>
     PURE_NON_ORIGINAL_PUBTYPE_SET.has(pt.toLowerCase())
   );
@@ -215,12 +372,6 @@ export function evaluateDeterministicScreeningPreFilter(
   }
 
   if (isSystematicOnlyScreening(screeningContext)) {
-    const hasExplicitSecondarySynthesis = normalizedPubTypes.some((pt) =>
-      EXPLICIT_SECONDARY_SYNTHESIS_PUBTYPE_SET.has(pt)
-    );
-    const hasPrimaryStudyType = normalizedPubTypes.some((pt) =>
-      PRIMARY_STUDY_PUBTYPE_SET.has(pt)
-    );
     if (hasPrimaryStudyType && !hasExplicitSecondarySynthesis) {
       return {
         status: 'excluded',
@@ -229,6 +380,29 @@ export function evaluateDeterministicScreeningPreFilter(
           'Étude primaire isolée exclue de façon déterministe en mode Revues systématiques / Méta-analyses exclusif.',
         evaluatedBy: 'local_guardrail'
       };
+    }
+  }
+
+  // 5. Revues narratives pures / synthèses secondaires sans données primaires lorsque !allowsSecondaryLiterature (AVANT hasMissingOrEmptyAbstract)
+  if (!secondaryAllowed) {
+    const hasSecondaryOrReviewType = normalizedPubTypes.some((pt) =>
+      SECONDARY_OR_REVIEW_PUBTYPE_SET.has(pt)
+    );
+    const hasPrimaryExcludingReviewType = normalizedPubTypes.some((pt) =>
+      PRIMARY_EXCLUDING_REVIEW_PUBTYPE_SET.has(pt)
+    );
+    if (hasSecondaryOrReviewType && !hasPrimaryExcludingReviewType) {
+      const combinedText = `${record.title || ''} ${record.abstract || ''}`;
+      if (hasExplicitSecondarySynthesis || !PRIMARY_STUDY_MARKER_RE.test(combinedText)) {
+        return {
+          status: 'excluded',
+          exclusionReason: PRISMA_EXCLUSION_LABELS_FR.study_design,
+          evidenceSnippet: hasExplicitSecondarySynthesis
+            ? 'Revue systématique / méta-analyse / NMA exclue en revue d\'études primaires (utile pour recoupement bibliographique / snowballing).'
+            : 'Revue narrative / synthèse sans marqueur d\'étude primaire exclue de façon déterministe avant dépouillement IA.',
+          evaluatedBy: 'local_guardrail'
+        };
+      }
     }
   }
 
@@ -423,6 +597,9 @@ export function initializeUnscreenedArticles(articles: readonly RawPubMedArticle
   return articles.map(art => normalizePubMedToCanonical(art));
 }
 
+export const SCREENING_BATCH_SIZE = 15;
+export const SCREENING_CONCURRENCY = 4;
+
 /**
  * Dépouillement clinique intégral par lots avec respect du principe de précaution Cochrane.
  * Émet les résultats par lots (`onArticlesScreenedBatch`) pour une fusion O(N) sans re-rendus unitaires.
@@ -451,8 +628,8 @@ export async function runAgentScreeningDeep(
 
   const total = articles.length;
   const config = getAiConfig();
-  const BATCH_SIZE = 20;
-  const CONCURRENCY = 2;
+  const BATCH_SIZE = SCREENING_BATCH_SIZE;
+  const CONCURRENCY = SCREENING_CONCURRENCY;
   const providerLabel = getActiveProviderLabel(config, 'batch');
   const evaluatedBy = 'openai' as const;
   const includedFallbackNote =
@@ -470,6 +647,7 @@ export async function runAgentScreeningDeep(
   const screenedSlots: Array<ScreenedArticle | undefined> = new Array(total);
   let completedCount = 0;
   let failedPendingCount = 0;
+  const failedRecordKeySet = new Set<string>();
   let lastErrorMessage: string | undefined;
   let fatalAuthError: Error | null = null;
 
@@ -532,9 +710,14 @@ export async function runAgentScreeningDeep(
   const markItemsPending = (items: readonly IndexedArticle[], countAsFailure = false) => {
     for (const entry of items) {
       if (!screenedSlots[entry.slotIndex]) {
-        screenedSlots[entry.slotIndex] = buildPendingArticle(entry.article);
+        const pendingArt = buildPendingArticle(entry.article);
+        screenedSlots[entry.slotIndex] = pendingArt;
         if (countAsFailure) {
           failedPendingCount++;
+          const failedKey = getArticleKey(pendingArt);
+          if (failedKey) {
+            failedRecordKeySet.add(failedKey);
+          }
         }
       }
     }
@@ -570,6 +753,7 @@ export async function runAgentScreeningDeep(
           ...(base.doi ? { doi: base.doi } : {}),
           ...(base.url ? { url: base.url } : {}),
           ...(base.source ? { source: base.source } : {}),
+          ...(base.pubDate ? { pubDate: base.pubDate } : {}),
           identifiers: base.identifiers,
           sources: base.sources,
           recordKind: base.recordKind,
@@ -675,7 +859,8 @@ export async function runAgentScreeningDeep(
             : guarded.status === 'maybe'
               ? 'Information partielle au résumé : à vérifier sur texte intégral.'
               : PRISMA_EXCLUSION_LABELS_FR.other),
-        evaluatedBy
+        evaluatedBy,
+        ...(aiRes.evaluatedModel ? { evaluatedModel: aiRes.evaluatedModel } : {})
       };
       recordScreenedSlot(slotIndex, screened);
       batchScreened.push(screened);
@@ -804,7 +989,13 @@ export async function runAgentScreeningDeep(
 
   return {
     ...metrics,
-    ...(failedPendingCount > 0 ? { failedPendingCount, lastErrorMessage } : {})
+    ...(failedPendingCount > 0
+      ? {
+          failedPendingCount,
+          lastErrorMessage,
+          failedRecordKeys: Array.from(failedRecordKeySet)
+        }
+      : {})
   };
 }
 
