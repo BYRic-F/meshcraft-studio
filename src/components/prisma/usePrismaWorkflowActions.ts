@@ -1,0 +1,861 @@
+import { useEffect, useRef } from 'react';
+import type React from 'react';
+import {
+  type ScreenedArticle,
+  normalizePubMedToCanonical,
+  runAgentScreeningDeep,
+  selectPendingArticlesBatch,
+  mergeScreenedArticlesBatch
+} from '../../services/agentScreener';
+import { fetchExtendedPubMedArticles, MAX_PUBMED_IMPORT_LIMIT } from '../../services/pubmedApi';
+import {
+  resolveEffectiveDateBounds,
+  resolveSessionLoadedQueryReset,
+  type PipelineSettings
+} from '../../services/multiAgentWorkflow';
+import { parseRisContent } from '../../services/risParserService';
+import {
+  deduplicateAndMergeCorpus,
+  ensureBaselinePubMedBatch,
+  mergeImportBatchIdempotent
+} from '../../services/deduplicationService';
+import {
+  hydrateLegacyScreenedArticle,
+  validateImportFileSize
+} from '../../services/reviewStorageService';
+import {
+  type BibliographicSource,
+  type CorpusDeduplicationStats,
+  type SourceImportBatch,
+  computeContentFingerprint,
+  getArticleKey,
+  isTrialRegistryOrProtocolRecord
+} from '../../services/studyRecordTypes';
+import {
+  type Rob2ArticleEvaluation,
+  type ScreeningContext,
+  normalizeScreeningDateRange,
+  runRoB2BatchEvaluationIsolated,
+  selectUnassessedRobBatch,
+  computeCochraneOverallRating,
+  mapErrorToUserMessage
+} from '../../services/localAiService';
+import {
+  exportToRayyanRis,
+  exportToRayyanCsv,
+  parseRayyanImport,
+  applyRayyanDecisions
+} from '../../services/rayyanAndMatrixService';
+import type { TranslationDictionary } from '../../i18n';
+import {
+  type CorpusLoadProgressState,
+  type FeedbackBannerState,
+  type PrismaPicoInput,
+  type RobProgressState,
+  type ScreeningProgressState,
+  getSourceDisplayBadge,
+  resolveEffectiveRobDesign
+} from './prismaHelpers';
+
+export interface UsePrismaWorkflowActionsParams {
+  readonly t: TranslationDictionary;
+  readonly pico: PrismaPicoInput;
+  readonly pubmedQuery: string;
+  readonly pubmedIdentified: number;
+  readonly pubmedIdList?: readonly string[];
+  readonly realArticlesLength: number;
+  readonly hydratedForQuery: string;
+  readonly onCorpusLoadedForQuery?: (query: string) => void;
+  readonly isActive: boolean;
+  readonly reviewSessionId: number;
+  readonly onScreeningActiveChange?: (active: boolean) => void;
+  readonly settings?: PipelineSettings;
+  readonly rawClinicalQuestion: string;
+  readonly articles: ScreenedArticle[];
+  readonly setArticles: React.Dispatch<React.SetStateAction<ScreenedArticle[]>>;
+  readonly importBatches: readonly SourceImportBatch[];
+  readonly setImportBatches: React.Dispatch<React.SetStateAction<SourceImportBatch[]>>;
+  readonly setDeduplicationStats: (next: CorpusDeduplicationStats | undefined) => void;
+  readonly setCurrentPage: React.Dispatch<React.SetStateAction<number>>;
+  readonly setExpandedAbstracts: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  readonly setConfirmAllScreening: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly isLoadingCorpus: boolean;
+  readonly setIsLoadingCorpus: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly setLoadProgress: React.Dispatch<React.SetStateAction<CorpusLoadProgressState | null>>;
+  readonly setLoadError: React.Dispatch<React.SetStateAction<string | null>>;
+  readonly loadRetryToken: number;
+  readonly setLoadRetryToken: React.Dispatch<React.SetStateAction<number>>;
+  readonly isImportingRis: boolean;
+  readonly setIsImportingRis: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly isScreening: boolean;
+  readonly setIsScreening: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly setScreeningProgress: React.Dispatch<React.SetStateAction<ScreeningProgressState | null>>;
+  readonly includeAiNotesInRayyan: boolean;
+  readonly setFeedbackBanner: React.Dispatch<React.SetStateAction<FeedbackBannerState | null>>;
+  readonly step4ScopedArticles: readonly ScreenedArticle[];
+  readonly robEvaluations: Record<string, Rob2ArticleEvaluation>;
+  readonly setRobEvaluations: React.Dispatch<React.SetStateAction<Record<string, Rob2ArticleEvaluation>>>;
+  readonly isEvaluatingRob: boolean;
+  readonly setIsEvaluatingRob: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly setConfirmAllRob: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly setRobProgress: React.Dispatch<React.SetStateAction<RobProgressState | null>>;
+  readonly paginatedArticles: readonly ScreenedArticle[];
+  readonly allPageAbstractsExpanded: boolean;
+  readonly setCopiedFlag: React.Dispatch<React.SetStateAction<string | null>>;
+}
+
+export interface PrismaWorkflowActions {
+  readonly handleManualDecision: (
+    articleKey: string,
+    newStatus: 'included' | 'maybe' | 'excluded',
+    customReason?: string
+  ) => void;
+  readonly handleImportRisFiles: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
+  readonly handleRunBatchScreening: (limit?: number) => Promise<void>;
+  readonly handleStopScreening: () => void;
+  readonly handleDownloadRayyan: (format: 'ris' | 'csv') => void;
+  readonly handleImportRayyanFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
+  readonly handleRunBatchRob2: (limit?: number) => Promise<void>;
+  readonly handleStopRob: () => void;
+  readonly handleCycleRobDomain: (
+    art: ScreenedArticle,
+    domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5'
+  ) => void;
+  readonly handleTogglePageAbstracts: () => void;
+  readonly handleCopyText: (text: string, key: string) => void;
+}
+
+export function usePrismaWorkflowActions(
+  params: UsePrismaWorkflowActionsParams
+): PrismaWorkflowActions {
+  const {
+    t,
+    pico,
+    pubmedQuery,
+    pubmedIdentified,
+    pubmedIdList,
+    realArticlesLength,
+    hydratedForQuery,
+    onCorpusLoadedForQuery,
+    isActive,
+    reviewSessionId,
+    onScreeningActiveChange,
+    settings,
+    rawClinicalQuestion,
+    articles,
+    setArticles,
+    importBatches,
+    setImportBatches,
+    setDeduplicationStats,
+    setCurrentPage,
+    setExpandedAbstracts,
+    setConfirmAllScreening,
+    isLoadingCorpus,
+    setIsLoadingCorpus,
+    setLoadProgress,
+    setLoadError,
+    loadRetryToken,
+    setLoadRetryToken,
+    isImportingRis,
+    setIsImportingRis,
+    isScreening,
+    setIsScreening,
+    setScreeningProgress,
+    includeAiNotesInRayyan,
+    setFeedbackBanner,
+    step4ScopedArticles,
+    robEvaluations,
+    setRobEvaluations,
+    isEvaluatingRob,
+    setIsEvaluatingRob,
+    setConfirmAllRob,
+    setRobProgress,
+    paginatedArticles,
+    allPageAbstractsExpanded,
+    setCopiedFlag
+  } = params;
+
+  const importBatchesRef = useRef<readonly SourceImportBatch[]>(importBatches);
+  const articlesRef = useRef<ScreenedArticle[]>(articles);
+  const loadedQueryRef = useRef<string>('');
+  const activeLoadIdRef = useRef<number>(0);
+  const sessionIdRef = useRef<number>(reviewSessionId);
+  const cancelScreeningRef = useRef<boolean>(false);
+  const screeningAbortRef = useRef<AbortController | null>(null);
+  const cancelRobRef = useRef<boolean>(false);
+  const robAbortRef = useRef<AbortController | null>(null);
+  const hydratedForQueryRef = useRef<string>(hydratedForQuery || '');
+
+  useEffect(() => {
+    importBatchesRef.current = importBatches;
+  }, [importBatches]);
+  useEffect(() => {
+    articlesRef.current = articles;
+  }, [articles]);
+  useEffect(() => {
+    hydratedForQueryRef.current = hydratedForQuery || '';
+  }, [hydratedForQuery]);
+
+  // Annulation propre des tâches asynchrones (screening / RoB 2 / chargement corpus) lors d'un changement de revue
+  useEffect(() => {
+    sessionIdRef.current = reviewSessionId;
+    cancelScreeningRef.current = true;
+    screeningAbortRef.current?.abort();
+    screeningAbortRef.current = null;
+    cancelRobRef.current = true;
+    robAbortRef.current?.abort();
+    robAbortRef.current = null;
+    activeLoadIdRef.current += 1;
+    loadedQueryRef.current = resolveSessionLoadedQueryReset(
+      hydratedForQueryRef.current,
+      articlesRef.current.length
+    );
+  }, [reviewSessionId]);
+
+  useEffect(() => {
+    return () => {
+      cancelScreeningRef.current = true;
+      screeningAbortRef.current?.abort();
+      cancelRobRef.current = true;
+      robAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    onScreeningActiveChange?.(isScreening);
+  }, [isScreening, onScreeningActiveChange]);
+
+  useEffect(() => {
+    if (!hydratedForQuery) {
+      loadedQueryRef.current = '';
+    }
+  }, [hydratedForQuery]);
+
+  // Chargement exhaustif à la demande (efetch XML par lots de 500, plafond 5 000) déclenché uniquement
+  // lors de l'activation de l'Étape 3 pour une nouvelle pubmedQuery non encore chargée.
+  // Garde-fou critique : si la revue a été restaurée (F5, « Reprendre » ou import .json)
+  // avec des articles déjà peuplés pour cette requête, on synchronise loadedQueryRef sans ré-interroger PubMed.
+  useEffect(() => {
+    const trimmedQuery = (pubmedQuery || '').trim();
+    if (!trimmedQuery) return;
+
+    if (
+      hydratedForQuery &&
+      hydratedForQuery.trim() === trimmedQuery &&
+      articlesRef.current.length > 0 &&
+      loadRetryToken === 0
+    ) {
+      loadedQueryRef.current = trimmedQuery;
+      return;
+    }
+
+    if (!isActive) return;
+    if (loadedQueryRef.current === trimmedQuery && loadRetryToken === 0) return;
+
+    const targetToLoad = Math.min(
+      MAX_PUBMED_IMPORT_LIMIT,
+      pubmedIdentified || (pubmedIdList?.length ?? realArticlesLength)
+    );
+
+    if (targetToLoad === 0) {
+      loadedQueryRef.current = trimmedQuery;
+      onCorpusLoadedForQuery?.(trimmedQuery);
+      return;
+    }
+
+    const controller = new AbortController();
+    const loadId = ++activeLoadIdRef.current;
+    const activeSession = sessionIdRef.current;
+    let cancelled = false;
+
+    const isStillCurrentLoad = (): boolean =>
+      !cancelled && activeLoadIdRef.current === loadId && sessionIdRef.current === activeSession;
+
+    const loadFullCorpus = async () => {
+      setIsLoadingCorpus(true);
+      setLoadError(null);
+      setLoadProgress({ current: 0, total: targetToLoad });
+
+      try {
+        const loadedArticles = await fetchExtendedPubMedArticles(
+          trimmedQuery,
+          targetToLoad,
+          [],
+          (current, total) => {
+            if (isStillCurrentLoad()) {
+              setLoadProgress({ current, total });
+            }
+          },
+          pubmedIdList,
+          controller.signal
+        );
+
+        if (isStillCurrentLoad()) {
+          loadedQueryRef.current = trimmedQuery;
+          setLoadRetryToken(0);
+
+          const pubmedCanonical = loadedArticles.map(art => normalizePubMedToCanonical(art));
+          const pubmedRegistryCount = pubmedCanonical.filter(rec =>
+            isTrialRegistryOrProtocolRecord(rec)
+          ).length;
+          const pubmedBatch: SourceImportBatch = {
+            batchId: `pubmed:${trimmedQuery.slice(0, 64)}`,
+            source: 'pubmed',
+            importedAt: Date.now(),
+            rawRecordCount: pubmedCanonical.length,
+            registryRecordCount: pubmedRegistryCount,
+            rawBySource: { pubmed: pubmedCanonical.length }
+          };
+          const { batches: nextBatches } = mergeImportBatchIdempotent(
+            importBatchesRef.current,
+            pubmedBatch
+          );
+          const existingCanonical = (articlesRef.current || []).map(item =>
+            hydrateLegacyScreenedArticle(item)
+          );
+          const merged = deduplicateAndMergeCorpus(
+            existingCanonical,
+            pubmedCanonical,
+            nextBatches
+          );
+
+          importBatchesRef.current = nextBatches;
+          setImportBatches(nextBatches);
+          setDeduplicationStats(merged.stats);
+          setArticles(merged.records);
+          onCorpusLoadedForQuery?.(trimmedQuery);
+          setCurrentPage(1);
+          setExpandedAbstracts({});
+          setConfirmAllScreening(false);
+        }
+      } catch (err: unknown) {
+        if (isStillCurrentLoad() && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setLoadError(mapErrorToUserMessage(err));
+        }
+      } finally {
+        if (activeLoadIdRef.current === loadId) {
+          setIsLoadingCorpus(false);
+          setLoadProgress(null);
+        }
+      }
+    };
+
+    void loadFullCorpus();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (activeLoadIdRef.current === loadId) {
+        setIsLoadingCorpus(false);
+        setLoadProgress(null);
+      }
+    };
+  }, [
+    isActive,
+    pubmedQuery,
+    pubmedIdentified,
+    pubmedIdList,
+    loadRetryToken,
+    realArticlesLength,
+    hydratedForQuery,
+    reviewSessionId,
+    onCorpusLoadedForQuery,
+    setArticles,
+    setImportBatches,
+    setDeduplicationStats,
+    setIsLoadingCorpus,
+    setLoadError,
+    setLoadProgress,
+    setLoadRetryToken,
+    setCurrentPage,
+    setExpandedAbstracts,
+    setConfirmAllScreening
+  ]);
+
+  // Actions de décision humaine sur une carte d'article (par clé canonique `art.id`)
+  const handleManualDecision = (
+    articleKey: string,
+    newStatus: 'included' | 'maybe' | 'excluded',
+    customReason?: string
+  ) => {
+    const defaultReason = t.step3.exclusionReasons[0];
+    setArticles(prev =>
+      prev.map(art => {
+        if (getArticleKey(art) !== articleKey) return art;
+        return {
+          ...art,
+          status: newStatus,
+          exclusionReason:
+            newStatus === 'excluded' ? (customReason || art.exclusionReason || defaultReason) : undefined,
+          evidenceSnippet:
+            newStatus === 'included'
+              ? t.step3.manualNoteIncluded
+              : newStatus === 'maybe'
+                ? t.step3.manualNoteMaybe
+                : t.step3.manualNoteExcluded,
+          evaluatedBy: 'manual'
+        };
+      })
+    );
+  };
+
+  // Import multi-fichiers RIS (Cochrane Reviews, CENTRAL, Embase) avec fusion idempotente
+  const handleImportRisFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0 || isImportingRis || isLoadingCorpus || isScreening) {
+      e.target.value = '';
+      return;
+    }
+
+    const activeSession = sessionIdRef.current;
+    setIsImportingRis(true);
+    setFeedbackBanner(null);
+
+    try {
+      const files = Array.from(fileList);
+      const parsedPayloads: Array<{
+        readonly fileName: string;
+        readonly contentHash: string;
+        readonly parsed: ReturnType<typeof parseRisContent>;
+      }> = [];
+
+      for (const file of files) {
+        const sizeCheck = validateImportFileSize(file);
+        if (!sizeCheck.ok) {
+          setFeedbackBanner({
+            kind: 'error',
+            text: t.step3.importFileTooLargeError
+              .replace('{file}', sizeCheck.fileName)
+              .replace('{size}', sizeCheck.actualSizeMb)
+              .replace('{max}', String(sizeCheck.maxSizeMb))
+          });
+          continue;
+        }
+        const text = await file.text();
+        if (sessionIdRef.current !== activeSession) return;
+        const parsed = parseRisContent(text, { fileName: file.name });
+        if (parsed.records.length === 0) {
+          setFeedbackBanner({
+            kind: 'error',
+            text: t.step3.multiBaseImportEmpty.replace('{file}', file.name)
+          });
+          continue;
+        }
+        parsedPayloads.push({
+          fileName: file.name,
+          contentHash: computeContentFingerprint(text),
+          parsed
+        });
+      }
+
+      if (sessionIdRef.current !== activeSession) return;
+
+      let workingRecords = (articlesRef.current || []).map(art => hydrateLegacyScreenedArticle(art));
+      let currentBatches = ensureBaselinePubMedBatch(workingRecords, importBatchesRef.current);
+      const acceptedBatches: SourceImportBatch[] = [];
+      const newRisRecords: ReturnType<typeof hydrateLegacyScreenedArticle>[] = [];
+      let skippedDuplicateFiles = 0;
+      const detectedSourceLabels = new Set<string>();
+
+      for (const item of parsedPayloads) {
+        const batch: SourceImportBatch = {
+          batchId: `ris:${item.parsed.detectedSource}:${item.contentHash}`,
+          source: item.parsed.detectedSource,
+          fileName: item.fileName,
+          contentHash: item.contentHash,
+          importedAt: Date.now(),
+          rawRecordCount: item.parsed.rawRecordCount,
+          registryRecordCount: item.parsed.registryRecordCount,
+          rawBySource: item.parsed.rawBySource
+        };
+        const initialBatchMerge = mergeImportBatchIdempotent(currentBatches, batch);
+        if (initialBatchMerge.wasDuplicateBatch) {
+          skippedDuplicateFiles += 1;
+          continue;
+        }
+        const itemPreview = deduplicateAndMergeCorpus(
+          workingRecords,
+          item.parsed.records,
+          currentBatches
+        );
+        const batchMerge = mergeImportBatchIdempotent(currentBatches, batch, {
+          isFullyOverlappingReimport: itemPreview.isFullyOverlappingReimport
+        });
+        if (batchMerge.wasDuplicateBatch) {
+          skippedDuplicateFiles += 1;
+          continue;
+        }
+        currentBatches = batchMerge.batches;
+        workingRecords = itemPreview.records;
+        acceptedBatches.push(batch);
+        newRisRecords.push(...item.parsed.records);
+        const activeBatchSources = (
+          Object.entries(item.parsed.rawBySource) as Array<[BibliographicSource, number | undefined]>
+        ).filter(([, count]) => typeof count === 'number' && count > 0);
+        if (activeBatchSources.length > 0) {
+          for (const [src] of activeBatchSources) {
+            detectedSourceLabels.add(getSourceDisplayBadge(src, t.step3));
+          }
+        } else {
+          detectedSourceLabels.add(getSourceDisplayBadge(item.parsed.detectedSource, t.step3));
+        }
+      }
+
+      if (acceptedBatches.length > 0 && newRisRecords.length > 0) {
+        const latestExisting = (articlesRef.current || []).map(art => hydrateLegacyScreenedArticle(art));
+        const previewMerge = deduplicateAndMergeCorpus(latestExisting, newRisRecords, currentBatches);
+
+        importBatchesRef.current = currentBatches;
+        setImportBatches(currentBatches);
+        setDeduplicationStats(previewMerge.stats);
+        setArticles(prev => {
+          const prevCanonical = (prev || []).map(art => hydrateLegacyScreenedArticle(art));
+          return deduplicateAndMergeCorpus(prevCanonical, newRisRecords, currentBatches).records;
+        });
+        setCurrentPage(1);
+        setFeedbackBanner({
+          kind: 'success',
+          text: t.step3.multiBaseImportSuccess
+            .replace('{added}', String(previewMerge.addedRecordsCount))
+            .replace('{merged}', String(previewMerge.mergedDuplicatesCount))
+            .replace('{source}', Array.from(detectedSourceLabels).join(', '))
+        });
+      } else if (skippedDuplicateFiles > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step3.multiBaseImportDuplicate
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current === activeSession) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      setIsImportingRis(false);
+      e.target.value = '';
+    }
+  };
+
+  // Lancement du pré-dépouillement IA par lots (tranche de 50 en attente ou totalité après confirmation)
+  const handleRunBatchScreening = async (limit?: number) => {
+    if (isScreening || isLoadingCorpus || isImportingRis || articles.length === 0) return;
+    const pendingSlice = selectPendingArticlesBatch(articles, limit);
+    if (pendingSlice.length === 0) return;
+
+    const activeSession = sessionIdRef.current;
+    setConfirmAllScreening(false);
+    setIsScreening(true);
+    setFeedbackBanner(null);
+    cancelScreeningRef.current = false;
+
+    const controller = new AbortController();
+    screeningAbortRef.current = controller;
+
+    const effectiveBounds = resolveEffectiveDateBounds(settings?.dateRange, settings?.filters);
+    const rawExplicitDateRange = settings?.dateRange?.enabled
+      ? [
+          settings.dateRange.startDate || (settings.dateRange.startYear ? String(settings.dateRange.startYear) : ''),
+          settings.dateRange.endDate || (settings.dateRange.endYear ? String(settings.dateRange.endYear) : '')
+        ]
+          .filter(Boolean)
+          .join(' – ')
+      : effectiveBounds.enabled
+        ? `${effectiveBounds.pubmedStart} – ${effectiveBounds.pubmedEnd}`
+        : '';
+    const formattedDateRange = normalizeScreeningDateRange(rawExplicitDateRange) || undefined;
+
+    const screeningContext: ScreeningContext = {
+      ...(settings?.approach ? { approach: settings.approach } : {}),
+      ...(rawClinicalQuestion.trim() ? { rawClinicalQuestion: rawClinicalQuestion.trim() } : {}),
+      ...(settings?.filters && settings.filters.length > 0 ? { activeFilters: settings.filters } : {}),
+      ...(formattedDateRange ? { dateRange: formattedDateRange } : {}),
+      ...(settings?.activePico
+        ? {
+            activePico: {
+              p: settings.activePico.p,
+              i: settings.activePico.i,
+              c: settings.activePico.c,
+              o: settings.activePico.o
+            }
+          }
+        : {})
+    };
+
+    try {
+      const report = await runAgentScreeningDeep(
+        pendingSlice,
+        pico,
+        (current, total, message) => {
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setScreeningProgress({ current, total, message });
+          }
+        },
+        screenedBatch => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+          setArticles(prev => mergeScreenedArticlesBatch(prev, screenedBatch));
+        },
+        () => cancelScreeningRef.current || sessionIdRef.current !== activeSession,
+        controller.signal,
+        screeningContext
+      );
+      if (sessionIdRef.current === activeSession && report.failedPendingCount && report.failedPendingCount > 0) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: `${report.lastErrorMessage || t.step3.screeningBatchErrorFallback} (${t.step3.screeningBatchPartialPending.replace('{n}', String(report.failedPendingCount))})`
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      if (screeningAbortRef.current === controller) {
+        screeningAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsScreening(false);
+        setScreeningProgress(null);
+      }
+    }
+  };
+
+  const handleStopScreening = () => {
+    cancelScreeningRef.current = true;
+    screeningAbortRef.current?.abort();
+  };
+
+  // Export Rayyan (.ris ou .csv)
+  const handleDownloadRayyan = (format: 'ris' | 'csv') => {
+    const content = format === 'ris'
+      ? exportToRayyanRis(articles, includeAiNotesInRayyan)
+      : exportToRayyanCsv(articles, includeAiNotesInRayyan);
+    const mime = format === 'ris' ? 'application/x-research-info-systems;charset=utf-8' : 'text/csv;charset=utf-8';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `meshcraft_rayyan_export.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Import décisions Rayyan (.ris ou .csv)
+  const handleImportRayyanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || isImportingRis || isLoadingCorpus) {
+      e.target.value = '';
+      return;
+    }
+    const sizeCheck = validateImportFileSize(file);
+    if (!sizeCheck.ok) {
+      setFeedbackBanner({
+        kind: 'error',
+        text: t.step3.importFileTooLargeError
+          .replace('{file}', sizeCheck.fileName)
+          .replace('{size}', sizeCheck.actualSizeMb)
+          .replace('{max}', String(sizeCheck.maxSizeMb))
+      });
+      e.target.value = '';
+      return;
+    }
+    const activeSession = sessionIdRef.current;
+    try {
+      const text = await file.text();
+      if (sessionIdRef.current !== activeSession) return;
+      const decisions = parseRayyanImport(text);
+      if (decisions.size === 0) {
+        setFeedbackBanner({ kind: 'error', text: t.step3.rayyanImportEmpty });
+      } else {
+        setArticles(prev => applyRayyanDecisions(prev, decisions));
+        setFeedbackBanner({
+          kind: 'success',
+          text: t.step3.rayyanImportSuccess.replace('{n}', String(decisions.size))
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current === activeSession) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleRunBatchRob2 = async (limit?: number) => {
+    if (isEvaluatingRob) return;
+    const toEvaluate = selectUnassessedRobBatch(step4ScopedArticles, robEvaluations, limit);
+    if (toEvaluate.length === 0) return;
+
+    const activeSession = sessionIdRef.current;
+    setConfirmAllRob(false);
+    setIsEvaluatingRob(true);
+    setFeedbackBanner(null);
+    cancelRobRef.current = false;
+
+    const controller = new AbortController();
+    robAbortRef.current = controller;
+
+    let totalEvaluated = 0;
+
+    try {
+      setRobProgress({ current: 0, total: toEvaluate.length });
+      const outcome = await runRoB2BatchEvaluationIsolated(toEvaluate, {
+        batchSize: 20,
+        concurrency: 2,
+        abortSignal: controller.signal,
+        robContext: {
+          ...(settings?.approach ? { approach: settings.approach } : {}),
+          pico: {
+            p: pico.p,
+            i: pico.i,
+            c: pico.c,
+            o: pico.o
+          }
+        },
+        onBatchComplete: (results) => {
+          if (sessionIdRef.current !== activeSession || controller.signal.aborted) {
+            return;
+          }
+          totalEvaluated += results.size;
+          setRobEvaluations(prev => {
+            const next = { ...prev };
+            for (const [entryKey, r] of results.entries()) {
+              const targetKey = r.recordId || entryKey;
+              if (!next[targetKey] && !(r.pmid && next[r.pmid])) {
+                next[targetKey] = r;
+              }
+            }
+            return next;
+          });
+        },
+        onProgress: (current, total) => {
+          if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+            setRobProgress({ current, total });
+          }
+        }
+      });
+
+      if (sessionIdRef.current !== activeSession) return;
+      if (outcome.aborted || cancelRobRef.current || controller.signal.aborted) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.robStoppedFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else if (outcome.failedBatches > 0 && totalEvaluated > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.robPartialFeedback
+            .replace('{n}', String(totalEvaluated))
+            .replace('{failed}', String(outcome.failedBatches))
+        });
+      } else if (totalEvaluated > 0) {
+        setFeedbackBanner({
+          kind: 'success',
+          text: t.step4.robDoneFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else if (outcome.failedBatches > 0) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: t.step4.robFailedFeedback
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current !== activeSession) return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.robStoppedFeedback.replace('{n}', String(totalEvaluated))
+        });
+      } else {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      if (robAbortRef.current === controller) {
+        robAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsEvaluatingRob(false);
+        setRobProgress(null);
+      }
+    }
+  };
+
+  const handleStopRob = () => {
+    cancelRobRef.current = true;
+    robAbortRef.current?.abort();
+  };
+
+  const handleCycleRobDomain = (art: ScreenedArticle, domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5') => {
+    const effectiveDesign = resolveEffectiveRobDesign(art, robEvaluations);
+    if (
+      effectiveDesign === 'other' ||
+      effectiveDesign === 'trial_registry' ||
+      effectiveDesign === 'review'
+    ) {
+      return;
+    }
+
+    const artKey = getArticleKey(art);
+    const existing = robEvaluations[artKey] || (art.pmid ? robEvaluations[art.pmid] : undefined) || {
+      recordId: artKey,
+      pmid: art.pmid?.trim() || '',
+      d1: 'moderate' as const,
+      d2: 'moderate' as const,
+      d3: 'moderate' as const,
+      d4: 'moderate' as const,
+      d5: 'moderate' as const,
+      overall: 'moderate' as const,
+      studyDesign: effectiveDesign,
+      justification: t.step4.robManualJustification,
+      evaluatedBy: t.step4.robManualEvaluator
+    };
+
+    const order: ReadonlyArray<'low' | 'moderate' | 'high'> = ['low', 'moderate', 'high'];
+    const currentVal = existing[domainKey];
+    const currentIdx = currentVal === 'na' ? -1 : order.indexOf(currentVal);
+    const nextVal = order[(currentIdx + 1) % order.length];
+    const updated: Rob2ArticleEvaluation = {
+      ...existing,
+      recordId: artKey,
+      [domainKey]: nextVal,
+      evaluatedBy: t.step4.robManualEvaluator
+    };
+    updated.overall = computeCochraneOverallRating(updated.d1, updated.d2, updated.d3, updated.d4, updated.d5);
+
+    setRobEvaluations(prev => ({
+      ...prev,
+      [artKey]: updated
+    }));
+  };
+
+  const handleTogglePageAbstracts = () => {
+    setExpandedAbstracts(prev => {
+      const next = { ...prev };
+      const targetState = !allPageAbstractsExpanded;
+      for (const art of paginatedArticles) {
+        next[getArticleKey(art)] = targetState;
+      }
+      return next;
+    });
+  };
+
+  const handleCopyText = (text: string, key: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedFlag(key);
+    setTimeout(() => setCopiedFlag(null), 2000);
+  };
+
+  return {
+    handleManualDecision,
+    handleImportRisFiles,
+    handleRunBatchScreening,
+    handleStopScreening,
+    handleDownloadRayyan,
+    handleImportRayyanFile,
+    handleRunBatchRob2,
+    handleStopRob,
+    handleCycleRobDomain,
+    handleTogglePageAbstracts,
+    handleCopyText
+  };
+}

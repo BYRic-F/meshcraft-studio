@@ -309,8 +309,8 @@ describe('Sous-lot F1 · Toggle réversible des axes (P/I/C/O/NOT) & raccourcis 
     );
     expect(isPicoStale).toBe(false);
 
-    // Le volume PubMed reste marqué périmé pour permettre le recalcul en 1 clic
-    expect(outcome.nextResult.lastCountedPubMedQuery).toBe(initialBuilt.pubmedQuery);
+    // Le volume PubMed est invalidé (lastCountedPubMedQuery remis à undefined) pour garantir le recalcul en 1 clic
+    expect(outcome.nextResult.lastCountedPubMedQuery).toBeUndefined();
     expect(outcome.nextResult.pubmedQuery).not.toBe(initialBuilt.pubmedQuery);
   });
 

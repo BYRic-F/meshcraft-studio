@@ -25,6 +25,7 @@ import {
   resolveManualAuditContext,
   computePicoGenerationFingerprint,
   computeRefinementStateFingerprint,
+  hasMissingPubMedTitleSample,
   isPubMedCountStaleForResult,
   canAccessWizardStep,
   resolveAllPharmaClassesByGroupIdFromBlocks,
@@ -787,7 +788,10 @@ function MeSHcraftStudioShell() {
     try {
       const lastCounted = (activeResultData.lastCountedPubMedQuery || '').trim();
       const isAlreadyCountedForQuery = Boolean(
-        lastCounted && lastCounted === normalizedNewQuery && !activeResultData.liveResult?.error
+        lastCounted &&
+          lastCounted === normalizedNewQuery &&
+          !activeResultData.liveResult?.error &&
+          !hasMissingPubMedTitleSample(activeResultData.liveResult)
       );
 
       if (isAlreadyCountedForQuery) {
@@ -1019,7 +1023,10 @@ function MeSHcraftStudioShell() {
         isPubMedCountStaleForResult(initialResultData);
       const auditContextEpoch = reviewContextEpochRef.current;
       let freshResultData = initialResultData;
-      if (isPubMedCountStaleForResult(initialResultData)) {
+      const needsPubMedRehydration =
+        isPubMedCountStaleForResult(initialResultData) ||
+        hasMissingPubMedTitleSample(initialResultData.liveResult);
+      if (needsPubMedRehydration) {
         const recounted = await handleUpdatePubMedQuery(
           initialResultData.pubmedQuery,
           undefined,

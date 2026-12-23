@@ -5,6 +5,7 @@ import {
   applyManualAiAuditReportToResult,
   buildEffectivePipelineSettings,
   computePicoGenerationFingerprint,
+  hasMissingPubMedTitleSample,
   isPubMedCountStaleForResult,
   recompileBlockMutation,
   removeEntryTermFromBlock,
@@ -163,7 +164,7 @@ describe('Lot 1 — Synchronisation d\'état & cycle de vie Étapes 1 ↔ 2 ↔ 
       expect(pubmedChanged).toBe(true);
       expect(nextResult.pubmedQuery).toContain('"apixaban"[tiab]');
       expect(nextResult.pubmedQuery).toContain('"rivaroxaban"[tiab]');
-      expect(nextResult.lastCountedPubMedQuery).toBe(initialResult.pubmedQuery);
+      expect(nextResult.lastCountedPubMedQuery).toBeUndefined();
       expect(isPubMedCountStaleForResult(nextResult)).toBe(true);
       // Invalidation critique : idList & articles vidés pour empêcher l'Étape 3 de charger l'ancien corpus
       expect(nextResult.liveResult.idList).toEqual([]);
@@ -204,6 +205,107 @@ describe('Lot 1 — Synchronisation d\'état & cycle de vie Étapes 1 ↔ 2 ↔ 
         })
       ).toBe(true);
       expect(isPubMedCountStaleForResult(null)).toBe(false);
+    });
+
+    it('invalide lastCountedPubMedQuery lors d\'un aller-retour Q1 -> Q2 -> Q1 afin d\'empêcher un audit à l\'aveugle sur articles: []', () => {
+      const settings: PipelineSettings = {
+        approach: 'pico',
+        strategy: 'balanced',
+        filters: ['humans_cochrane'],
+        activePico: { p: true, i: true, c: false, o: true, not: false },
+        useTruncation: true
+      };
+      const blocks = buildSampleBlocks();
+      const initialResult = buildSampleResult(blocks, settings);
+      const q1 = initialResult.pubmedQuery;
+
+      expect(isPubMedCountStaleForResult(initialResult)).toBe(false);
+      expect(hasMissingPubMedTitleSample(initialResult.liveResult)).toBe(false);
+
+      // Q1 -> Q2 : retrait du synonyme "af"
+      const blocksWithoutAf = blocks.map((b, idx) =>
+        idx === 0 ? removeEntryTermFromBlock(b, 'af') : b
+      );
+      const rebuiltQ2 = recompileBlockMutation(blocksWithoutAf, settings);
+      const { nextResult: afterQ2 } = applyLocalQueryUpdateToResult(initialResult, rebuiltQ2);
+
+      expect(afterQ2.pubmedQuery).not.toBe(q1);
+      expect(afterQ2.lastCountedPubMedQuery).toBeUndefined();
+      expect(afterQ2.liveResult.articles).toEqual([]);
+      expect(afterQ2.liveResult.idList).toEqual([]);
+      expect(afterQ2.liveResult.stratifiedSample).toBeUndefined();
+      expect(isPubMedCountStaleForResult(afterQ2)).toBe(true);
+
+      // Q2 -> Q1 : retour à la requête initiale Q1
+      const rebuiltBackToQ1 = recompileBlockMutation(blocks, settings);
+      const { nextResult: backToQ1 } = applyLocalQueryUpdateToResult(afterQ2, rebuiltBackToQ1);
+
+      expect(backToQ1.pubmedQuery).toBe(q1);
+      expect(backToQ1.lastCountedPubMedQuery).toBeUndefined();
+      expect(backToQ1.liveResult.articles).toEqual([]);
+      expect(hasMissingPubMedTitleSample(backToQ1.liveResult)).toBe(true);
+      expect(isPubMedCountStaleForResult(backToQ1)).toBe(true);
+    });
+
+    it('détecte une revue restaurée avec count > 0 et articles: [] comme périmée (hasMissingPubMedTitleSample)', () => {
+      const q = '("Atrial Fibrillation"[Mesh]) AND ("Factor Xa Inhibitors"[Mesh])';
+      const restoredIncomplete = {
+        pubmedQuery: q,
+        lastCountedPubMedQuery: q,
+        liveResult: {
+          count: 819,
+          queryTranslation: q,
+          articles: [],
+          idList: [],
+          error: null
+        }
+      };
+
+      expect(hasMissingPubMedTitleSample(restoredIncomplete.liveResult)).toBe(true);
+      expect(isPubMedCountStaleForResult(restoredIncomplete)).toBe(true);
+    });
+
+    it('ne marque pas stale une requête légitimement à count: 0 avec articles: [] et pubmedQuery === lastCountedPubMedQuery', () => {
+      const q = '("Rare Disease XYZ"[tiab]) AND ("Unpublished Drug ABC"[tiab])';
+      const zeroResult = {
+        pubmedQuery: q,
+        lastCountedPubMedQuery: q,
+        liveResult: {
+          count: 0,
+          queryTranslation: q,
+          articles: [],
+          idList: [],
+          error: null
+        }
+      };
+
+      expect(hasMissingPubMedTitleSample(zeroResult.liveResult)).toBe(false);
+      expect(isPubMedCountStaleForResult(zeroResult)).toBe(false);
+    });
+
+    it('préserve liveResult.articles et lastCountedPubMedQuery lors d\'une édition Embase/CENTRAL seule', () => {
+      const settings: PipelineSettings = {
+        approach: 'pico',
+        strategy: 'balanced',
+        filters: ['humans_cochrane'],
+        activePico: { p: true, i: true, c: false, o: true, not: false },
+        useTruncation: true
+      };
+      const blocks = buildSampleBlocks();
+      const initialResult = buildSampleResult(blocks, settings);
+
+      const { nextResult, pubmedChanged } = applyLocalQueryUpdateToResult(initialResult, {
+        mappedBlocks: initialResult.mappedBlocks,
+        pubmedQuery: initialResult.pubmedQuery,
+        embaseQuery: `${initialResult.embaseQuery} AND [english]/lim`,
+        cochraneQuery: `${initialResult.cochraneQuery} AND "trial":ti,ab`
+      });
+
+      expect(pubmedChanged).toBe(false);
+      expect(nextResult.lastCountedPubMedQuery).toBe(initialResult.lastCountedPubMedQuery);
+      expect(nextResult.liveResult.articles).toEqual(initialResult.liveResult.articles);
+      expect(nextResult.liveResult.idList).toEqual(initialResult.liveResult.idList);
+      expect(isPubMedCountStaleForResult(nextResult)).toBe(false);
     });
   });
 
