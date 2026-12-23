@@ -59,6 +59,7 @@ export interface CanonicalStudyRecord {
   readonly exclusionReason?: string;
   readonly evidenceSnippet?: string;
   readonly evaluatedBy?: StudyEvaluatorKind;
+  readonly evaluatedModel?: string;
 }
 
 export interface SourceImportBatch {

@@ -458,20 +458,17 @@ describe('Lot 4 — Boucle LLM, Aperçu Avant/Après, Anti-injection & Coût/Dé
       };
       const pico = { p: 'Hypertension', i: 'SGLT2 inhibitors', c: '', o: 'Heart failure' };
 
-      // 1er appel : primary -> 404 -> fallback -> stocké sous ::batchFallback
+      // 1er appel : primary -> 404 -> fallback -> stocké sous ::batchFallback avec evaluatedModel = batchFallback
       const firstRun = await aiScreenBatchArticles([article], pico);
       expect(firstRun[0].status).toBe('maybe');
+      expect(firstRun[0].evaluatedModel).toBe(batchFallback);
       expect(requestedModels).toEqual([batchPrimary, batchFallback]);
 
-      // 2e appel toujours configuré sur primary : NE DOIT PAS recevoir la réponse cachée du fallback !
+      // 2e appel : la lecture vérifie [batchPrimary, ...batchFallbacks] par ordre de priorité -> hit cache sur batchFallback (0 appel réseau redondant)
       const secondRun = await aiScreenBatchArticles([article], pico);
-      expect(secondRun[0].status).toBe('included');
-      expect(requestedModels).toEqual([batchPrimary, batchFallback, batchPrimary]);
-
-      // 3e appel sur primary : maintenant servi depuis le cache ::batchPrimary (aucun nouvel appel réseau)
-      const thirdRun = await aiScreenBatchArticles([article], pico);
-      expect(thirdRun[0].status).toBe('included');
-      expect(requestedModels).toEqual([batchPrimary, batchFallback, batchPrimary]);
+      expect(secondRun[0].status).toBe('maybe');
+      expect(secondRun[0].evaluatedModel).toBe(batchFallback);
+      expect(requestedModels).toEqual([batchPrimary, batchFallback]);
     });
   });
 

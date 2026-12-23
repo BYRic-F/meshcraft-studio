@@ -40,11 +40,14 @@ import { useTranslation } from '../../i18n';
 import {
   type CorpusLoadProgressState,
   type FeedbackBannerState,
+  type MaybeSubFilterValue,
   type PrismaDerivedMetrics,
   type ScreeningMetrics,
   type ScreeningProgressState,
   type SourceFilterValue,
   type StatusFilterValue,
+  extractDiscriminantPubTypePills,
+  getAbstractStatusKind,
   getSourceDisplayBadge
 } from './prismaHelpers';
 
@@ -60,6 +63,10 @@ export interface Step3ScreeningViewProps {
   readonly activeEngineLabel: string;
   readonly statusFilter: StatusFilterValue;
   readonly setStatusFilter: React.Dispatch<React.SetStateAction<StatusFilterValue>>;
+  readonly maybeSubFilter: MaybeSubFilterValue;
+  readonly setMaybeSubFilter: React.Dispatch<React.SetStateAction<MaybeSubFilterValue>>;
+  readonly maybeSubFilterCounts: Readonly<Record<MaybeSubFilterValue, number>>;
+  readonly activeFailedPendingCount: number;
   readonly sourceFilter: SourceFilterValue;
   readonly setSourceFilter: React.Dispatch<React.SetStateAction<SourceFilterValue>>;
   readonly searchQuery: string;
@@ -98,6 +105,7 @@ export interface Step3ScreeningViewProps {
   ) => void;
   readonly handleImportRisFiles: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
   readonly handleRunBatchScreening: (limit?: number) => Promise<void>;
+  readonly handleRetryFailedScreening: () => Promise<void>;
   readonly handleStopScreening: () => void;
   readonly handleDownloadRayyan: (format: 'ris' | 'csv') => void;
   readonly handleImportRayyanFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
@@ -119,6 +127,10 @@ export function Step3ScreeningView({
   activeEngineLabel,
   statusFilter,
   setStatusFilter,
+  maybeSubFilter,
+  setMaybeSubFilter,
+  maybeSubFilterCounts,
+  activeFailedPendingCount,
   sourceFilter,
   setSourceFilter,
   searchQuery,
@@ -153,6 +165,7 @@ export function Step3ScreeningView({
   handleManualDecision,
   handleImportRisFiles,
   handleRunBatchScreening,
+  handleRetryFailedScreening,
   handleStopScreening,
   handleDownloadRayyan,
   handleImportRayyanFile,
@@ -261,6 +274,20 @@ export function Step3ScreeningView({
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
                     >
                       <span>{allPendingLabel}</span>
+                    </button>
+                  )}
+
+                  {activeFailedPendingCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={isLoadingCorpus || isImportingRis}
+                      onClick={() => void handleRetryFailedScreening()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-800 text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        {t.step3.retryFailedScreeningBtn.replace('{n}', String(activeFailedPendingCount))}
+                      </span>
                     </button>
                   )}
                 </>
@@ -511,7 +538,7 @@ export function Step3ScreeningView({
 
         {feedbackBanner && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${feedbackBanner.kind === 'error'
+            className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${feedbackBanner.kind === 'error'
               ? 'bg-rose-50 border-rose-200 text-rose-800'
               : feedbackBanner.kind === 'success'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -528,13 +555,27 @@ export function Step3ScreeningView({
               )}
               <span>{feedbackBanner.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setFeedbackBanner(null)}
-              className="font-bold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
-            >
-              ✕
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {feedbackBanner.kind === 'error' && activeFailedPendingCount > 0 && !isScreening && (
+                <button
+                  type="button"
+                  onClick={() => void handleRetryFailedScreening()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>
+                    {t.step3.retryFailedScreeningBtn.replace('{n}', String(activeFailedPendingCount))}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFeedbackBanner(null)}
+                className="font-bold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -557,6 +598,9 @@ export function Step3ScreeningView({
                 type="button"
                 onClick={() => {
                   setStatusFilter(tab.id);
+                  if (tab.id !== 'maybe') {
+                    setMaybeSubFilter('all');
+                  }
                   setCurrentPage(1);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${statusFilter === tab.id
@@ -602,6 +646,35 @@ export function Step3ScreeningView({
           </div>
         </div>
 
+        {statusFilter === 'maybe' && metrics.totalMaybe > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            {(
+              [
+                { id: 'all', label: t.step3.maybeSubAll, count: maybeSubFilterCounts.all },
+                { id: 'ai_uncertainty', label: t.step3.maybeSubAiUncertainty, count: maybeSubFilterCounts.ai_uncertainty },
+                { id: 'protocols_registries', label: t.step3.maybeSubProtocolsRegistries, count: maybeSubFilterCounts.protocols_registries },
+                { id: 'conference', label: t.step3.maybeSubConference, count: maybeSubFilterCounts.conference },
+                { id: 'no_abstract', label: t.step3.maybeSubNoAbstract, count: maybeSubFilterCounts.no_abstract }
+              ] as const
+            ).map(sub => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => {
+                  setMaybeSubFilter(sub.id);
+                  setCurrentPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${maybeSubFilter === sub.id
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-amber-50/60 text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                  }`}
+              >
+                {sub.label} ({sub.count})
+              </button>
+            ))}
+          </div>
+        )}
+
         {hasMultiBaseOrRegistries && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
             {(
@@ -640,6 +713,8 @@ export function Step3ScreeningView({
           const isExpanded = Boolean(expandedAbstracts[artKey]);
           const artSources = art.sources && art.sources.length > 0 ? art.sources : ['pubmed' as const];
           const idLabel = formatPrimaryIdentifierLabel(art);
+          const abstractStatusKind = getAbstractStatusKind(art.abstract);
+          const pubTypePills = extractDiscriminantPubTypePills(art.publicationTypes, 2);
           const evaluatorBadge =
             art.evaluatedBy === 'rayyan'
               ? t.step3.evaluatorRayyan
@@ -650,7 +725,7 @@ export function Step3ScreeningView({
                   : art.evaluatedBy === 'gemini'
                     ? 'Google Gemini'
                     : art.evaluatedBy === 'openai'
-                      ? 'OpenAI GPT'
+                      ? (art.evaluatedModel || 'OpenAI GPT')
                       : art.evaluatedBy === 'anthropic'
                         ? 'Anthropic Claude'
                         : activeEngineLabel;
@@ -701,6 +776,29 @@ export function Step3ScreeningView({
                     {art.recordKind === 'trial_registry' && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
                         {t.step3.trialRegistryBadge}
+                      </span>
+                    )}
+                    {pubTypePills.map(pill => (
+                      <span
+                        key={pill}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200"
+                      >
+                        {pill}
+                      </span>
+                    ))}
+                    {abstractStatusKind === 'missing' && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                        {t.step3.abstractMissingBadge}
+                      </span>
+                    )}
+                    {abstractStatusKind === 'short' && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                        {t.step3.abstractShortBadge}
+                      </span>
+                    )}
+                    {abstractStatusKind === 'truncated' && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {t.step3.abstractTruncatedBadge}
                       </span>
                     )}
                     {sanitizeExternalUrl(art.url) ? (
