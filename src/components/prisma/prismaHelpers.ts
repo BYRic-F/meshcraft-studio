@@ -16,10 +16,24 @@ import {
 } from '../../services/studyRecordTypes';
 import {
   type Rob2ArticleEvaluation,
+  type RobDomainOverride,
+  type RobToolKind,
+  type RobinsIJudgment,
+  type SignalingAnswer,
+  type SignalingQuestionResponse,
   type StudyDesignType,
+  type StudyPdfMetadata,
   cleanAbstractTextForLlm,
   inferStudyDesignFromText
 } from '../../services/localAiService';
+import {
+  ROB2_ITT_SIGNALING_QUESTIONS,
+  ROBINS_I_SIGNALING_QUESTIONS,
+  evaluateRob2FromSignalingQuestions,
+  evaluateRobinsIFromSignalingQuestions,
+  mapRobinsIToLegacyOverall
+} from '../../services/robDecisionEngine';
+import type { RobVisualItem } from '../../services/step4VisualExports';
 import { getNormalizedInnExpansionsByClass } from '../../types/structuredQuery';
 import { generatePrismaReportText } from '../../services/prismaReport';
 
@@ -71,6 +85,26 @@ export interface ScreeningProgressState {
 export interface RobProgressState {
   readonly current: number;
   readonly total: number;
+}
+
+export interface PdfAnalysisProgressState {
+  readonly current: number;
+  readonly total: number;
+  readonly currentTitle: string;
+}
+
+export interface PdfQueueEntry {
+  readonly queueId: string;
+  readonly fileName: string;
+  readonly status: 'matched' | 'unmatched' | 'rejected';
+  readonly matchMethod?: 'doi' | 'pmid' | 'title_year' | 'manual' | 'unmatched';
+  readonly confidence?: number;
+  readonly matchedRecordId: string | null;
+  readonly preparedText?: string;
+  readonly pdfMeta?: StudyPdfMetadata;
+  readonly errorMessage?: string;
+  readonly detectedDoi?: string;
+  readonly detectedPmid?: string;
 }
 
 export interface CorpusLoadProgressState {
@@ -580,6 +614,7 @@ export function buildStep4MethodsReportText(params: {
   readonly prosperoId: string;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks?: readonly MappedBlock[];
+  readonly robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>;
 }): string {
   const {
     pubmedQuery,
@@ -592,7 +627,8 @@ export function buildStep4MethodsReportText(params: {
     includedDesignCounts,
     prosperoId,
     settings,
-    mappedBlocks
+    mappedBlocks,
+    robEvaluations
   } = params;
 
   return generatePrismaReportText(
@@ -625,7 +661,221 @@ export function buildStep4MethodsReportText(params: {
       includedDesignCounts,
       prosperoId: prosperoId.trim() || undefined,
       settings,
-      mappedBlocks
+      mappedBlocks,
+      robEvaluations
     }
   );
+}
+
+function recomputeEvaluationWithEngine(
+  base: Rob2ArticleEvaluation,
+  nextSignalingQuestions: readonly SignalingQuestionResponse[],
+  nextOverrides: Readonly<Partial<Record<string, RobDomainOverride>>> | undefined
+): Rob2ArticleEvaluation {
+  const tool: RobToolKind =
+    base.tool ?? (base.studyDesign === 'observational' ? 'robins_i' : 'rob2');
+  const cleanOverrides =
+    nextOverrides && Object.keys(nextOverrides).length > 0 ? { ...nextOverrides } : undefined;
+
+  if (tool === 'robins_i') {
+    const computed = evaluateRobinsIFromSignalingQuestions(nextSignalingQuestions, cleanOverrides);
+    return {
+      ...base,
+      tool: 'robins_i',
+      d1: mapRobinsIToLegacyOverall(computed.d1),
+      d2: mapRobinsIToLegacyOverall(computed.d2),
+      d3: mapRobinsIToLegacyOverall(computed.d3),
+      d4: mapRobinsIToLegacyOverall(computed.d4),
+      d5: mapRobinsIToLegacyOverall(computed.d5),
+      overall: computed.legacyOverall,
+      signalingQuestions: [...nextSignalingQuestions],
+      robinsI: {
+        d1: computed.d1,
+        d2: computed.d2,
+        d3: computed.d3,
+        d4: computed.d4,
+        d5: computed.d5,
+        d6: computed.d6,
+        d7: computed.d7,
+        overall: computed.overall
+      },
+      ...(cleanOverrides ? { domainOverrides: cleanOverrides } : { domainOverrides: undefined })
+    };
+  }
+
+  const computed = evaluateRob2FromSignalingQuestions(nextSignalingQuestions, cleanOverrides);
+  return {
+    ...base,
+    tool: 'rob2',
+    rob2Variant: 'assignment_itt',
+    d1: computed.d1,
+    d2: computed.d2,
+    d3: computed.d3,
+    d4: computed.d4,
+    d5: computed.d5,
+    overall: computed.overall,
+    signalingQuestions: [...nextSignalingQuestions],
+    ...(cleanOverrides ? { domainOverrides: cleanOverrides } : { domainOverrides: undefined })
+  };
+}
+
+function ensureCompleteSignalingQuestions(
+  existing: readonly SignalingQuestionResponse[] | undefined,
+  tool: RobToolKind
+): SignalingQuestionResponse[] {
+  const defs = tool === 'robins_i' ? ROBINS_I_SIGNALING_QUESTIONS : ROB2_ITT_SIGNALING_QUESTIONS;
+  const byId = new Map<string, SignalingQuestionResponse>();
+  for (const sq of existing || []) {
+    byId.set(sq.id, sq);
+  }
+  return defs.map(
+    (def) =>
+      byId.get(def.id) ?? {
+        id: def.id,
+        answer: 'NI' as const,
+        page: null
+      }
+  );
+}
+
+/**
+ * Met à jour une question de signalisation (avec `manualOverride: true`) et recalcule
+ * immédiatement les domaines et le risque global de façon déterministe.
+ */
+export function applySignalingQuestionUpdate(
+  existing: Rob2ArticleEvaluation,
+  questionId: string,
+  nextAnswer: SignalingAnswer
+): Rob2ArticleEvaluation {
+  const tool: RobToolKind =
+    existing.tool ?? (existing.studyDesign === 'observational' ? 'robins_i' : 'rob2');
+  const fullSqs = ensureCompleteSignalingQuestions(existing.signalingQuestions, tool);
+  const updatedSqs = fullSqs.map((sq) =>
+    sq.id === questionId
+      ? { ...sq, answer: nextAnswer, manualOverride: true }
+      : sq
+  );
+  return recomputeEvaluationWithEngine(existing, updatedSqs, existing.domainOverrides);
+}
+
+/**
+ * Applique un override manuel tracé sur un domaine (ou `overall`) sans écraser les SQ.
+ */
+export function applyRobDomainOverride(
+  existing: Rob2ArticleEvaluation,
+  domainKey: string,
+  judgment: string,
+  reason?: string
+): Rob2ArticleEvaluation {
+  const tool: RobToolKind =
+    existing.tool ?? (existing.studyDesign === 'observational' ? 'robins_i' : 'rob2');
+  const fullSqs = ensureCompleteSignalingQuestions(existing.signalingQuestions, tool);
+  const nextOverrides: Partial<Record<string, RobDomainOverride>> = {
+    ...(existing.domainOverrides || {}),
+    [domainKey]: {
+      judgment,
+      ...(reason && reason.trim() ? { reason: reason.trim() } : {}),
+      updatedAt: new Date().toISOString()
+    }
+  };
+  return recomputeEvaluationWithEngine(existing, fullSqs, nextOverrides);
+}
+
+/**
+ * Retire un override manuel sur un domaine pour revenir immédiatement au jugement calculé par l'algorithme.
+ */
+export function clearRobDomainOverride(
+  existing: Rob2ArticleEvaluation,
+  domainKey: string
+): Rob2ArticleEvaluation {
+  const tool: RobToolKind =
+    existing.tool ?? (existing.studyDesign === 'observational' ? 'robins_i' : 'rob2');
+  const fullSqs = ensureCompleteSignalingQuestions(existing.signalingQuestions, tool);
+  const nextOverrides: Partial<Record<string, RobDomainOverride>> = {
+    ...(existing.domainOverrides || {})
+  };
+  delete nextOverrides[domainKey];
+  return recomputeEvaluationWithEngine(
+    existing,
+    fullSqs,
+    Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined
+  );
+}
+
+function mapLegacyJudgmentToRobinsI(val: Rob2ArticleEvaluation['d1']): RobinsIJudgment {
+  if (val === 'low') return 'low';
+  if (val === 'moderate') return 'moderate';
+  if (val === 'high') return 'serious';
+  return 'ni';
+}
+
+/**
+ * Résout le jugement ROBINS-I par domaine :
+ * - Si `rob.robinsI` existe (Mode 2 PDF ou SQ éditées), utilise les 7 domaines exacts.
+ * - En Mode 1 résumé (5 domaines harmonisés `d1..d5` sans `rob.robinsI`), applique le mapping
+ *   sémantique strict : `d1 -> D1 (Confusion)`, `D2 (Sélection) -> ni`, `D3 (Classification) -> ni`,
+ *   `d2 -> D4 (Déviations)`, `d3 -> D5 (Données manquantes)`, `d4 -> D6 (Mesure du critère)`,
+ *   `d5 -> D7 (Résultat rapporté)`.
+ */
+export function resolveEffectiveRobinsIJudgment(
+  rob: Rob2ArticleEvaluation | undefined,
+  domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5' | 'd6' | 'd7' | 'overall'
+): RobinsIJudgment | 'unassessed' {
+  if (!rob) return 'unassessed';
+  if (rob.robinsI) return rob.robinsI[domainKey];
+  if (domainKey === 'd1') return mapLegacyJudgmentToRobinsI(rob.d1);
+  if (domainKey === 'd2' || domainKey === 'd3') return 'ni';
+  if (domainKey === 'd4') return mapLegacyJudgmentToRobinsI(rob.d2);
+  if (domainKey === 'd5') return mapLegacyJudgmentToRobinsI(rob.d3);
+  if (domainKey === 'd6') return mapLegacyJudgmentToRobinsI(rob.d4);
+  if (domainKey === 'd7') return mapLegacyJudgmentToRobinsI(rob.d5);
+  return mapLegacyJudgmentToRobinsI(rob.overall);
+}
+
+/**
+ * Construit la liste des études évaluées prêtes pour les graphiques Traffic-light & Summary
+ * filtrée par grille (`rob2` ou `robins_i`).
+ */
+export function buildRobVisualItemsForTool(
+  articles: readonly ScreenedArticle[],
+  robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  tool: RobToolKind
+): RobVisualItem[] {
+  const items: RobVisualItem[] = [];
+  for (const art of articles) {
+    const key = getArticleKey(art);
+    const rob = robEvaluations[key] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
+    if (!rob || rob.overall === 'na') continue;
+    const design = resolveEffectiveRobDesign(art, robEvaluations);
+    const resolvedTool: RobToolKind | null =
+      rob.tool ?? (design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null);
+    if (resolvedTool !== tool) continue;
+    const firstAuthor = (art.authors || 'Unknown').split(',')[0].trim() || 'Unknown';
+    const yearMatch = /\b(19\d{2}|20\d{2})\b/.exec(art.pubDate || '');
+    const year = yearMatch ? yearMatch[1] : art.pubDate || 'N/A';
+    const semanticRobinsI =
+      tool === 'robins_i'
+        ? rob.robinsI ?? {
+            d1: mapLegacyJudgmentToRobinsI(rob.d1),
+            d2: 'ni' as const,
+            d3: 'ni' as const,
+            d4: mapLegacyJudgmentToRobinsI(rob.d2),
+            d5: mapLegacyJudgmentToRobinsI(rob.d3),
+            d6: mapLegacyJudgmentToRobinsI(rob.d4),
+            d7: mapLegacyJudgmentToRobinsI(rob.d5),
+            overall: mapLegacyJudgmentToRobinsI(rob.overall)
+          }
+        : undefined;
+    items.push({
+      label: `${firstAuthor} (${year})`,
+      d1: rob.d1,
+      d2: rob.d2,
+      d3: rob.d3,
+      d4: rob.d4,
+      d5: rob.d5,
+      overall: rob.overall,
+      ...(semanticRobinsI ? { robinsI: semanticRobinsI } : {})
+    });
+  }
+  return items;
 }

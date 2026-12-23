@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CheckSquare,
   Square,
@@ -76,6 +76,7 @@ export default function PicoForm({
   const [isParsingNlp, setIsParsingNlp] = useState<boolean>(false);
   const [nlpResult, setNlpResult] = useState<ClinicalPicoExtractionResult | null>(null);
   const [nlpError, setNlpError] = useState<string | null>(null);
+  const nlpExtractionCacheRef = useRef<Map<string, ClinicalPicoExtractionResult>>(new Map());
 
   const activePico = settings.activePico || { p: true, i: true, c: false, o: true, not: false };
 
@@ -127,11 +128,21 @@ export default function PicoForm({
   };
 
   const handleNlpExtract = async () => {
-    if (!rawNlpText.trim()) return;
+    const normalizedKey = rawNlpText.trim().replace(/\s+/g, ' ');
+    if (!normalizedKey || isParsingNlp) return;
+
+    const cached = nlpExtractionCacheRef.current.get(normalizedKey);
+    if (cached) {
+      setNlpError(null);
+      setNlpResult(cached);
+      return;
+    }
+
     setIsParsingNlp(true);
     setNlpError(null);
     try {
       const extracted = await parseClinicalAbstractNLP(rawNlpText);
+      nlpExtractionCacheRef.current.set(normalizedKey, extracted);
       setNlpResult(extracted);
     } catch (err: unknown) {
       setNlpError(mapErrorToUserMessage(err));

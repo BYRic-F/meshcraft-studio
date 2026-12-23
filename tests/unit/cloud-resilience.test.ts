@@ -1011,7 +1011,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
       const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const signal = init?.signal ?? undefined;
         capturedSignals.push(signal);
-        if (capturedSignals.length === 2 && waveStartedResolve) {
+        if (capturedSignals.length === 1 && waveStartedResolve) {
           waveStartedResolve();
         }
 
@@ -1059,7 +1059,7 @@ describe('Suite TDD · Résilience Cloud OpenAI-Only, Strict JSON Schema, Cache 
 
       const report = await runPromise;
 
-      expect(capturedSignals.length).toBeGreaterThanOrEqual(2);
+      expect(capturedSignals.length).toBeGreaterThanOrEqual(1);
       expect(capturedSignals.some(sig => Boolean(sig?.aborted))).toBe(true);
       expect(report.totalPending).toBe(50);
       expect(report.screenedArticles.every(a => a.status === 'pending')).toBe(true);

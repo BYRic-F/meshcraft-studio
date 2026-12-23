@@ -177,7 +177,8 @@ ${JSON.stringify(rawText)}`;
         reasoningEffort: extractRoleConfig.reasoningEffort,
         maxCompletionTokens: extractRoleConfig.maxCompletionTokens,
         timeoutMs: extractRoleConfig.timeoutMs,
-        promptCacheKey: 'meshcraft:extract-pico:v1'
+        promptCacheKey: 'meshcraft:extract-pico:v1',
+        role: 'extract_pico'
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
     );
@@ -372,7 +373,8 @@ ${axesBlock}`;
         reasoningEffort: normalizeRoleConfig.reasoningEffort,
         maxCompletionTokens: normalizeRoleConfig.maxCompletionTokens,
         timeoutMs: normalizeRoleConfig.timeoutMs,
-        promptCacheKey: 'meshcraft:normalize-pico:v1'
+        promptCacheKey: 'meshcraft:normalize-pico:v1',
+        role: 'normalize_pico'
       },
       (raw) => extractJsonFromLlmResponse<Record<string, unknown>>(raw)
     );

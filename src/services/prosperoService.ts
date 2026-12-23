@@ -894,6 +894,7 @@ Generate the complete English PROSPERO registration draft JSON.`;
         maxCompletionTokens: prosperoRoleConfig.maxCompletionTokens,
         timeoutMs: prosperoRoleConfig.timeoutMs,
         promptCacheKey: 'meshcraft:prospero:v1',
+        role: 'prospero_draft',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<ProsperoAiFields>(raw)

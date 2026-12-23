@@ -958,7 +958,21 @@ export async function runAgentScreeningDeep(
     }
   };
 
-  for (let b = 0; b < batches.length; b += CONCURRENCY) {
+  // Warm-up cache 30 min sur le lot 0 avant de lancer la concurrence sur les lots suivants
+  let startBatchIdx = 0;
+  if (batches.length >= 2 && CONCURRENCY > 1) {
+    if (isCancelled() || fatalAuthError !== null) {
+      for (let rem = 0; rem < batches.length; rem++) {
+        markItemsPending(batches[rem].items, fatalAuthError !== null);
+      }
+      startBatchIdx = batches.length;
+    } else {
+      await processBatch(batches[0]);
+      startBatchIdx = 1;
+    }
+  }
+
+  for (let b = startBatchIdx; b < batches.length; b += CONCURRENCY) {
     if (isCancelled() || fatalAuthError !== null) {
       for (let rem = b; rem < batches.length; rem++) {
         markItemsPending(batches[rem].items, fatalAuthError !== null);

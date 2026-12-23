@@ -55,3 +55,4 @@ export * from './ai/audit';
 export * from './ai/patch';
 export * from './ai/screening';
 export * from './ai/rob2';
+export * from './ai/robFullText';

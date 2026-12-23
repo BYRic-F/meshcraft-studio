@@ -32,6 +32,30 @@ import {
   truncateUntrustedText
 } from './shared';
 
+import {
+  type RobDomainOverride,
+  type RobSourceType,
+  type RobToolKind,
+  type RobinsIDomainRatings,
+  type RobinsIJudgment,
+  type SignalingAnswer,
+  type SignalingQuestionResponse,
+  type StudyExtractedMatrixData,
+  type StudyPdfMetadata
+} from '../robDecisionEngine';
+
+export type {
+  RobDomainOverride,
+  RobSourceType,
+  RobToolKind,
+  RobinsIDomainRatings,
+  RobinsIJudgment,
+  SignalingAnswer,
+  SignalingQuestionResponse,
+  StudyExtractedMatrixData,
+  StudyPdfMetadata
+};
+
 const ROB2_JSON_SCHEMA: OpenAiJsonSchemaSpec = {
   name: 'batch_rob2_evaluations',
   schema: {
@@ -77,6 +101,14 @@ export interface Rob2ArticleEvaluation {
   studyDesign?: StudyDesignType;
   justification?: string;
   evaluatedBy?: string;
+  tool?: RobToolKind;
+  sourceType?: RobSourceType;
+  rob2Variant?: 'assignment_itt';
+  signalingQuestions?: SignalingQuestionResponse[];
+  robinsI?: RobinsIDomainRatings;
+  domainOverrides?: Partial<Record<string, RobDomainOverride>>;
+  extractedData?: StudyExtractedMatrixData;
+  pdfMeta?: StudyPdfMetadata;
 }
 
 /**
@@ -442,7 +474,7 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}`;
       idLot: String(idx + 1),
       referenceLabel: formatPrimaryIdentifierLabel(art),
       title: truncateUntrustedText(art.title, 250),
-      abstract: truncateUntrustedText(compressAbstractForLlm(art.abstract || '', 1200), 1300),
+      abstract: truncateUntrustedText(compressAbstractForLlm(art.abstract || '', 3000), 3200),
       publicationTypes: (art.publicationTypes || []).slice(0, 5).map((pt) => truncateUntrustedText(pt, 80))
     }))
   };
@@ -465,6 +497,7 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
         maxCompletionTokens: robRoleConfig.maxCompletionTokens,
         timeoutMs: robRoleConfig.timeoutMs,
         promptCacheKey: robPromptCacheKey,
+        role: 'rob_batch',
         abortSignal
       },
       (raw) => extractJsonFromLlmResponse<unknown>(raw)
@@ -570,6 +603,14 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       ? `${baseJustification}${d5DowngradeNote}`
       : baseJustification;
 
+    const resolvedDesign = safeDesign(item.studyDesign, fallbackDesign);
+    const resolvedTool: RobToolKind | undefined =
+      resolvedDesign === 'rct'
+        ? 'rob2'
+        : resolvedDesign === 'observational'
+          ? 'robins_i'
+          : undefined;
+
     resultMap.set(mapKey, {
       recordId: recordKey,
       pmid,
@@ -579,9 +620,11 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       d4,
       d5,
       overall,
-      studyDesign: safeDesign(item.studyDesign, fallbackDesign),
+      studyDesign: resolvedDesign,
       justification: rawJustification,
-      evaluatedBy: resolvedEvaluatedBy
+      evaluatedBy: resolvedEvaluatedBy,
+      sourceType: 'abstract',
+      ...(resolvedTool ? { tool: resolvedTool } : {})
     });
   }
 
@@ -734,6 +777,19 @@ export async function runRoB2BatchEvaluationIsolated(
 
     if (hasMissingOrShortAbstractForRob(art.abstract)) {
       const pmid = art.pmid?.trim() || '';
+      const inferredDesign = inferStudyDesignFromText(
+        art.title || '',
+        art.abstract || '',
+        art.publicationTypes,
+        art.recordKind,
+        art
+      );
+      const inferredTool: RobToolKind | undefined =
+        inferredDesign === 'rct'
+          ? 'rob2'
+          : inferredDesign === 'observational'
+            ? 'robins_i'
+            : undefined;
       const evalEntry: Rob2ArticleEvaluation = {
         recordId: recordKey,
         pmid,
@@ -743,16 +799,12 @@ export async function runRoB2BatchEvaluationIsolated(
         d4: 'moderate',
         d5: 'moderate',
         overall: 'moderate',
-        studyDesign: inferStudyDesignFromText(
-          art.title || '',
-          art.abstract || '',
-          art.publicationTypes,
-          art.recordKind,
-          art
-        ),
+        studyDesign: inferredDesign,
         justification:
           "Résumé absent ou insuffisant dans la notice : domaines cotés 'Modéré' par précaution (évaluation définitive requise sur texte intégral).",
-        evaluatedBy: 'Garde-fou local (Cochrane)'
+        evaluatedBy: 'Garde-fou local (Cochrane)',
+        sourceType: 'abstract',
+        ...(inferredTool ? { tool: inferredTool } : {})
       };
       results.set(mapKey, evalEntry);
       localGuardrailMap.set(mapKey, evalEntry);
@@ -874,8 +926,39 @@ export async function runRoB2BatchEvaluationIsolated(
     }
   };
 
-  const workerCount = Math.min(concurrency, chunks.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  // Warm-up cache 30 min sur le lot 0 avant de lancer la concurrence sur les lots suivants
+  if (chunks.length >= 2 && concurrency > 1) {
+    if (abortSignal?.aborted) {
+      aborted = true;
+      return {
+        results,
+        completedCount: results.size,
+        failedBatches,
+        failedArticleKeys,
+        aborted: true
+      };
+    }
+    nextChunkIndex = 1;
+    await evaluateChunkWithIsolation(chunks[0]);
+    if (abortSignal?.aborted || fatalError !== null) {
+      if (abortSignal?.aborted) {
+        aborted = true;
+      }
+      return {
+        results,
+        completedCount: results.size,
+        failedBatches,
+        failedArticleKeys,
+        aborted: aborted || Boolean(abortSignal?.aborted)
+      };
+    }
+  }
+
+  const remainingChunks = chunks.length - nextChunkIndex;
+  const workerCount = Math.min(concurrency, Math.max(0, remainingChunks));
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
 
   return {
     results,

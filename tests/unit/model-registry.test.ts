@@ -73,6 +73,8 @@ describe('Registre centralisé src/config/models.json & politique stricte d erre
         'patch_ast',
         'screen_batch',
         'rob_batch',
+        'rob_fulltext',
+        'extract_study_data',
         'prospero_draft'
       ];
       for (const role of expectedRoles) {

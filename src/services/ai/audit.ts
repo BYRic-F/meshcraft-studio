@@ -904,7 +904,8 @@ Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatu
         reasoningEffort: auditRoleConfig.reasoningEffort,
         maxCompletionTokens: auditRoleConfig.maxCompletionTokens,
         timeoutMs: auditRoleConfig.timeoutMs,
-        promptCacheKey: 'meshcraft:audit:v2'
+        promptCacheKey: 'meshcraft:audit:v2',
+        role: 'audit_press'
       },
       (raw) =>
         extractJsonFromLlmResponse<{
