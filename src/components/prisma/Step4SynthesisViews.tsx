@@ -12,6 +12,7 @@ import {
 import { sanitizeExternalUrl } from '../../services/studyRecordTypes';
 import {
   type ReadingMatrixRow,
+  exportExtendedReadingMatrixCsv,
   exportReadingMatrixCsv
 } from '../../services/rayyanAndMatrixService';
 import {
@@ -465,6 +466,7 @@ export function Step4MatrixTab({
   onBackToStep3
 }: Step4MatrixTabProps) {
   const { locale, t } = useTranslation();
+  const hasAnyExtractedData = readingMatrixRows.some((r) => Boolean(r.extractedData));
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
@@ -486,7 +488,30 @@ export function Step4MatrixTab({
             onSelectScope={onSelectScope}
           />
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasAnyExtractedData && (
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = exportExtendedReadingMatrixCsv(readingMatrixRows, locale);
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download =
+                    locale === 'en'
+                      ? 'reading_matrix_extended_extracted.csv'
+                      : 'matrice_complete_donnees_extraites.csv';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t.step4.matrixExportExtendedCsvBtn}</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={readingMatrixRows.length === 0}
@@ -533,59 +558,100 @@ export function Step4MatrixTab({
                   <th className="p-3">{t.step4.matrixColStudy}</th>
                   <th className="p-3">{t.step4.matrixColDesignStatus}</th>
                   <th className="p-3">{t.step4.matrixColSummary}</th>
+                  <th className="p-3">{t.step4.matrixColExtracted}</th>
                   <th className="p-3">{t.step4.matrixColRob}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {paginatedMatrixRows.map(row => (
-                  <tr key={row.recordId} className="hover:bg-slate-50/80">
-                    <td className="p-3 align-top max-w-xs">
-                      <div className="font-bold text-slate-900">{row.firstAuthorYear}</div>
-                      <div className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{row.title}</div>
-                      <div className="flex flex-wrap items-center gap-2 mt-1">
-                        <span className="text-[11px] text-slate-500">{row.journal}</span>
-                        {sanitizeExternalUrl(row.url) ? (
-                          <a
-                            href={sanitizeExternalUrl(row.url)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-600 hover:underline"
+                {paginatedMatrixRows.map(row => {
+                  const ext = row.extractedData;
+                  const extractedItems = ext
+                    ? [
+                        { key: 'sampleSize', label: t.step4.matrixFieldSampleSize, value: ext.sampleSize },
+                        { key: 'populationSetting', label: t.step4.matrixFieldPopulation, value: ext.populationSetting },
+                        { key: 'interventionRegimen', label: t.step4.matrixFieldIntervention, value: ext.interventionRegimen },
+                        { key: 'comparatorRegimen', label: t.step4.matrixFieldComparator, value: ext.comparatorRegimen },
+                        { key: 'followUpDuration', label: t.step4.matrixFieldFollowUp, value: ext.followUpDuration },
+                        { key: 'primaryOutcomeResult', label: t.step4.matrixFieldPrimaryOutcome, value: ext.primaryOutcomeResult },
+                        { key: 'keyAdverseEvents', label: t.step4.matrixFieldAdverseEvents, value: ext.keyAdverseEvents },
+                        { key: 'fundingAndCoi', label: t.step4.matrixFieldFunding, value: ext.fundingAndCoi }
+                      ].filter((f) => Boolean(f.value && f.value.trim()))
+                    : [];
+
+                  return (
+                    <tr key={row.recordId} className="hover:bg-slate-50/80">
+                      <td className="p-3 align-top max-w-xs">
+                        <div className="font-bold text-slate-900">{row.firstAuthorYear}</div>
+                        <div className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{row.title}</div>
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
+                          <span className="text-[11px] text-slate-500">{row.journal}</span>
+                          {sanitizeExternalUrl(row.url) ? (
+                            <a
+                              href={sanitizeExternalUrl(row.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-600 hover:underline"
+                            >
+                              <span>{row.identifierLabel}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ) : (
+                            <span className="font-mono text-[10px] text-slate-600">{row.identifierLabel}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3 align-top space-y-1.5">
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-medium text-[11px]">
+                            {row.studyDesignLabel}
+                          </span>
+                        </div>
+                        <div>
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${row.screeningStatus === 'included'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
                           >
-                            <span>{row.identifierLabel}</span>
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                            {row.screeningStatus === 'included'
+                              ? t.step4.statusIncludedShort
+                              : t.step4.statusMaybeShort}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="p-3 align-top text-slate-700 max-w-sm leading-relaxed">
+                        {row.abstractSummary}
+                      </td>
+                      <td className="p-3 align-top max-w-md">
+                        {extractedItems.length > 0 ? (
+                          <div className="space-y-1 text-[11px]">
+                            {extractedItems.map((field) => {
+                              const pg = ext?.pages?.[field.key];
+                              return (
+                                <div key={field.key} className="leading-snug text-slate-700">
+                                  <span className="font-semibold text-slate-900">{field.label}:</span>{' '}
+                                  <span>{field.value}</span>
+                                  {typeof pg === 'number' && pg > 0 && (
+                                    <span className="ml-1 px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono text-[9px] font-semibold">
+                                      {t.step4.robDrawerPageBadge.replace('{p}', String(pg))}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         ) : (
-                          <span className="font-mono text-[10px] text-slate-600">{row.identifierLabel}</span>
+                          <span className="text-[11px] text-slate-400 italic">
+                            {t.step4.matrixImportPdfHint}
+                          </span>
                         )}
-                      </div>
-                    </td>
-                    <td className="p-3 align-top space-y-1.5">
-                      <div>
-                        <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-medium text-[11px]">
-                          {row.studyDesignLabel}
-                        </span>
-                      </div>
-                      <div>
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${row.screeningStatus === 'included'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
-                            }`}
-                        >
-                          {row.screeningStatus === 'included'
-                            ? t.step4.statusIncludedShort
-                            : t.step4.statusMaybeShort}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="p-3 align-top text-slate-700 max-w-md leading-relaxed">
-                      {row.abstractSummary}
-                    </td>
-                    <td className="p-3 align-top">
-                      <RobLevelBadge level={row.riskOfBiasOverall} />
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="p-3 align-top">
+                        <RobLevelBadge level={row.riskOfBiasOverall} />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

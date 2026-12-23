@@ -5,7 +5,7 @@
  */
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
-import type { StudyDesignType } from './localAiService';
+import type { Rob2ArticleEvaluation, StudyDesignType } from './localAiService';
 import { isMappedBlockActive, type MappedBlock, type PipelineSettings } from './multiAgentWorkflow';
 import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
 import { isExplicitNoComparatorText, isPecoExposureReview } from './prosperoService';
@@ -452,7 +452,8 @@ export function generateThesisMethodologyText(
   includedDesignCounts?: Partial<Record<StudyDesignType, number>>,
   prosperoId?: string,
   settings?: PipelineSettings,
-  mappedBlocks?: readonly MappedBlock[]
+  mappedBlocks?: readonly MappedBlock[],
+  robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>
 ): string {
   const isEn = locale === 'en';
   const numLocale = isEn ? 'en-US' : 'fr-FR';
@@ -881,8 +882,72 @@ export function generateThesisMethodologyText(
       ? 'Restrictions linguistiques appliquées dans la stratégie de recherche ([la]/[lang])'
       : 'Aucune restriction linguistique appliquée à la stratégie de recherche documentaire';
 
+  const robEvalValues = Object.values(robEvaluations ?? {}).filter(Boolean);
+  const fullTextPdfEvals = robEvalValues.filter((e) => e.sourceType === 'fulltext_pdf');
+  const fullTextRob2Count = fullTextPdfEvals.filter((e) => e.tool === 'rob2').length;
+  const fullTextRobinsICount = fullTextPdfEvals.filter((e) => e.tool === 'robins_i').length;
+  const fullTextExtractedCount = fullTextPdfEvals.filter((e) => Boolean(e.extractedData)).length;
+  const abstractOnlyCount = robEvalValues.filter(
+    (e) => e.overall !== 'na' && e.sourceType !== 'fulltext_pdf'
+  ).length;
+
   const robSectionLines: string[] = [];
-  if (isEn) {
+  if (fullTextPdfEvals.length > 0) {
+    const toolsUsedEn: string[] = [];
+    const toolsUsedFr: string[] = [];
+    if (fullTextRob2Count > 0) {
+      toolsUsedEn.push(
+        `Cochrane RoB 2 — effect of assignment to intervention (ITT, 5 domains, 22 deterministic signaling questions; n = ${fullTextRob2Count})`
+      );
+      toolsUsedFr.push(
+        `Cochrane RoB 2 — effet d'assignation à l'intervention (ITT, 5 domaines, 22 questions de signalisation déterministes ; n = ${fullTextRob2Count})`
+      );
+    }
+    if (fullTextRobinsICount > 0) {
+      toolsUsedEn.push(
+        `structured 7-domain ROBINS-I grid (17 signaling questions, 5-level scale; n = ${fullTextRobinsICount})`
+      );
+      toolsUsedFr.push(
+        `grille structurée ROBINS-I à 7 domaines (17 questions de signalisation, échelle à 5 niveaux ; n = ${fullTextRobinsICount})`
+      );
+    }
+
+    if (isEn) {
+      robSectionLines.push(
+        `• Full-text PDF risk of bias appraisal (local browser extraction, zero server PDF storage): ${fullTextPdfEvals.length} study(ies) were appraised on full-text PDF${toolsUsedEn.length > 0 ? ` using ${toolsUsedEn.join(' and ')}` : ''}, with verbatim page-referenced citations and deterministic domain/overall rating computation.`
+      );
+      if (fullTextExtractedCount > 0) {
+        robSectionLines.push(
+          `• Assisted quantitative data extraction from full-text PDFs: structured clinical parameters (sample size, setting, intervention/comparator regimens, follow-up, primary outcome effect estimates, adverse events, and funding/COI) were extracted with page-level traceability for ${fullTextExtractedCount} study(ies).`
+        );
+      }
+      if (abstractOnlyCount > 0) {
+        robSectionLines.push(
+          `• Remaining studies (${abstractOnlyCount}) currently hold indicative abstract-only pre-appraisals and require full-text adjudication.`
+        );
+      }
+      robSectionLines.push(
+        '• Non-RCT / non-eligible formats (systematic reviews requiring AMSTAR 2, narrative reviews, editorials, guidelines, and trial registries without results) remain excluded from the RoB 2 / ROBINS-I checklists.'
+      );
+    } else {
+      robSectionLines.push(
+        `• Évaluation du risque de biais sur texte intégral PDF (extraction locale dans le navigateur, aucun PDF stocké sur serveur) : ${fullTextPdfEvals.length} étude(s) évaluée(s) sur texte intégral PDF${toolsUsedFr.length > 0 ? ` via ${toolsUsedFr.join(' et ')}` : ''}, avec citations verbatim référencées par numéro de page et calcul déterministe des jugements de domaine et du risque global.`
+      );
+      if (fullTextExtractedCount > 0) {
+        robSectionLines.push(
+          `• Extraction chiffrée assistée sur texte intégral PDF : les données cliniques structurées (effectif, population/cadre, schémas intervention/comparateur, suivi, résultat du critère principal, événements indésirables et financement/conflits d'intérêts) ont été extraites avec traçabilité des pages pour ${fullTextExtractedCount} étude(s).`
+        );
+      }
+      if (abstractOnlyCount > 0) {
+        robSectionLines.push(
+          `• Études restantes (${abstractOnlyCount}) : disposent encore d'un pré-repérage indicatif sur résumé seul et nécessitent une adjudication sur texte intégral.`
+        );
+      }
+      robSectionLines.push(
+        '• Formats hors grille RoB 2 / ROBINS-I : les revues systématiques (relevant d\'AMSTAR 2), les revues narratives, éditoriaux, recommandations (`other`) et registres d\'essais sans résultats restent écartés de ces grilles.'
+      );
+    }
+  } else if (isEn) {
     robSectionLines.push(
       '• Preparatory title/abstract screening indicator (MeSHcraft Studio): harmonized 5-domain pre-appraisal (D1–D5) — selection/randomization, deviations/blinding, missing data, outcome measurement, selective reporting — designed solely as a preparatory triage aid prior to independent full-text adjudication by human reviewers.',
       '• Non-RCT formats (systematic reviews requiring AMSTAR 2, narrative reviews, editorials, guidelines, and trial registries without results) are deterministically short-circuited outside the RoB 2 randomized-trial grid.'
@@ -1158,6 +1223,7 @@ export interface PrismaReportContextInput {
   readonly prosperoId?: string;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks?: readonly MappedBlock[];
+  readonly robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>;
 }
 
 export function generatePrismaReportText(
@@ -1299,7 +1365,8 @@ export function generatePrismaReportText(
     context?.includedDesignCounts,
     cleanProsperoId || undefined,
     context?.settings,
-    context?.mappedBlocks
+    context?.mappedBlocks,
+    context?.robEvaluations
   );
 
   const hasFullTextAdjudication = stats.excludedFullText > 0;

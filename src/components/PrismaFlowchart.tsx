@@ -37,6 +37,8 @@ import {
   type CorpusLoadProgressState,
   type FeedbackBannerState,
   type MaybeSubFilterValue,
+  type PdfAnalysisProgressState,
+  type PdfQueueEntry,
   type RobProgressState,
   type ScreeningProgressState,
   type SourceFilterValue,
@@ -213,6 +215,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const [isEvaluatingRob, setIsEvaluatingRob] = useState<boolean>(false);
   const [confirmAllRob, setConfirmAllRob] = useState<boolean>(false);
   const [robProgress, setRobProgress] = useState<RobProgressState | null>(null);
+  const [pdfQueue, setPdfQueue] = useState<PdfQueueEntry[]>([]);
+  const [isExtractingPdfs, setIsExtractingPdfs] = useState<boolean>(false);
+  const [isAnalyzingPdfs, setIsAnalyzingPdfs] = useState<boolean>(false);
+  const [pdfAnalysisProgress, setPdfAnalysisProgress] = useState<PdfAnalysisProgressState | null>(null);
   const [copiedFlag, setCopiedFlag] = useState<string | null>(null);
 
   if (reviewSessionId !== prevSessionId) {
@@ -231,6 +237,10 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     setScreeningProgress(null);
     setIsEvaluatingRob(false);
     setRobProgress(null);
+    setPdfQueue([]);
+    setIsExtractingPdfs(false);
+    setIsAnalyzingPdfs(false);
+    setPdfAnalysisProgress(null);
     setIsImportingRis(false);
     setIsLoadingCorpus(false);
     setLoadProgress(null);
@@ -370,6 +380,13 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     setIsEvaluatingRob,
     setConfirmAllRob,
     setRobProgress,
+    pdfQueue,
+    setPdfQueue,
+    isExtractingPdfs,
+    setIsExtractingPdfs,
+    isAnalyzingPdfs,
+    setIsAnalyzingPdfs,
+    setPdfAnalysisProgress,
     paginatedArticles: step3PageSlice.items,
     allPageAbstractsExpanded,
     setCopiedFlag
@@ -423,7 +440,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       includedDesignCounts,
       prosperoId,
       settings,
-      mappedBlocks
+      mappedBlocks,
+      robEvaluations
     });
   }, [
     wizardMode,
@@ -438,7 +456,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     includedDesignCounts,
     prosperoId,
     settings,
-    mappedBlocks
+    mappedBlocks,
+    robEvaluations
   ]);
 
   const fullReportText = useMemo(() => {
@@ -642,6 +661,19 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           handleRunBatchRob2={actions.handleRunBatchRob2}
           handleStopRob={actions.handleStopRob}
           handleCycleRobDomain={actions.handleCycleRobDomain}
+          pdfQueue={pdfQueue}
+          isExtractingPdfs={isExtractingPdfs}
+          isAnalyzingPdfs={isAnalyzingPdfs}
+          pdfAnalysisProgress={pdfAnalysisProgress}
+          onPdfFilesSelected={actions.handlePdfFilesSelected}
+          onReassignPdfQueueEntry={actions.handleReassignPdfQueueEntry}
+          onRemovePdfQueueEntry={actions.handleRemovePdfQueueEntry}
+          onClearPdfQueue={actions.handleClearPdfQueue}
+          onAnalyzeMatchedPdfs={actions.handleAnalyzeMatchedPdfs}
+          onStopPdfAnalysis={actions.handleStopPdfAnalysis}
+          onUpdateSignalingQuestion={actions.handleUpdateSignalingQuestion}
+          onSetRobDomainOverride={actions.handleSetRobDomainOverride}
+          onClearRobDomainOverride={actions.handleClearRobDomainOverride}
           onBackToStep3={onBackToStep3}
         />
       )}

@@ -36,13 +36,19 @@ import {
 import {
   type Rob2ArticleEvaluation,
   type ScreeningContext,
+  type SignalingAnswer,
   mergeRobEvaluationWithPrecedence,
   normalizeScreeningDateRange,
+  runFullTextPdfAnalysisBatch,
   runRoB2BatchEvaluationIsolated,
   selectUnassessedRobBatch,
   computeCochraneOverallRating,
   mapErrorToUserMessage
 } from '../../services/localAiService';
+import {
+  extractPdfDocumentFromFile,
+  matchPdfToIncludedArticle
+} from '../../services/pdfTextExtractor';
 import {
   exportToRayyanRis,
   exportToRayyanCsv,
@@ -53,11 +59,16 @@ import type { TranslationDictionary } from '../../i18n';
 import {
   type CorpusLoadProgressState,
   type FeedbackBannerState,
+  type PdfAnalysisProgressState,
+  type PdfQueueEntry,
   type PrismaPicoInput,
   type RobProgressState,
   type ScreeningProgressState,
+  applyRobDomainOverride,
+  applySignalingQuestionUpdate,
   buildStep2QualificationsList,
   buildStep2ScopeSummary,
+  clearRobDomainOverride,
   getSourceDisplayBadge,
   resolveEffectiveRobDesign
 } from './prismaHelpers';
@@ -107,6 +118,13 @@ export interface UsePrismaWorkflowActionsParams {
   readonly setIsEvaluatingRob: React.Dispatch<React.SetStateAction<boolean>>;
   readonly setConfirmAllRob: React.Dispatch<React.SetStateAction<boolean>>;
   readonly setRobProgress: React.Dispatch<React.SetStateAction<RobProgressState | null>>;
+  readonly pdfQueue: readonly PdfQueueEntry[];
+  readonly setPdfQueue: React.Dispatch<React.SetStateAction<PdfQueueEntry[]>>;
+  readonly isExtractingPdfs: boolean;
+  readonly setIsExtractingPdfs: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly isAnalyzingPdfs: boolean;
+  readonly setIsAnalyzingPdfs: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly setPdfAnalysisProgress: React.Dispatch<React.SetStateAction<PdfAnalysisProgressState | null>>;
   readonly paginatedArticles: readonly ScreenedArticle[];
   readonly allPageAbstractsExpanded: boolean;
   readonly setCopiedFlag: React.Dispatch<React.SetStateAction<string | null>>;
@@ -130,6 +148,27 @@ export interface PrismaWorkflowActions {
     art: ScreenedArticle,
     domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5'
   ) => void;
+  readonly handlePdfFilesSelected: (
+    files: FileList | readonly File[],
+    targetRecordId?: string
+  ) => Promise<void>;
+  readonly handleReassignPdfQueueEntry: (queueId: string, recordId: string | null) => void;
+  readonly handleRemovePdfQueueEntry: (queueId: string) => void;
+  readonly handleClearPdfQueue: () => void;
+  readonly handleAnalyzeMatchedPdfs: () => Promise<void>;
+  readonly handleStopPdfAnalysis: () => void;
+  readonly handleUpdateSignalingQuestion: (
+    recordKey: string,
+    questionId: string,
+    nextAnswer: SignalingAnswer
+  ) => void;
+  readonly handleSetRobDomainOverride: (
+    recordKey: string,
+    domainKey: string,
+    judgment: string,
+    reason?: string
+  ) => void;
+  readonly handleClearRobDomainOverride: (recordKey: string, domainKey: string) => void;
   readonly handleTogglePageAbstracts: () => void;
   readonly handleCopyText: (text: string, key: string) => void;
 }
@@ -182,6 +221,13 @@ export function usePrismaWorkflowActions(
     setIsEvaluatingRob,
     setConfirmAllRob,
     setRobProgress,
+    pdfQueue,
+    setPdfQueue,
+    isExtractingPdfs,
+    setIsExtractingPdfs,
+    isAnalyzingPdfs,
+    setIsAnalyzingPdfs,
+    setPdfAnalysisProgress,
     paginatedArticles,
     allPageAbstractsExpanded,
     setCopiedFlag
@@ -196,6 +242,7 @@ export function usePrismaWorkflowActions(
   const screeningAbortRef = useRef<AbortController | null>(null);
   const cancelRobRef = useRef<boolean>(false);
   const robAbortRef = useRef<AbortController | null>(null);
+  const pdfAbortRef = useRef<AbortController | null>(null);
   const hydratedForQueryRef = useRef<string>(hydratedForQuery || '');
 
   useEffect(() => {
@@ -217,6 +264,8 @@ export function usePrismaWorkflowActions(
     cancelRobRef.current = true;
     robAbortRef.current?.abort();
     robAbortRef.current = null;
+    pdfAbortRef.current?.abort();
+    pdfAbortRef.current = null;
     activeLoadIdRef.current += 1;
     loadedQueryRef.current = resolveSessionLoadedQueryReset(
       hydratedForQueryRef.current,
@@ -230,6 +279,7 @@ export function usePrismaWorkflowActions(
       screeningAbortRef.current?.abort();
       cancelRobRef.current = true;
       robAbortRef.current?.abort();
+      pdfAbortRef.current?.abort();
     };
   }, []);
 
@@ -879,6 +929,284 @@ export function usePrismaWorkflowActions(
     }));
   };
 
+  // Ingestion locale de 1 ou plusieurs fichiers PDF (0 token, jamais persisté sur serveur)
+  const handlePdfFilesSelected = async (
+    files: FileList | readonly File[],
+    targetRecordId?: string
+  ) => {
+    const fileArr = Array.from(files || []);
+    if (fileArr.length === 0 || isExtractingPdfs || isAnalyzingPdfs) return;
+
+    const activeSession = sessionIdRef.current;
+    setIsExtractingPdfs(true);
+    setFeedbackBanner(null);
+
+    try {
+      const nextEntries: PdfQueueEntry[] = [];
+      for (let idx = 0; idx < fileArr.length; idx++) {
+        const file = fileArr[idx];
+        const queueId = `pdf:${Date.now()}:${idx}:${file.name}`;
+        try {
+          const extracted = await extractPdfDocumentFromFile(file);
+          if (sessionIdRef.current !== activeSession) return;
+
+          if (targetRecordId) {
+            nextEntries.push({
+              queueId,
+              fileName: file.name,
+              status: 'matched',
+              matchMethod: 'manual',
+              confidence: 1,
+              matchedRecordId: targetRecordId,
+              preparedText: extracted.preparedText,
+              pdfMeta: extracted.pdfMeta
+            });
+          } else {
+            const match = matchPdfToIncludedArticle(
+              extracted.pages,
+              file.name,
+              step4ScopedArticles
+            );
+            nextEntries.push({
+              queueId,
+              fileName: file.name,
+              status: match.matchedRecordId ? 'matched' : 'unmatched',
+              matchMethod: match.matchMethod,
+              confidence: match.confidence,
+              matchedRecordId: match.matchedRecordId,
+              preparedText: extracted.preparedText,
+              pdfMeta: extracted.pdfMeta,
+              ...(match.detectedDoi ? { detectedDoi: match.detectedDoi } : {}),
+              ...(match.detectedPmid ? { detectedPmid: match.detectedPmid } : {})
+            });
+          }
+        } catch (err: unknown) {
+          if (sessionIdRef.current !== activeSession) return;
+          nextEntries.push({
+            queueId,
+            fileName: file.name,
+            status: 'rejected',
+            matchedRecordId: null,
+            errorMessage: err instanceof Error ? err.message : mapErrorToUserMessage(err)
+          });
+        }
+      }
+
+      if (sessionIdRef.current === activeSession && nextEntries.length > 0) {
+        setPdfQueue(prev => {
+          const targetIds = new Set(
+            nextEntries
+              .filter(e => e.status === 'matched' && e.matchedRecordId)
+              .map(e => e.matchedRecordId as string)
+          );
+          const kept = prev.filter(
+            existing => !(existing.matchedRecordId && targetIds.has(existing.matchedRecordId))
+          );
+          return [...kept, ...nextEntries];
+        });
+      }
+    } finally {
+      if (sessionIdRef.current === activeSession) {
+        setIsExtractingPdfs(false);
+      }
+    }
+  };
+
+  const handleReassignPdfQueueEntry = (queueId: string, recordId: string | null) => {
+    setPdfQueue(prev =>
+      prev.map(entry => {
+        if (entry.queueId !== queueId || entry.status === 'rejected') return entry;
+        return {
+          ...entry,
+          status: recordId ? 'matched' : 'unmatched',
+          matchMethod: recordId ? 'manual' : 'unmatched',
+          confidence: recordId ? 1 : 0,
+          matchedRecordId: recordId
+        };
+      })
+    );
+  };
+
+  const handleRemovePdfQueueEntry = (queueId: string) => {
+    setPdfQueue(prev => prev.filter(entry => entry.queueId !== queueId));
+  };
+
+  const handleClearPdfQueue = () => {
+    setPdfQueue([]);
+  };
+
+  const handleAnalyzeMatchedPdfs = async () => {
+    if (isAnalyzingPdfs || isExtractingPdfs) return;
+    const articleById = new Map<string, ScreenedArticle>();
+    for (const art of step4ScopedArticles) {
+      articleById.set(getArticleKey(art), art);
+    }
+
+    const batchItems = pdfQueue
+      .filter(
+        entry =>
+          entry.status === 'matched' &&
+          entry.matchedRecordId &&
+          entry.preparedText &&
+          entry.pdfMeta &&
+          articleById.has(entry.matchedRecordId)
+      )
+      .map(entry => {
+        const recordId = entry.matchedRecordId as string;
+        const article = articleById.get(recordId)!;
+        const existingEvaluation =
+          robEvaluations[recordId] ?? (article.pmid ? robEvaluations[article.pmid] : undefined);
+        return {
+          queueId: entry.queueId,
+          item: {
+            article,
+            preparedPdfText: entry.preparedText!,
+            pdfMeta: entry.pdfMeta!,
+            existingEvaluation
+          }
+        };
+      });
+
+    if (batchItems.length === 0) return;
+
+    const activeSession = sessionIdRef.current;
+    setIsAnalyzingPdfs(true);
+    setFeedbackBanner(null);
+    const controller = new AbortController();
+    pdfAbortRef.current = controller;
+    setPdfAnalysisProgress({
+      current: 0,
+      total: batchItems.length,
+      currentTitle: batchItems[0].item.article.title
+    });
+
+    const completedRecordIds = new Set<string>();
+    try {
+      const result = await runFullTextPdfAnalysisBatch(
+        batchItems.map(b => b.item),
+        {
+          concurrency: 2,
+          abortSignal: controller.signal,
+          robContext: {
+            ...(settings?.approach ? { approach: settings.approach } : {}),
+            pico: {
+              p: pico.p,
+              i: pico.i,
+              c: pico.c,
+              o: pico.o
+            }
+          },
+          onStudyComplete: (outcome) => {
+            if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+            if (outcome.evaluation) {
+              completedRecordIds.add(outcome.recordId);
+              const nextEval = outcome.evaluation;
+              setRobEvaluations(prev => {
+                const existing = prev[outcome.recordId];
+                return {
+                  ...prev,
+                  [outcome.recordId]: mergeRobEvaluationWithPrecedence(existing, nextEval)
+                };
+              });
+            }
+          },
+          onProgress: (current, total, currentTitle) => {
+            if (sessionIdRef.current === activeSession && !controller.signal.aborted) {
+              setPdfAnalysisProgress({ current, total, currentTitle });
+            }
+          }
+        }
+      );
+
+      if (sessionIdRef.current !== activeSession) return;
+      if (completedRecordIds.size > 0) {
+        setPdfQueue(prev =>
+          prev.filter(
+            entry => !(entry.matchedRecordId && completedRecordIds.has(entry.matchedRecordId))
+          )
+        );
+      }
+
+      if (result.aborted || controller.signal.aborted) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.pdfAnalysisStoppedFeedback.replace('{n}', String(completedRecordIds.size))
+        });
+      } else if (result.failedRobCount > 0 || result.failedMatrixCount > 0) {
+        setFeedbackBanner({
+          kind: 'info',
+          text: t.step4.pdfAnalysisPartialFeedback
+            .replace('{n}', String(result.completedCount))
+            .replace('{robErr}', String(result.failedRobCount))
+            .replace('{matErr}', String(result.failedMatrixCount))
+        });
+      } else {
+        setFeedbackBanner({
+          kind: 'success',
+          text: t.step4.pdfAnalysisDoneFeedback.replace('{n}', String(result.completedCount))
+        });
+      }
+    } catch (err: unknown) {
+      if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
+        setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
+      }
+    } finally {
+      if (pdfAbortRef.current === controller) {
+        pdfAbortRef.current = null;
+      }
+      if (sessionIdRef.current === activeSession) {
+        setIsAnalyzingPdfs(false);
+        setPdfAnalysisProgress(null);
+      }
+    }
+  };
+
+  const handleStopPdfAnalysis = () => {
+    pdfAbortRef.current?.abort();
+  };
+
+  const handleUpdateSignalingQuestion = (
+    recordKey: string,
+    questionId: string,
+    nextAnswer: SignalingAnswer
+  ) => {
+    setRobEvaluations(prev => {
+      const existing = prev[recordKey];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [recordKey]: applySignalingQuestionUpdate(existing, questionId, nextAnswer)
+      };
+    });
+  };
+
+  const handleSetRobDomainOverride = (
+    recordKey: string,
+    domainKey: string,
+    judgment: string,
+    reason?: string
+  ) => {
+    setRobEvaluations(prev => {
+      const existing = prev[recordKey];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [recordKey]: applyRobDomainOverride(existing, domainKey, judgment, reason)
+      };
+    });
+  };
+
+  const handleClearRobDomainOverride = (recordKey: string, domainKey: string) => {
+    setRobEvaluations(prev => {
+      const existing = prev[recordKey];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [recordKey]: clearRobDomainOverride(existing, domainKey)
+      };
+    });
+  };
+
   const handleTogglePageAbstracts = () => {
     setExpandedAbstracts(prev => {
       const next = { ...prev };
@@ -907,6 +1235,15 @@ export function usePrismaWorkflowActions(
     handleRunBatchRob2,
     handleStopRob,
     handleCycleRobDomain,
+    handlePdfFilesSelected,
+    handleReassignPdfQueueEntry,
+    handleRemovePdfQueueEntry,
+    handleClearPdfQueue,
+    handleAnalyzeMatchedPdfs,
+    handleStopPdfAnalysis,
+    handleUpdateSignalingQuestion,
+    handleSetRobDomainOverride,
+    handleClearRobDomainOverride,
     handleTogglePageAbstracts,
     handleCopyText
   };

@@ -409,6 +409,73 @@ export interface TranslationDictionary {
     readonly robExportRobvisCsvBtn: string;
     readonly robExportTrafficLightLabel: string;
     readonly robExportSummaryLabel: string;
+    readonly pdfDropzoneTitle: string;
+    readonly pdfDropzonePrivacyNote: string;
+    readonly pdfDropzoneBtn: string;
+    readonly pdfDropzoneExtractingLabel: string;
+    readonly pdfQueueMatchedLabel: string;
+    readonly pdfQueueUnmatchedLabel: string;
+    readonly pdfQueueRejectedLabel: string;
+    readonly pdfQueueSelectStudyPlaceholder: string;
+    readonly pdfQueueRemoveBtn: string;
+    readonly pdfQueueClearAllBtn: string;
+    readonly pdfQueueAnalyzeBtn: string;
+    readonly pdfQueueConfirmManyTitle: string;
+    readonly pdfQueueConfirmManyApply: string;
+    readonly pdfQueueStopBtn: string;
+    readonly pdfQueueProgressLabel: string;
+    readonly pdfMatchMethodDoi: string;
+    readonly pdfMatchMethodPmid: string;
+    readonly pdfMatchMethodTitle: string;
+    readonly pdfMatchMethodManual: string;
+    readonly pdfAnalysisDoneFeedback: string;
+    readonly pdfAnalysisPartialFeedback: string;
+    readonly pdfAnalysisStoppedFeedback: string;
+    readonly robRowImportPdfBtn: string;
+    readonly robRowDetailsBtn: string;
+    readonly robRowHideDetailsBtn: string;
+    readonly robRowDoiLink: string;
+    readonly robRowPubMedLink: string;
+    readonly robSectionRctTitle: string;
+    readonly robSectionObsTitle: string;
+    readonly robSectionOtherTitle: string;
+    readonly robinsIColD1: string;
+    readonly robinsIColD2: string;
+    readonly robinsIColD3: string;
+    readonly robinsIColD4: string;
+    readonly robinsIColD5: string;
+    readonly robinsIColD6: string;
+    readonly robinsIColD7: string;
+    readonly robinsILevelLow: string;
+    readonly robinsILevelModerate: string;
+    readonly robinsILevelSerious: string;
+    readonly robinsILevelCritical: string;
+    readonly robinsILevelNi: string;
+    readonly robDrawerToolRob2Label: string;
+    readonly robDrawerToolRobinsILabel: string;
+    readonly robDrawerPagesUnit: string;
+    readonly robDrawerTruncatedBadge: string;
+    readonly robDrawerMultiConcernsWarn: string;
+    readonly robDrawerComputedLabel: string;
+    readonly robDrawerOverriddenBadge: string;
+    readonly robDrawerResetOverrideBtn: string;
+    readonly robDrawerOverrideLabel: string;
+    readonly robDrawerOverrideReasonPlaceholder: string;
+    readonly robDrawerNoQuote: string;
+    readonly robDrawerPageBadge: string;
+    readonly robPreviewToggleShow: string;
+    readonly robPreviewToggleHide: string;
+    readonly matrixColExtracted: string;
+    readonly matrixExportExtendedCsvBtn: string;
+    readonly matrixImportPdfHint: string;
+    readonly matrixFieldSampleSize: string;
+    readonly matrixFieldPopulation: string;
+    readonly matrixFieldIntervention: string;
+    readonly matrixFieldComparator: string;
+    readonly matrixFieldFollowUp: string;
+    readonly matrixFieldPrimaryOutcome: string;
+    readonly matrixFieldAdverseEvents: string;
+    readonly matrixFieldFunding: string;
     readonly matrixTitle: string;
     readonly matrixSubtitle: string;
     readonly matrixColStudy: string;
@@ -1137,6 +1204,73 @@ export const frDictionary: TranslationDictionary = {
     robExportRobvisCsvBtn: 'CSV robvis',
     robExportTrafficLightLabel: 'Traffic-light',
     robExportSummaryLabel: 'Résumé RoB',
+    pdfDropzoneTitle: 'Analyser vos PDF texte intégral (RoB déterministe + Matrice chiffrée)',
+    pdfDropzonePrivacyNote: 'Traitement 100 % local dans le navigateur : aucun PDF n\'est stocké sur serveur.',
+    pdfDropzoneBtn: 'Déposer ou choisir des PDF',
+    pdfDropzoneExtractingLabel: 'Extraction locale des PDF en cours…',
+    pdfQueueMatchedLabel: 'Appariés',
+    pdfQueueUnmatchedLabel: 'À associer manuellement',
+    pdfQueueRejectedLabel: 'Rejetés / scannés',
+    pdfQueueSelectStudyPlaceholder: 'Choisir l\'étude correspondante…',
+    pdfQueueRemoveBtn: 'Retirer',
+    pdfQueueClearAllBtn: 'Vider la file',
+    pdfQueueAnalyzeBtn: 'Analyser les {n} PDF appariés (RoB + Matrice)',
+    pdfQueueConfirmManyTitle: 'Confirmer l\'analyse complète texte intégral (RoB + Matrice) pour {n} PDF ?',
+    pdfQueueConfirmManyApply: 'Confirmer ({n} PDF)',
+    pdfQueueStopBtn: 'Arrêter',
+    pdfQueueProgressLabel: 'Analyse texte intégral ({current} / {total}) : {title}',
+    pdfMatchMethodDoi: 'DOI exact',
+    pdfMatchMethodPmid: 'PMID exact',
+    pdfMatchMethodTitle: 'Titre + Année',
+    pdfMatchMethodManual: 'Manuel',
+    pdfAnalysisDoneFeedback: 'Analyse texte intégral terminée pour {n} étude(s).',
+    pdfAnalysisPartialFeedback: 'Analyse texte intégral terminée pour {n} étude(s) ({robErr} erreur(s) RoB, {matErr} erreur(s) matrice).',
+    pdfAnalysisStoppedFeedback: 'Analyse texte intégral interrompue ({n} étude(s) enregistrée(s)).',
+    robRowImportPdfBtn: 'PDF',
+    robRowDetailsBtn: 'Détails SQ & citations',
+    robRowHideDetailsBtn: 'Masquer SQ',
+    robRowDoiLink: 'DOI',
+    robRowPubMedLink: 'PubMed',
+    robSectionRctTitle: 'RoB 2 — Essais contrôlés randomisés (D1–D5 · Effet d\'assignation ITT)',
+    robSectionObsTitle: 'ROBINS-I — Études observationnelles / PECO (7 domaines)',
+    robSectionOtherTitle: 'Hors grille RoB (AMSTAR 2 / Registres / Autres · N/A)',
+    robinsIColD1: 'D1 · Confusion',
+    robinsIColD2: 'D2 · Sélection',
+    robinsIColD3: 'D3 · Classification',
+    robinsIColD4: 'D4 · Déviations',
+    robinsIColD5: 'D5 · Données manq.',
+    robinsIColD6: 'D6 · Mesure critère',
+    robinsIColD7: 'D7 · Résultat rapp.',
+    robinsILevelLow: 'Faible',
+    robinsILevelModerate: 'Modéré',
+    robinsILevelSerious: 'Sérieux',
+    robinsILevelCritical: 'Critique',
+    robinsILevelNi: 'NI',
+    robDrawerToolRob2Label: 'RoB 2 — Effet d\'assignation (ITT · 22 SQ)',
+    robDrawerToolRobinsILabel: 'ROBINS-I (7 domaines · 17 SQ)',
+    robDrawerPagesUnit: 'pages',
+    robDrawerTruncatedBadge: 'Annexe tronquée',
+    robDrawerMultiConcernsWarn: 'Alerte Cochrane : ≥ 3 domaines en « Préoccupations modérées » (envisagez un risque global Élevé selon l\'impact cumulé).',
+    robDrawerComputedLabel: 'Calculé :',
+    robDrawerOverriddenBadge: 'Modifié manuellement',
+    robDrawerResetOverrideBtn: 'Revenir au calcul Cochrane',
+    robDrawerOverrideLabel: 'Override domaine :',
+    robDrawerOverrideReasonPlaceholder: 'Motif court (optionnel)…',
+    robDrawerNoQuote: 'Aucune citation extraite pour cette question.',
+    robDrawerPageBadge: 'p. {p}',
+    robPreviewToggleShow: 'Afficher l\'aperçu des graphiques RoB',
+    robPreviewToggleHide: 'Masquer l\'aperçu des graphiques RoB',
+    matrixColExtracted: 'Données cliniques extraites (PDF)',
+    matrixExportExtendedCsvBtn: 'Exporter matrice complète (CSV avec données extraites)',
+    matrixImportPdfHint: 'Importer le PDF dans l\'onglet Risque de biais pour extraire les données chiffrées.',
+    matrixFieldSampleSize: 'Effectif (N)',
+    matrixFieldPopulation: 'Population / Cadre',
+    matrixFieldIntervention: 'Intervention',
+    matrixFieldComparator: 'Comparateur',
+    matrixFieldFollowUp: 'Suivi',
+    matrixFieldPrimaryOutcome: 'Résultat principal',
+    matrixFieldAdverseEvents: 'Événements indésirables',
+    matrixFieldFunding: 'Financement / COI',
     matrixTitle: 'Matrice de synthèse des études',
     matrixSubtitle: 'Tableau consolidé par étude (référence, plan d\'étude, synthèse titre/résumé et risque de biais).',
     matrixColStudy: 'Étude (Auteur, Année, Revue, Référence)',
@@ -1865,6 +1999,73 @@ export const enDictionary: TranslationDictionary = {
     robExportRobvisCsvBtn: 'robvis CSV',
     robExportTrafficLightLabel: 'Traffic-light',
     robExportSummaryLabel: 'RoB summary',
+    pdfDropzoneTitle: 'Analyze full-text PDFs (Deterministic RoB + Quantitative matrix)',
+    pdfDropzonePrivacyNote: '100% local browser processing: no PDF file is ever uploaded or stored on server.',
+    pdfDropzoneBtn: 'Drop or choose PDFs',
+    pdfDropzoneExtractingLabel: 'Extracting PDF text locally…',
+    pdfQueueMatchedLabel: 'Matched',
+    pdfQueueUnmatchedLabel: 'Needs manual match',
+    pdfQueueRejectedLabel: 'Rejected / scanned',
+    pdfQueueSelectStudyPlaceholder: 'Select matching study…',
+    pdfQueueRemoveBtn: 'Remove',
+    pdfQueueClearAllBtn: 'Clear queue',
+    pdfQueueAnalyzeBtn: 'Analyze {n} matched PDF(s) (RoB + Matrix)',
+    pdfQueueConfirmManyTitle: 'Confirm full-text analysis (RoB + Matrix) for {n} PDFs?',
+    pdfQueueConfirmManyApply: 'Confirm ({n} PDFs)',
+    pdfQueueStopBtn: 'Stop',
+    pdfQueueProgressLabel: 'Full-text analysis ({current} / {total}): {title}',
+    pdfMatchMethodDoi: 'Exact DOI',
+    pdfMatchMethodPmid: 'Exact PMID',
+    pdfMatchMethodTitle: 'Title + Year',
+    pdfMatchMethodManual: 'Manual',
+    pdfAnalysisDoneFeedback: 'Full-text analysis completed for {n} study(ies).',
+    pdfAnalysisPartialFeedback: 'Full-text analysis completed for {n} study(ies) ({robErr} RoB error(s), {matErr} matrix error(s)).',
+    pdfAnalysisStoppedFeedback: 'Full-text analysis stopped ({n} study(ies) saved).',
+    robRowImportPdfBtn: 'PDF',
+    robRowDetailsBtn: 'SQ details & quotes',
+    robRowHideDetailsBtn: 'Hide SQ',
+    robRowDoiLink: 'DOI',
+    robRowPubMedLink: 'PubMed',
+    robSectionRctTitle: 'RoB 2 — Randomized controlled trials (D1–D5 · Effect of assignment ITT)',
+    robSectionObsTitle: 'ROBINS-I — Observational / PECO studies (7 domains)',
+    robSectionOtherTitle: 'Outside RoB checklists (AMSTAR 2 / Registries / Other · N/A)',
+    robinsIColD1: 'D1 · Confounding',
+    robinsIColD2: 'D2 · Selection',
+    robinsIColD3: 'D3 · Classification',
+    robinsIColD4: 'D4 · Deviations',
+    robinsIColD5: 'D5 · Missing data',
+    robinsIColD6: 'D6 · Outcome meas.',
+    robinsIColD7: 'D7 · Reported res.',
+    robinsILevelLow: 'Low',
+    robinsILevelModerate: 'Moderate',
+    robinsILevelSerious: 'Serious',
+    robinsILevelCritical: 'Critical',
+    robinsILevelNi: 'NI',
+    robDrawerToolRob2Label: 'RoB 2 — Effect of assignment (ITT · 22 SQ)',
+    robDrawerToolRobinsILabel: 'ROBINS-I (7 domains · 17 SQ)',
+    robDrawerPagesUnit: 'pages',
+    robDrawerTruncatedBadge: 'Appendix truncated',
+    robDrawerMultiConcernsWarn: 'Cochrane alert: ≥ 3 domains rated "Some concerns" (consider High overall risk if cumulative impact lowers confidence).',
+    robDrawerComputedLabel: 'Computed:',
+    robDrawerOverriddenBadge: 'Manually overridden',
+    robDrawerResetOverrideBtn: 'Reset to Cochrane algorithm',
+    robDrawerOverrideLabel: 'Domain override:',
+    robDrawerOverrideReasonPlaceholder: 'Short rationale (optional)…',
+    robDrawerNoQuote: 'No verbatim quote extracted for this question.',
+    robDrawerPageBadge: 'p. {p}',
+    robPreviewToggleShow: 'Show RoB chart preview',
+    robPreviewToggleHide: 'Hide RoB chart preview',
+    matrixColExtracted: 'Extracted clinical data (PDF)',
+    matrixExportExtendedCsvBtn: 'Export extended matrix (CSV with extracted data)',
+    matrixImportPdfHint: 'Import the PDF in the Risk of Bias tab to extract quantitative clinical data.',
+    matrixFieldSampleSize: 'Sample size (N)',
+    matrixFieldPopulation: 'Population / Setting',
+    matrixFieldIntervention: 'Intervention',
+    matrixFieldComparator: 'Comparator',
+    matrixFieldFollowUp: 'Follow-up',
+    matrixFieldPrimaryOutcome: 'Primary outcome',
+    matrixFieldAdverseEvents: 'Adverse events',
+    matrixFieldFunding: 'Funding / COI',
     matrixTitle: 'Study synthesis matrix',
     matrixSubtitle: 'Per-study consolidated table (reference, study design, title/abstract synthesis and risk of bias).',
     matrixColStudy: 'Study (Author, Year, Journal, Reference)',
