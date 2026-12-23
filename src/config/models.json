@@ -103,6 +103,22 @@
       "maxCompletionTokens": 4096,
       "timeoutMs": 60000
     },
+    "rob_fulltext": {
+      "tier": "reasoning",
+      "primary": "gpt-6.2-sol",
+      "fallbacks": ["gpt-6.1-terra"],
+      "reasoningEffort": "low",
+      "maxCompletionTokens": 8192,
+      "timeoutMs": 75000
+    },
+    "extract_study_data": {
+      "tier": "fast",
+      "primary": "gpt-6.1-terra",
+      "fallbacks": ["gpt-6-luna"],
+      "reasoningEffort": "low",
+      "maxCompletionTokens": 4096,
+      "timeoutMs": 45000
+    },
     "prospero_draft": {
       "tier": "fast",
       "primary": "gpt-6.1-terra",

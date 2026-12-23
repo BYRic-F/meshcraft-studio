@@ -16,6 +16,8 @@ export type OpenAiModelRole =
   | 'patch_ast'
   | 'screen_batch'
   | 'rob_batch'
+  | 'rob_fulltext'
+  | 'extract_study_data'
   | 'prospero_draft';
 
 export type OpenAiAllowedModel = keyof typeof rawModelsConfig.models;
