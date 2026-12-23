@@ -292,8 +292,8 @@ export async function aiEvaluateFullTextRoB(
 
   const lexicalConstraint =
     tool === 'rob2'
-      ? `Rédige "justification" en français académique strict (1 à 2 phrases concises, utiliser « dissimulation d'allocation » si applicable).`
-      : `Rédige "justification" en français académique strict (1 à 2 phrases concises, vocabulaire observationnel ROBINS-I exclusivement : facteurs de confusion, biais de sélection, classification de l'exposition ; ne JAMAIS employer « randomisation » ni « dissimulation d'allocation »).`;
+      ? `Rédige "justification" sous forme d'une synthèse clinique fluide en 2 à 3 phrases (~250 à 350 caractères) en français académique strict (utiliser « dissimulation d'allocation » si applicable), résumant uniquement les facteurs majeurs de biais par domaine — JAMAIS une énumération numérotée « 1.1 — ... 1.2 — ... 2.1 — ... ».`
+      : `Rédige "justification" sous forme d'une synthèse clinique fluide en 2 à 3 phrases (~250 à 350 caractères) en français académique strict avec le vocabulaire observationnel ROBINS-I exclusivement (facteurs de confusion, biais de sélection, classification de l'exposition ; ne JAMAIS employer « randomisation » ni « dissimulation d'allocation »), résumant uniquement les facteurs majeurs de biais par domaine — JAMAIS une énumération numérotée « 1.1 — ... 1.2 — ... ».`;
 
   const systemPrompt = `Tu es un médecin méthodologiste senior Cochrane chargé d'évaluer le risque de biais sur texte intégral PDF.
 ${toolHeader}
@@ -302,7 +302,7 @@ DIRECTIVES STRICTES :
 1. Réponds à CHAQUE question de signalisation listée ci-dessous avec EXACTEMENT l'une des 5 valeurs : "Y" (Yes), "PY" (Probably Yes), "PN" (Probably No), "N" (No), "NI" (No Information).
 2. Ne devine JAMAIS une garantie méthodologique absente du texte : en l'absence d'information explicite dans le PDF, réponds "NI".
 3. Pour chaque question, renseigne :
-   - "quote" : une citation verbatim COURTE (<= 200 caractères) dans la langue originale du PDF prouvant ta réponse (ou "" si "NI").
+   - "quote" : une proposition ou phrase verbatim COMPLÈTE et intelligible (10 à 35 mots max, <= 240 caractères) dans la langue originale du PDF prouvant ta réponse — JAMAIS un fragment tronqué de 2–3 mots (renseigne "" si "NI").
    - "page" : l'entier X du marqueur [Page X] correspondant à la citation (ou null si absent).
 4. ${lexicalConstraint}
 
@@ -352,7 +352,7 @@ ${buildUntrustedFullTextBlock(preparedPdfText)}`;
   const normalizedSqs = normalizeSignalingQuestionsPayload(rawParsed.signalingQuestions, expectedIds);
   const justification =
     typeof rawParsed.justification === 'string' && rawParsed.justification.trim().length > 0
-      ? capQuoteText(rawParsed.justification, 500)
+      ? capQuoteText(rawParsed.justification, 700)
       : 'Évaluation déterministe calculée à partir des questions de signalisation sur texte intégral PDF.';
 
   const recordKey = getArticleKey(article);

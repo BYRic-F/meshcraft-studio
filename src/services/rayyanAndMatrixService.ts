@@ -12,6 +12,7 @@ import {
   Rob2Judgment,
   RobSourceType,
   RobToolKind,
+  RobinsIDomainRatings,
   RobinsIJudgment,
   StudyExtractedMatrixData,
   inferStudyDesignFromText,
@@ -135,6 +136,7 @@ export interface ReadingMatrixRow {
   readonly robD3?: Rob2Judgment;
   readonly robD4?: Rob2Judgment;
   readonly robD5?: Rob2Judgment;
+  readonly robinsI?: RobinsIDomainRatings;
   readonly limitationsAndNotes: string;
   readonly robSourceType?: RobSourceType;
   readonly extractedData?: StudyExtractedMatrixData;
@@ -809,11 +811,40 @@ export function buildReadingMatrixRows(
             robD5: rob.d5
           }
         : {}),
+      ...(isEligibleRobDesign && rob?.robinsI ? { robinsI: rob.robinsI } : {}),
       limitationsAndNotes: notes,
       ...(rob?.sourceType ? { robSourceType: rob.sourceType } : {}),
       ...(rob?.extractedData ? { extractedData: rob.extractedData } : {})
     };
   });
+}
+
+function formatRobinsILabel(
+  level: RobinsIJudgment,
+  locale: MatrixExportLocale = 'fr'
+): string {
+  if (locale === 'en') {
+    if (level === 'low') return 'Low';
+    if (level === 'moderate') return 'Moderate';
+    if (level === 'serious') return 'Serious';
+    if (level === 'critical') return 'Critical';
+    return 'NI';
+  }
+  if (level === 'low') return 'Faible';
+  if (level === 'moderate') return 'Modéré';
+  if (level === 'serious') return 'Sérieux';
+  if (level === 'critical') return 'Critique';
+  return 'NI';
+}
+
+function formatOverallRiskLabelForRow(
+  row: ReadingMatrixRow,
+  locale: MatrixExportLocale = 'fr'
+): string {
+  if (row.robinsI) {
+    return formatRobinsILabel(row.robinsI.overall, locale);
+  }
+  return formatRobLabel(row.riskOfBiasOverall, locale);
 }
 
 function formatRobDomainCell(
@@ -831,6 +862,11 @@ function formatRobDomainsCompact(
   locale: MatrixExportLocale = 'fr'
 ): string {
   if (row.riskOfBiasOverall === 'na') return formatRobLabel('na', locale);
+  if (row.robinsI) {
+    const r = row.robinsI;
+    const fmt = (val: RobinsIJudgment) => formatRobinsILabel(val, locale);
+    return `ROBINS-I D1:${fmt(r.d1)} / D2:${fmt(r.d2)} / D3:${fmt(r.d3)} / D4:${fmt(r.d4)} / D5:${fmt(r.d5)} / D6:${fmt(r.d6)} / D7:${fmt(r.d7)}`;
+  }
   if (!row.robD1 && !row.robD2 && !row.robD3 && !row.robD4 && !row.robD5) {
     return formatRobLabel('unassessed', locale);
   }
@@ -910,7 +946,7 @@ export function exportReadingMatrixCsv(
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD3, locale)),
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD4, locale)),
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD5, locale)),
-    escapeCsvCell(formatRobLabel(r.riskOfBiasOverall, locale)),
+    escapeCsvCell(formatOverallRiskLabelForRow(r, locale)),
     escapeCsvCell(r.limitationsAndNotes)
   ].join(','));
 
@@ -1023,7 +1059,7 @@ export function exportExtendedReadingMatrixCsv(
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD3, locale)),
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD4, locale)),
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD5, locale)),
-      escapeCsvCell(formatRobLabel(r.riskOfBiasOverall, locale)),
+      escapeCsvCell(formatOverallRiskLabelForRow(r, locale)),
       escapeCsvCell(r.limitationsAndNotes),
       escapeCsvCell(formatMatrixSourceTypeCell(r.robSourceType, Boolean(ext), locale)),
       escapeCsvCell(ext?.sampleSize || missingLabel),
@@ -1097,7 +1133,7 @@ export function exportReadingMatrixMarkdown(
     );
     const cleanSummary = escapeMarkdownTableCell(r.abstractSummary);
     const cleanDomains = escapeMarkdownTableCell(formatRobDomainsCompact(r, locale));
-    const cleanRob = escapeMarkdownTableCell(formatRobLabel(r.riskOfBiasOverall, locale));
+    const cleanRob = escapeMarkdownTableCell(formatOverallRiskLabelForRow(r, locale));
     const cleanNotes = escapeMarkdownTableCell(r.limitationsAndNotes);
     return `| ${cleanId} | ${cleanSources} | **${cleanAuthorYear}** (_${cleanJournal}_) | ${cleanDesign} · ${cleanStatus} | ${cleanSummary} | ${cleanDomains} | ${cleanRob} | ${cleanNotes} |`;
   }).join('\n');
@@ -1156,15 +1192,16 @@ export function exportRobvisCsv(
 
     if (tool === 'robins_i') {
       const r = rob.robinsI;
+      // Mapping sémantique en Mode 1 résumé (sans rob.robinsI) : d1->D1, D2=NI, D3=NI, d2->D4, d3->D5, d4->D6, d5->D7
       const line = [
         escapeCsvCell(studyLabel),
         escapeCsvCell(formatRobvisRobinsIValue(r ? r.d1 : rob.d1)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d2 : rob.d2)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d3 : rob.d3)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d4 : rob.d4)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d5 : rob.d5)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d6 : undefined)),
-        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d7 : undefined)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d2 : undefined)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d3 : undefined)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d4 : rob.d2)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d5 : rob.d3)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d6 : rob.d4)),
+        escapeCsvCell(formatRobvisRobinsIValue(r ? r.d7 : rob.d5)),
         escapeCsvCell(formatRobvisRobinsIValue(r ? r.overall : rob.overall))
       ].join(',');
       rows.push(line);

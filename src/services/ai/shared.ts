@@ -349,7 +349,7 @@ const STRUCTURED_SECTION_HEADING_RE =
   /\b(BACKGROUND|INTRODUCTION|OBJECTIVES?|PURPOSE|AIMS?|CONTEXT|METHODS?|MATERIALS?\s+AND\s+METHODS?|PATIENTS?\s+AND\s+METHODS?|DESIGN(?:\s+AND\s+SETTING)?|PARTICIPANTS?|INTERVENTIONS?|MAIN\s+OUTCOMES?|MAIN\s+RESULTS?|RESULTS?\s+AND\s+CONCLUSIONS?|RESULTS?|FINDINGS?|CONCLUSIONS?|INTERPRETATION)\s*:/gi;
 
 export const PROTOCOL_REGISTRY_MENTION_RE =
-  /\b(?:NCT\d{6,}|ISRCTN\d{5,}|EUCTR\d{4}-\d{6}-\d{2}|EudraCT[\s:-]*\d{4}-\d{6}-\d{2}|CTIS[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|EU\s*CT[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|CRD\d{6,}|PROSPERO\s*(?:CRD)?\d{5,}|ACTRN\d{8,}|ChiCTR\d{6,}|DRKS\d{6,}|JPRN-[A-Za-z0-9]+|UMIN\d{6,}|RBR-[A-Za-z0-9]+)\b/gi;
+  /\b(?:NCT\d{6,}|ISRCTN\d{5,}|EUCTR\d{4}-\d{6}-\d{2}|EudraCT[\s:-]*\d{4}-\d{6}-\d{2}|CTIS[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|EU\s*CT[\s:-]*\d{4}-\d{6}-\d{2}(?:-\d{2})?|CRD\d{6,}|PROSPERO\s*(?:CRD)?\d{5,}|jRCT\d+|UMIN\d+|DRKS\d+|ChiCTR[\w-]+|ACTRN\d+|CTRI\/\d{4}\/\d+\/\d+|KCT\d+|TCTR\d+|PACTR\d+|IRCT\d+(?:N\d+)?|JPRN-[A-Za-z0-9]+|RBR-[\w]+)\b/gi;
 
 function appendMissingRegistryMentions(sourceText: string, compressedText: string, maxChars: number): string {
   const sourceMatches = Array.from(sourceText.matchAll(PROTOCOL_REGISTRY_MENTION_RE)).map((m) => m[0].trim());

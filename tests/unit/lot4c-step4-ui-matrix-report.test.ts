@@ -2,20 +2,32 @@ import { describe, it, expect } from 'vitest';
 import {
   applyRobDomainOverride,
   applySignalingQuestionUpdate,
-  clearRobDomainOverride
+  clearRobDomainOverride,
+  resolveEffectiveRobinsIJudgment
 } from '../../src/components/prisma/prismaHelpers';
 import {
   ROB2_ITT_SIGNALING_QUESTIONS,
-  ROBINS_I_SIGNALING_QUESTIONS
+  ROBINS_I_SIGNALING_QUESTIONS,
+  computeRobinsIDomain6
 } from '../../src/services/robDecisionEngine';
 import {
   buildReadingMatrixRows,
   exportExtendedReadingMatrixCsv,
-  exportReadingMatrixCsv
+  exportReadingMatrixCsv,
+  exportReadingMatrixMarkdown,
+  exportRobvisCsv
 } from '../../src/services/rayyanAndMatrixService';
+import {
+  cleanAndPreparePdfTextForLlm,
+  rejoinPdfHyphenation
+} from '../../src/services/pdfTextExtractor';
+import { getRoleModelConfig } from '../../src/services/modelRegistry';
 import { generatePrismaReportText } from '../../src/services/prismaReport';
 import type { ScreenedArticle } from '../../src/services/agentScreener';
-import type { Rob2ArticleEvaluation } from '../../src/services/localAiService';
+import {
+  hasProtocolOrRegistryIdentifier,
+  type Rob2ArticleEvaluation
+} from '../../src/services/localAiService';
 
 describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PRISMA dynamique', () => {
   describe('1. Recalcul déterministe sur modification SQ + override manuel tracé et réinitialisation', () => {
@@ -297,6 +309,156 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
       expect(enReport).toContain('Cochrane RoB 2 — effect of assignment to intervention (ITT, 5 domains, 22 deterministic signaling questions; n = 1)');
       expect(enReport).toContain('structured 7-domain ROBINS-I grid');
       expect(enReport).toContain('Remaining studies (1)');
+    });
+  });
+
+  describe('4. Mini-lot finition Étape 4 (WHO ICTRP, mapping Mode 1 ROBINS-I, césures PDF, D6 & Markdown ROBINS-I)', () => {
+    it('reconnaît tous les registres primaires OMS ICTRP (jRCT, UMIN, ChiCTR, CTRI, KCT, TCTR, PACTR, IRCT, DRKS, ACTRN, RBR)', () => {
+      const registrySamples = [
+        'Trial registered at jRCT2032230353.',
+        'Japanese trial UMIN000012345 completed.',
+        'Chinese clinical trial ChiCTR-IOR-17012345.',
+        'Indian registry CTRI/2024/05/067890.',
+        'Korean registry KCT0001234.',
+        'Thai registry TCTR20240101001.',
+        'Pan African PACTR202401123456789.',
+        'Iranian registry IRCT20240101012345N1.',
+        'German registry DRKS00012345.',
+        'Australian registry ACTRN12624000123456.',
+        'Brazilian registry RBR-2abcde.'
+      ];
+      for (const abstract of registrySamples) {
+        expect(hasProtocolOrRegistryIdentifier({ title: 'RCT', abstract })).toBe(true);
+      }
+      expect(getRoleModelConfig('extract_study_data').timeoutMs).toBe(65000);
+    });
+
+    it('applique le mapping sémantique Mode 1 ROBINS-I (d1->D1, D2=NI, D3=NI, d2->D4, d3->D5, d4->D6, d5->D7)', () => {
+      const mode1ObsEval: Rob2ArticleEvaluation = {
+        recordId: 'pmid:61000001',
+        pmid: '61000001',
+        tool: 'robins_i',
+        sourceType: 'abstract',
+        studyDesign: 'observational',
+        d1: 'high',     // -> D1 Confusion = serious
+        d2: 'low',      // -> D4 Déviations = low
+        d3: 'moderate', // -> D5 Données manquantes = moderate
+        d4: 'low',      // -> D6 Mesure du critère = low
+        d5: 'high',     // -> D7 Résultat rapporté = serious
+        overall: 'high' // -> Overall = serious
+      };
+
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd1')).toBe('serious');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd2')).toBe('ni');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd3')).toBe('ni');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd4')).toBe('low');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd5')).toBe('moderate');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd6')).toBe('low');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'd7')).toBe('serious');
+      expect(resolveEffectiveRobinsIJudgment(mode1ObsEval, 'overall')).toBe('serious');
+
+      const csv = exportRobvisCsv(
+        [
+          {
+            id: 'pmid:61000001',
+            pmid: '61000001',
+            title: 'Cohort study',
+            authors: 'Moreau P',
+            source: 'BMJ',
+            pubDate: '2025',
+            abstract: 'Cohort study.',
+            meshHeadings: [],
+            publicationTypes: ['Observational Study'],
+            status: 'included',
+            url: 'https://pubmed.ncbi.nlm.nih.gov/61000001/'
+          }
+        ],
+        { 'pmid:61000001': mode1ObsEval },
+        'robins_i'
+      );
+      expect(csv).toContain(
+        '"Moreau P (2025)","Serious","No information","No information","Low","Moderate","Low","Serious","Serious"'
+      );
+    });
+
+    it('recolle les césures typographiques latines et cyrilliques sans altérer les vrais mots composés', () => {
+      const raw = 'Clinical per - formance in double-blind placebo-controlled trial and про - верки данных.';
+      const fixed = rejoinPdfHyphenation(raw);
+      expect(fixed).toContain('performance');
+      expect(fixed).toContain('проверки');
+      expect(fixed).toContain('double-blind');
+      expect(fixed).toContain('placebo-controlled');
+
+      const prepared = cleanAndPreparePdfTextForLlm([
+        { pageNumber: 1, text: 'Methods: treat - ment per - formance in double-blind patients\nпро -\nверки данных.' }
+      ]);
+      expect(prepared.text).toContain('treatment');
+      expect(prepared.text).toContain('performance');
+      expect(prepared.text).toContain('проверки');
+      expect(prepared.text).toContain('double-blind');
+    });
+
+    it('calibre ROBINS-I D6 : subjectif comparable (6.1=Y/PY, 6.2=Y/PY) -> serious ; différentiel (6.1=Y/PY, 6.2=N/PN) -> critical', () => {
+      expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'Y' })).toBe('serious');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PY' })).toBe('serious');
+      expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'N' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'N', '6.2': 'Y' })).toBe('low');
+    });
+
+    it('affiche les 7 domaines et le risque global ROBINS-I réels dans exportReadingMatrixMarkdown (8 colonnes intactes)', () => {
+      const articles: ScreenedArticle[] = [
+        {
+          id: 'pmid:62000001',
+          pmid: '62000001',
+          identifiers: { pmid: '62000001' },
+          sources: ['pubmed'],
+          title: 'Observational cohort on PPI',
+          authors: 'Lefevre M',
+          source: 'Lancet',
+          pubDate: '2025',
+          abstract: 'Retrospective cohort study.',
+          meshHeadings: [],
+          publicationTypes: ['Observational Study'],
+          status: 'included',
+          url: 'https://pubmed.ncbi.nlm.nih.gov/62000001/'
+        }
+      ];
+      const robMap: Record<string, Rob2ArticleEvaluation> = {
+        'pmid:62000001': {
+          recordId: 'pmid:62000001',
+          pmid: '62000001',
+          tool: 'robins_i',
+          sourceType: 'fulltext_pdf',
+          studyDesign: 'observational',
+          d1: 'high',
+          d2: 'high',
+          d3: 'low',
+          d4: 'moderate',
+          d5: 'high',
+          overall: 'high',
+          robinsI: {
+            d1: 'critical',
+            d2: 'serious',
+            d3: 'low',
+            d4: 'moderate',
+            d5: 'low',
+            d6: 'serious',
+            d7: 'serious',
+            overall: 'critical'
+          }
+        }
+      };
+
+      const rows = buildReadingMatrixRows(articles, robMap, { locale: 'fr' });
+      const md = exportReadingMatrixMarkdown(rows, 'fr');
+      expect(md).toContain(
+        '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |'
+      );
+      expect(md).toContain(
+        'ROBINS-I D1:Critique / D2:Sérieux / D3:Faible / D4:Modéré / D5:Faible / D6:Sérieux / D7:Sérieux'
+      );
+      expect(md).toContain('| Critique |');
     });
   });
 });

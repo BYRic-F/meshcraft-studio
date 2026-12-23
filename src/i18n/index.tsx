@@ -463,6 +463,13 @@ export interface TranslationDictionary {
     readonly robDrawerOverrideReasonPlaceholder: string;
     readonly robDrawerNoQuote: string;
     readonly robDrawerPageBadge: string;
+    readonly robDrawerJustificationTitle: string;
+    readonly robDrawerSqLegend: string;
+    readonly robSqLabelY: string;
+    readonly robSqLabelPY: string;
+    readonly robSqLabelPN: string;
+    readonly robSqLabelN: string;
+    readonly robSqLabelNI: string;
     readonly robPreviewToggleShow: string;
     readonly robPreviewToggleHide: string;
     readonly matrixColExtracted: string;
@@ -1258,6 +1265,13 @@ export const frDictionary: TranslationDictionary = {
     robDrawerOverrideReasonPlaceholder: 'Motif court (optionnel)…',
     robDrawerNoQuote: 'Aucune citation extraite pour cette question.',
     robDrawerPageBadge: 'p. {p}',
+    robDrawerJustificationTitle: 'Synthèse méthodologique :',
+    robDrawerSqLegend: 'Y : Oui · PY : Probablement oui · PN : Probablement non · N : Non · NI : Non renseigné',
+    robSqLabelY: 'Oui (Yes)',
+    robSqLabelPY: 'Probablement oui (Probably Yes)',
+    robSqLabelPN: 'Probablement non (Probably No)',
+    robSqLabelN: 'Non (No)',
+    robSqLabelNI: 'Non renseigné (No Information)',
     robPreviewToggleShow: 'Afficher l\'aperçu des graphiques RoB',
     robPreviewToggleHide: 'Masquer l\'aperçu des graphiques RoB',
     matrixColExtracted: 'Données cliniques extraites (PDF)',
@@ -2053,6 +2067,13 @@ export const enDictionary: TranslationDictionary = {
     robDrawerOverrideReasonPlaceholder: 'Short rationale (optional)…',
     robDrawerNoQuote: 'No verbatim quote extracted for this question.',
     robDrawerPageBadge: 'p. {p}',
+    robDrawerJustificationTitle: 'Methodological synthesis:',
+    robDrawerSqLegend: 'Y: Yes · PY: Probably yes · PN: Probably no · N: No · NI: No information',
+    robSqLabelY: 'Yes',
+    robSqLabelPY: 'Probably yes',
+    robSqLabelPN: 'Probably no',
+    robSqLabelN: 'No',
+    robSqLabelNI: 'No information',
     robPreviewToggleShow: 'Show RoB chart preview',
     robPreviewToggleHide: 'Hide RoB chart preview',
     matrixColExtracted: 'Extracted clinical data (PDF)',

@@ -93,6 +93,14 @@ export function Step4RobSignalingDrawer({
     return found ? found.label : val;
   };
 
+  const sqTitleByAnswer: Readonly<Record<SignalingAnswer, string>> = {
+    Y: t.step4.robSqLabelY,
+    PY: t.step4.robSqLabelPY,
+    PN: t.step4.robSqLabelPN,
+    N: t.step4.robSqLabelN,
+    NI: t.step4.robSqLabelNI
+  };
+
   return (
     <div className="p-4 bg-slate-50/90 border-t border-slate-200 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -113,7 +121,19 @@ export function Step4RobSignalingDrawer({
             </span>
           )}
         </div>
+        <div className="text-[10px] font-mono text-slate-600 bg-white border border-slate-200 rounded-md px-2 py-1">
+          {t.step4.robDrawerSqLegend}
+        </div>
       </div>
+
+      {evaluation.justification && (
+        <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700 leading-relaxed">
+          <span className="font-semibold text-slate-900 mr-1.5">
+            {t.step4.robDrawerJustificationTitle}
+          </span>
+          <span>{evaluation.justification}</span>
+        </div>
+      )}
 
       {rob2Computed?.multipleSomeConcernsWarning && (
         <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
@@ -238,15 +258,17 @@ export function Step4RobSignalingDrawer({
                         </div>
                       </div>
 
-                      <div className="inline-flex items-center gap-0.5 shrink-0">
+                      <div className="inline-flex items-center gap-1 shrink-0">
                         {SQ_ANSWER_OPTIONS.map((opt) => (
                           <button
                             key={opt}
                             type="button"
+                            title={sqTitleByAnswer[opt]}
+                            aria-pressed={currentAns === opt}
                             onClick={() => onUpdateSignalingQuestion(recordKey, sq.id, opt)}
-                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold border cursor-pointer transition-all ${
                               currentAns === opt
-                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                ? 'bg-indigo-600 text-white border-indigo-700 ring-2 ring-indigo-300 shadow-2xs'
                                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                             }`}
                           >

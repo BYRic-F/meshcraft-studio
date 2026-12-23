@@ -802,18 +802,34 @@ export function clearRobDomainOverride(
   );
 }
 
+function mapLegacyJudgmentToRobinsI(val: Rob2ArticleEvaluation['d1']): RobinsIJudgment {
+  if (val === 'low') return 'low';
+  if (val === 'moderate') return 'moderate';
+  if (val === 'high') return 'serious';
+  return 'ni';
+}
+
+/**
+ * Résout le jugement ROBINS-I par domaine :
+ * - Si `rob.robinsI` existe (Mode 2 PDF ou SQ éditées), utilise les 7 domaines exacts.
+ * - En Mode 1 résumé (5 domaines harmonisés `d1..d5` sans `rob.robinsI`), applique le mapping
+ *   sémantique strict : `d1 -> D1 (Confusion)`, `D2 (Sélection) -> ni`, `D3 (Classification) -> ni`,
+ *   `d2 -> D4 (Déviations)`, `d3 -> D5 (Données manquantes)`, `d4 -> D6 (Mesure du critère)`,
+ *   `d5 -> D7 (Résultat rapporté)`.
+ */
 export function resolveEffectiveRobinsIJudgment(
   rob: Rob2ArticleEvaluation | undefined,
   domainKey: 'd1' | 'd2' | 'd3' | 'd4' | 'd5' | 'd6' | 'd7' | 'overall'
 ): RobinsIJudgment | 'unassessed' {
   if (!rob) return 'unassessed';
   if (rob.robinsI) return rob.robinsI[domainKey];
-  if (domainKey === 'd6' || domainKey === 'd7') return 'ni';
-  const legacy = rob[domainKey];
-  if (legacy === 'low') return 'low';
-  if (legacy === 'moderate') return 'moderate';
-  if (legacy === 'high') return 'serious';
-  return 'ni';
+  if (domainKey === 'd1') return mapLegacyJudgmentToRobinsI(rob.d1);
+  if (domainKey === 'd2' || domainKey === 'd3') return 'ni';
+  if (domainKey === 'd4') return mapLegacyJudgmentToRobinsI(rob.d2);
+  if (domainKey === 'd5') return mapLegacyJudgmentToRobinsI(rob.d3);
+  if (domainKey === 'd6') return mapLegacyJudgmentToRobinsI(rob.d4);
+  if (domainKey === 'd7') return mapLegacyJudgmentToRobinsI(rob.d5);
+  return mapLegacyJudgmentToRobinsI(rob.overall);
 }
 
 /**
@@ -837,6 +853,19 @@ export function buildRobVisualItemsForTool(
     const firstAuthor = (art.authors || 'Unknown').split(',')[0].trim() || 'Unknown';
     const yearMatch = /\b(19\d{2}|20\d{2})\b/.exec(art.pubDate || '');
     const year = yearMatch ? yearMatch[1] : art.pubDate || 'N/A';
+    const semanticRobinsI =
+      tool === 'robins_i'
+        ? rob.robinsI ?? {
+            d1: mapLegacyJudgmentToRobinsI(rob.d1),
+            d2: 'ni' as const,
+            d3: 'ni' as const,
+            d4: mapLegacyJudgmentToRobinsI(rob.d2),
+            d5: mapLegacyJudgmentToRobinsI(rob.d3),
+            d6: mapLegacyJudgmentToRobinsI(rob.d4),
+            d7: mapLegacyJudgmentToRobinsI(rob.d5),
+            overall: mapLegacyJudgmentToRobinsI(rob.overall)
+          }
+        : undefined;
     items.push({
       label: `${firstAuthor} (${year})`,
       d1: rob.d1,
@@ -845,7 +874,7 @@ export function buildRobVisualItemsForTool(
       d4: rob.d4,
       d5: rob.d5,
       overall: rob.overall,
-      ...(rob.robinsI ? { robinsI: rob.robinsI } : {})
+      ...(semanticRobinsI ? { robinsI: semanticRobinsI } : {})
     });
   }
   return items;

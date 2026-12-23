@@ -117,7 +117,7 @@
       "fallbacks": ["gpt-6-luna"],
       "reasoningEffort": "low",
       "maxCompletionTokens": 4096,
-      "timeoutMs": 45000
+      "timeoutMs": 65000
     },
     "prospero_draft": {
       "tier": "fast",

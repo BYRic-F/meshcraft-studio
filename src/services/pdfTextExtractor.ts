@@ -197,6 +197,19 @@ const HIGH_PRIORITY_CLINICAL_SECTION_RE =
 const LATE_APPENDIX_PAGE_RE =
   /\b(?:supplementary\s+(?:table|figure|appendix|material|file|data)|eTable|eFigure|appendix\s+[a-z0-9]|online\s+only)\b/i;
 
+const PDF_LINEBREAK_HYPHEN_RE =
+  /([A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF]{2,})(?:\s*-\s*\n\s*|\s+-\s+|-\s+)([a-zà-öø-ÿ\u0430-\u044f\u0451]{2,})/g;
+
+/**
+ * Recolle les césures typographiques issues de coupures de ligne PDF sur les mots latins et cyrilliques
+ * (ex. `per - formance` -> `performance`, `про - верки` -> `проверки`) sans altérer les mots composés
+ * sans espace autour du tiret (`double-blind`, `placebo-controlled`).
+ */
+export function rejoinPdfHyphenation(text: string): string {
+  if (!text) return '';
+  return text.replace(PDF_LINEBREAK_HYPHEN_RE, '$1$2');
+}
+
 function normalizeRepeatedHeaderKey(line: string): string {
   return line
     .replace(/\s+/g, ' ')
@@ -281,7 +294,7 @@ export function cleanAndPreparePdfTextForLlm(
       keptLines.push(cleanLine);
     }
 
-    const joined = keptLines.join('\n').trim();
+    const joined = rejoinPdfHyphenation(keptLines.join('\n')).trim();
     if (joined) {
       cleanedPages.push({ pageNumber: page.pageNumber, text: joined });
     }
