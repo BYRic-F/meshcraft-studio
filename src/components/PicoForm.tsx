@@ -498,14 +498,13 @@ export default function PicoForm({
             <label className="text-xs font-semibold text-slate-700 block">
               {t.step1.sensitivityLabel}
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['sensitive', 'balanced', 'specific'] as const).map(strat => {
-                const isSelected = (settings.strategy || 'balanced') === strat;
-                const label = strat === 'sensitive'
-                  ? t.step1.sensBroad
-                  : strat === 'balanced'
-                    ? t.step1.sensBalanced
-                    : t.step1.sensSpecific;
+            <div className="grid grid-cols-2 gap-2">
+              {(['balanced', 'specific'] as const).map(strat => {
+                const effectiveStrategy = settings.strategy === 'specific' ? 'specific' : 'balanced';
+                const isSelected = effectiveStrategy === strat;
+                const label = strat === 'balanced'
+                  ? t.step1.sensBalanced
+                  : t.step1.sensSpecific;
                 return (
                   <button
                     key={strat}

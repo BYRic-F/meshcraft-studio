@@ -7,6 +7,7 @@ import {
 import type { ScreenedArticle, computeScreeningMetrics } from '../../services/agentScreener';
 import type { ReadingMatrixRow } from '../../services/rayyanAndMatrixService';
 import {
+  CANONICAL_SOURCE_ORDER,
   type BibliographicSource,
   type CorpusDeduplicationStats,
   type SourceImportBatch,
@@ -164,6 +165,65 @@ export interface PaginatedSlice<T> {
   readonly totalPages: number;
   readonly safePage: number;
   readonly items: readonly T[];
+}
+
+export interface AggregatedImportSourceBadge {
+  readonly source: BibliographicSource;
+  readonly count: number;
+  readonly fileCount: number;
+}
+
+/**
+ * Agrège les lots `.ris` non-PubMed par base bibliographique pour l'affichage compact Étape 3,
+ * en exploitant `batch.rawBySource` (gère aussi les fichiers mixtes Cochrane Reviews + CENTRAL)
+ * tout en conservant `importBatches` intact pour l'idempotence anti-réimport.
+ */
+export function aggregateNonPubMedImportSourceBadges(
+  importBatches: readonly SourceImportBatch[],
+  deduplicationStats?: CorpusDeduplicationStats
+): AggregatedImportSourceBadge[] {
+  const countsBySource = new Map<BibliographicSource, number>();
+  const fileCountBySource = new Map<BibliographicSource, number>();
+
+  for (const batch of importBatches) {
+    if (batch.source === 'pubmed') continue;
+    const rawEntries = batch.rawBySource
+      ? (Object.entries(batch.rawBySource) as Array<[BibliographicSource, number | undefined]>).filter(
+          ([src, count]) => src !== 'pubmed' && typeof count === 'number' && count > 0
+        )
+      : [];
+
+    if (rawEntries.length > 0) {
+      for (const [src, count] of rawEntries) {
+        countsBySource.set(src, (countsBySource.get(src) ?? 0) + (count ?? 0));
+        fileCountBySource.set(src, (fileCountBySource.get(src) ?? 0) + 1);
+      }
+    } else if (batch.rawRecordCount > 0) {
+      countsBySource.set(
+        batch.source,
+        (countsBySource.get(batch.source) ?? 0) + batch.rawRecordCount
+      );
+      fileCountBySource.set(batch.source, (fileCountBySource.get(batch.source) ?? 0) + 1);
+    }
+  }
+
+  if (countsBySource.size === 0 && deduplicationStats?.rawBySource) {
+    for (const [src, count] of Object.entries(deduplicationStats.rawBySource) as Array<
+      [BibliographicSource, number | undefined]
+    >) {
+      if (src !== 'pubmed' && typeof count === 'number' && count > 0) {
+        countsBySource.set(src, count);
+      }
+    }
+  }
+
+  return CANONICAL_SOURCE_ORDER.filter((src) => src !== 'pubmed' && (countsBySource.get(src) ?? 0) > 0).map(
+    (src) => ({
+      source: src,
+      count: countsBySource.get(src) ?? 0,
+      fileCount: fileCountBySource.get(src) ?? 0
+    })
+  );
 }
 
 export function getSourceDisplayBadge(

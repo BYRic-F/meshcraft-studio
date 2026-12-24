@@ -575,6 +575,7 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     // Fallback si Concept-Libre (aucun descripteur NLM Dxxxxxx valide et non-médicament)
     if (!pubmedBlock && !block.structuredAxis) {
       const textTag = mode === 'specific' && !isNotBlock ? '[Ti]' : '[TiAb]';
+      const secondaryFieldTag = mode === 'specific' && !isNotBlock ? ':ti' : ':ti,ab,kw';
       const rawTerms = block.entryTerms && block.entryTerms.length > 0 ? block.entryTerms : [block.descriptor];
       const validTerms = Array.from(new Set([block.descriptor.toLowerCase(), ...rawTerms.map((t) => t.toLowerCase())]))
         .map((t) => t.replace(/["“”«»]/g, '').replace(/\[[^\]]+\]/g, '').trim())
@@ -595,17 +596,19 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
         new Set(validTerms.slice(0, 60).map((t) => sanitizeEmbaseLiteralRust(t)).filter(Boolean))
       );
       const embaseLexParts = [
-        ...embaseValidTerms.map((t) => `${quoteEmbaseLiteralRust(t)}:ti,ab,kw`),
-        ...cleanTruncs.map((t) => (t.endsWith('*') ? `${t}:ti,ab,kw` : `${t}*:ti,ab,kw`))
+        ...embaseValidTerms.map((t) => `${quoteEmbaseLiteralRust(t)}${secondaryFieldTag}`),
+        ...cleanTruncs.map((t) => (t.endsWith('*') ? `${t}${secondaryFieldTag}` : `${t}*${secondaryFieldTag}`))
       ];
       embaseBlock =
         embaseLexParts.length > 1
           ? `(${embaseLexParts.join(' OR ')})`
-          : embaseLexParts[0] || `${quoteEmbaseLiteralRust(sanitizeEmbaseLiteralRust(block.descriptor))}:ti,ab,kw`;
+          : embaseLexParts[0] || `${quoteEmbaseLiteralRust(sanitizeEmbaseLiteralRust(block.descriptor))}${secondaryFieldTag}`;
 
       const cochraneLex = [...validTerms.slice(0, 60).map((t) => `"${t}"`), ...cleanTruncs];
       cochraneBlock =
-        cochraneLex.length > 1 ? `(${cochraneLex.join(' OR ')}):ti,ab,kw` : `${cochraneLex[0] || `"${block.descriptor}"`}:ti,ab,kw`;
+        cochraneLex.length > 1
+          ? `(${cochraneLex.join(' OR ')})${secondaryFieldTag}`
+          : `${cochraneLex[0] || `"${block.descriptor}"`}${secondaryFieldTag}`;
     }
 
     if (isNotBlock) {
@@ -735,6 +738,11 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
     pubmedNotParts,
     pubmedAnimalExclusion
   );
+
+  // Exclusion optionnelle des résumés de congrès Embase (`NOT 'conference abstract'/it`)
+  if (settings.excludeEmbaseConferenceAbstracts) {
+    embaseNotParts.push(`'conference abstract'/it`);
+  }
 
   // Assemblage Embase.com : regrouper les blocs positifs (AND) entre parenthèses avant tout NOT final
   const fullEmbase = assembleBooleanQuery(

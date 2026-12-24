@@ -635,6 +635,17 @@ export function generateThesisMethodologyText(
         : '- Vérification Embase.com : les descripteurs /exp issus du mapping MeSH doivent être vérifiés dans le thésaurus Emtree officiel sur Embase.com avant exécution.'
     );
   }
+  const effectiveEmbaseQuery = (embaseQuery || '').trim();
+  const hasEmbaseConfAbstractExclusion = effectiveEmbaseQuery
+    ? /'conference abstract'\/it/i.test(effectiveEmbaseQuery)
+    : Boolean(settings?.excludeEmbaseConferenceAbstracts);
+  if (hasEmbaseConfAbstractExclusion) {
+    translationCaveatNotes.push(
+      isEn
+        ? "- Embase conference abstracts exclusion: conference abstracts were excluded from the Embase.com strategy via NOT 'conference abstract'/it (trade-off between reduced screening noise and potential grey-literature publication bias)."
+        : "- Exclusion des résumés de congrès Embase.com : les résumés de congrès ont été exclus via NOT 'conference abstract'/it (compromis réduction du bruit documentaire vs risque potentiel de biais de publication sur la littérature grise)."
+    );
+  }
   if (cochraneQuery && cochraneQuery.trim().length > 0) {
     translationCaveatNotes.push(
       isEn

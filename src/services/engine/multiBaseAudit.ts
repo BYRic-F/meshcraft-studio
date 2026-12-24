@@ -18,7 +18,8 @@ export type MultiBaseCheckCode =
   | 'cochrane_multiline_warning'
   | 'cochrane_animal_filter_ok'
   | 'cochrane_animal_filter_missing_warning'
-  | 'cochrane_date_range_info';
+  | 'cochrane_date_range_info'
+  | 'cochrane_peco_observational_info';
 
 export interface MultiBaseTranslationCheck {
   readonly code: MultiBaseCheckCode;
@@ -147,6 +148,7 @@ export function auditMultiBaseTranslationDeterministic(params: {
   readonly query: string;
   readonly hasHumansCochraneFilter?: boolean;
   readonly hasDateRange?: boolean;
+  readonly approach?: 'pico' | 'peco';
 }): MultiBaseTranslationAuditResult {
   const trimmed = (params.query || '').trim();
   const checks: MultiBaseTranslationCheck[] = [];
@@ -186,7 +188,7 @@ export function auditMultiBaseTranslationDeterministic(params: {
       checks.push({ code: 'embase_syntax_ok', severity: 'ok' });
     }
 
-    const emtreeRegex = /(?:'([^']+)'|"([^"]+)")\/(?:exp|de)\b/gi;
+    const emtreeRegex = /(?:'([^']+)'|"([^"]+)")\/(?:exp(?:\/mj)?|de|mj)\b/gi;
     let emtreeCount = 0;
     const invertedExamples: string[] = [];
     const seenInverted = new Set<string>();
@@ -228,7 +230,7 @@ export function auditMultiBaseTranslationDeterministic(params: {
   } else {
     const hasForeignTagLeak =
       /\[(mesh|majr|tiab|tw|pt|dp)\b/i.test(trimmed) ||
-      /'[^']+'\/(?:exp|de)\b/i.test(trimmed) ||
+      /'[^']+'\/(?:exp(?:\/mj)?|de|mj)\b/i.test(trimmed) ||
       /:ti,ab,kw,de\b/i.test(trimmed);
     const isBalanced = trimmed.length > 0 && areDelimitersBalanced(trimmed, false);
     const hasLineBreaks = /[\r\n]/.test(trimmed);
@@ -256,6 +258,10 @@ export function auditMultiBaseTranslationDeterministic(params: {
 
     if (params.hasDateRange) {
       checks.push({ code: 'cochrane_date_range_info', severity: 'info' });
+    }
+
+    if (params.approach === 'peco') {
+      checks.push({ code: 'cochrane_peco_observational_info', severity: 'info' });
     }
   }
 
