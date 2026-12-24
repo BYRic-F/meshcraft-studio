@@ -25,6 +25,7 @@ export interface PipelineSettings {
   strategy?: 'sensitive' | 'balanced' | 'specific';
   useTruncation?: boolean;
   noExplode?: boolean;
+  excludeEmbaseConferenceAbstracts?: boolean;
   filters?: string[];
   qualifiers?: string[];
   screeningMode?: 'sample' | 'all';
@@ -123,6 +124,19 @@ export interface LocalQuerySyncPayload {
   readonly compiledInventory?: CompiledAxisInventory[];
 }
 
+export function normalizeSearchStrategy(
+  strategy?: 'sensitive' | 'balanced' | 'specific' | string
+): 'balanced' | 'specific' {
+  return strategy === 'specific' ? 'specific' : 'balanced';
+}
+
+export function normalizeLegacyPicoFingerprint(
+  fingerprint?: string
+): string | undefined {
+  if (!fingerprint) return fingerprint;
+  return fingerprint.replace(/"strategy"\s*:\s*"sensitive"/g, '"strategy":"balanced"');
+}
+
 /**
  * Construit une copie complète et normalisée des paramètres de compilation pipeline
  * en préservant explicitement `approach` et toutes les options actives.
@@ -130,9 +144,12 @@ export interface LocalQuerySyncPayload {
 export function buildEffectivePipelineSettings(settings?: PipelineSettings): PipelineSettings {
   return {
     ...(settings?.approach ? { approach: settings.approach } : {}),
-    strategy: settings?.strategy ?? 'balanced',
+    strategy: normalizeSearchStrategy(settings?.strategy),
     useTruncation: settings?.useTruncation ?? true,
     ...(settings?.noExplode !== undefined ? { noExplode: settings.noExplode } : {}),
+    ...(settings?.excludeEmbaseConferenceAbstracts !== undefined
+      ? { excludeEmbaseConferenceAbstracts: Boolean(settings.excludeEmbaseConferenceAbstracts) }
+      : {}),
     ...(settings?.filters ? { filters: [...settings.filters] } : {}),
     ...(settings?.qualifiers ? { qualifiers: [...settings.qualifiers] } : {}),
     ...(settings?.dateRange ? { dateRange: { ...settings.dateRange } } : {}),
@@ -183,7 +200,7 @@ export function computePicoGenerationFingerprint(
     not: (picoInputs.not || '').trim(),
     activePico: normalizedActive,
     approach: settings?.approach ?? 'pico',
-    strategy: settings?.strategy ?? 'balanced',
+    strategy: normalizeSearchStrategy(settings?.strategy),
     useTruncation: settings?.useTruncation !== false,
     noExplode: Boolean(settings?.noExplode),
     filters: normalizedFilters,
@@ -345,7 +362,7 @@ export function computeRefinementStateFingerprint(
   const dateRange = settings.dateRange;
   return JSON.stringify({
     pubmedQuery: normalizedQuery,
-    strategy: settings.strategy || 'balanced',
+    strategy: normalizeSearchStrategy(settings.strategy),
     useTruncation: settings.useTruncation !== false,
     noExplode: Boolean(settings.noExplode),
     filters: [...(settings.filters || [])].sort(),

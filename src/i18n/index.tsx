@@ -59,7 +59,6 @@ export interface TranslationDictionary {
     readonly expertActiveSingle: string;
     readonly expertActivePlural: string;
     readonly sensitivityLabel: string;
-    readonly sensBroad: string;
     readonly sensBalanced: string;
     readonly sensSpecific: string;
     readonly dateRangeLabel: string;
@@ -103,6 +102,10 @@ export interface TranslationDictionary {
     readonly multiBaseCheckBadgeOffline: string;
     readonly embaseCheckTitle: string;
     readonly cochraneCheckTitle: string;
+    readonly embaseExcludeConfAbstractsLabel: string;
+    readonly embaseExcludeConfAbstractsHint: string;
+    readonly embaseExcludeConfAbstractsDisabledHint: string;
+    readonly embaseResetManualEditBtn: string;
     readonly multiBaseChecks: Readonly<Record<MultiBaseCheckCode, string>>;
     readonly showMoreSynonymsWord: string;
     readonly collapseSynonymsBtn: string;
@@ -246,6 +249,8 @@ export interface TranslationDictionary {
     readonly stopScreeningBtn: string;
     readonly screenedProgressUnit: string;
     readonly allScreenedBadge: string;
+    readonly importedFilesSingular: string;
+    readonly importedFilesPlural: string;
     readonly rayyanGroupTitle: string;
     readonly exportRayyanRisBtn: string;
     readonly exportRayyanCsvBtn: string;
@@ -852,9 +857,8 @@ export const frDictionary: TranslationDictionary = {
     expertActiveSingle: 'filtre actif',
     expertActivePlural: 'filtres actifs',
     sensitivityLabel: 'Profil de sensibilité',
-    sensBroad: 'Haute sensibilité',
-    sensBalanced: 'Équilibré (Recommandé)',
-    sensSpecific: 'Haute spécificité',
+    sensBalanced: 'Standard · Haute sensibilité (Cochrane)',
+    sensSpecific: 'Ciblé · Haute spécificité',
     dateRangeLabel: 'Bornes de dates',
     dateFrom: 'Année début',
     dateTo: 'Année fin',
@@ -896,6 +900,10 @@ export const frDictionary: TranslationDictionary = {
     multiBaseCheckBadgeOffline: 'Contrôle déterministe hors-ligne',
     embaseCheckTitle: 'Contrôle de traduction Embase.com (Emtree / syntaxe)',
     cochraneCheckTitle: 'Contrôle de traduction Cochrane CENTRAL',
+    embaseExcludeConfAbstractsLabel: 'Exclure les résumés de congrès (NOT \'conference abstract\'/it)',
+    embaseExcludeConfAbstractsHint: 'Réduit le bruit au dépouillement mais peut accroître le risque de biais de publication (littérature grise).',
+    embaseExcludeConfAbstractsDisabledHint: 'Équation Embase modifiée manuellement : réinitialisez depuis les blocs pour activer/désactiver ce filtre sans écraser votre saisie.',
+    embaseResetManualEditBtn: 'Réinitialiser Embase depuis les blocs',
     multiBaseChecks: {
       embase_syntax_ok: 'Syntaxe Embase équilibrée (parenthèses, crochets et apostrophes valides).',
       embase_syntax_unbalanced: 'Déséquilibre de parenthèses, crochets ou apostrophes détecté dans l\'équation Embase.',
@@ -912,7 +920,8 @@ export const frDictionary: TranslationDictionary = {
       cochrane_multiline_warning: 'Retour(s) à la ligne détecté(s) : Cochrane Search Manager exige une expression mono-ligne lorsqu\'elle contient des restrictions de champs (:ti,ab,kw).',
       cochrane_animal_filter_ok: 'Exclusion animale Cochrane conforme (NOT ([mh "Animals"] NOT [mh "Humans"])).',
       cochrane_animal_filter_missing_warning: 'Filtre animal Cochrane actif mais clause NOT ([mh "Animals"] NOT [mh "Humans"]) absente de l\'équation CENTRAL.',
-      cochrane_date_range_info: 'Les bornes de dates s\'appliquent directement via le filtre « Publication Year » de l\'interface Cochrane Library.'
+      cochrane_date_range_info: 'Les bornes de dates s\'appliquent directement via le filtre « Publication Year » de l\'interface Cochrane Library.',
+      cochrane_peco_observational_info: 'Mode PECO (observationnel) : Cochrane CENTRAL recense principalement des essais contrôlés (RCT/CCT) et reste facultatif pour une revue observationnelle. Les filtres de dates et de sources s\'appliquent dans la barre latérale de l\'onglet Trials sur Cochrane Library.'
     },
     showMoreSynonymsWord: 'autres synonymes',
     collapseSynonymsBtn: 'Réduire',
@@ -1057,6 +1066,8 @@ export const frDictionary: TranslationDictionary = {
     stopScreeningBtn: 'Arrêter',
     screenedProgressUnit: 'triées',
     allScreenedBadge: 'Toutes les notices sont triées',
+    importedFilesSingular: '{n} fichier importé',
+    importedFilesPlural: '{n} fichiers importés',
     rayyanGroupTitle: 'Interopérabilité Rayyan / Zotero',
     exportRayyanRisBtn: 'Export .ris',
     exportRayyanCsvBtn: 'Export .csv',
@@ -1671,9 +1682,8 @@ export const enDictionary: TranslationDictionary = {
     expertActiveSingle: 'active filter',
     expertActivePlural: 'active filters',
     sensitivityLabel: 'Sensitivity profile',
-    sensBroad: 'High sensitivity',
-    sensBalanced: 'Balanced (Recommended)',
-    sensSpecific: 'High specificity',
+    sensBalanced: 'Standard · High sensitivity (Cochrane)',
+    sensSpecific: 'Focused · High specificity',
     dateRangeLabel: 'Date bounds',
     dateFrom: 'Start year',
     dateTo: 'End year',
@@ -1715,6 +1725,10 @@ export const enDictionary: TranslationDictionary = {
     multiBaseCheckBadgeOffline: 'Offline deterministic check',
     embaseCheckTitle: 'Embase.com translation check (Emtree / syntax)',
     cochraneCheckTitle: 'Cochrane CENTRAL translation check',
+    embaseExcludeConfAbstractsLabel: 'Exclude conference abstracts (NOT \'conference abstract\'/it)',
+    embaseExcludeConfAbstractsHint: 'Reduces screening noise but may increase grey-literature publication bias.',
+    embaseExcludeConfAbstractsDisabledHint: 'Embase query was edited manually: reset from blocks to toggle this filter without overwriting manual edits.',
+    embaseResetManualEditBtn: 'Reset Embase from blocks',
     multiBaseChecks: {
       embase_syntax_ok: 'Balanced Embase syntax (parentheses, brackets, and quotes verified).',
       embase_syntax_unbalanced: 'Unbalanced parentheses, brackets, or single quotes detected in the Embase query.',
@@ -1731,7 +1745,8 @@ export const enDictionary: TranslationDictionary = {
       cochrane_multiline_warning: 'Line break(s) detected: Cochrane Search Manager requires a single-line expression when field restrictions (:ti,ab,kw) are present.',
       cochrane_animal_filter_ok: 'Cochrane animal exclusion compliant (NOT ([mh "Animals"] NOT [mh "Humans"])).',
       cochrane_animal_filter_missing_warning: 'Cochrane animal filter active but NOT ([mh "Animals"] NOT [mh "Humans"]) is missing from the CENTRAL query.',
-      cochrane_date_range_info: 'Date bounds are applied directly using the native Publication Year filter in the Cochrane Library interface.'
+      cochrane_date_range_info: 'Date bounds are applied directly using the native Publication Year filter in the Cochrane Library interface.',
+      cochrane_peco_observational_info: 'PECO (observational) mode: Cochrane CENTRAL mainly indexes controlled clinical trials (RCTs/CCTs) and is optional for observational reviews. Date and source filters are applied in the Trials tab sidebar on Cochrane Library.'
     },
     showMoreSynonymsWord: 'more synonyms',
     collapseSynonymsBtn: 'Collapse',
@@ -1876,6 +1891,8 @@ export const enDictionary: TranslationDictionary = {
     stopScreeningBtn: 'Stop',
     screenedProgressUnit: 'screened',
     allScreenedBadge: 'All records screened',
+    importedFilesSingular: '{n} imported file',
+    importedFilesPlural: '{n} imported files',
     rayyanGroupTitle: 'Rayyan / Zotero interoperability',
     exportRayyanRisBtn: 'Export .ris',
     exportRayyanCsvBtn: 'Export .csv',

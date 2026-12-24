@@ -431,7 +431,7 @@ describe('Lot 1 — Synchronisation d\'état & cycle de vie Étapes 1 ↔ 2 ↔ 
     it('buildEffectivePipelineSettings préserve approach et toutes les options de compilation', () => {
       const input: PipelineSettings = {
         approach: 'peco',
-        strategy: 'broad',
+        strategy: 'specific',
         useTruncation: false,
         noExplode: true,
         filters: ['humans_cochrane'],
@@ -441,7 +441,7 @@ describe('Lot 1 — Synchronisation d\'état & cycle de vie Étapes 1 ↔ 2 ↔ 
       const effective = buildEffectivePipelineSettings(input);
 
       expect(effective.approach).toBe('peco');
-      expect(effective.strategy).toBe('broad');
+      expect(effective.strategy).toBe('specific');
       expect(effective.useTruncation).toBe(false);
       expect(effective.noExplode).toBe(true);
       expect(effective.filters).toEqual(['humans_cochrane']);

@@ -46,6 +46,7 @@ import {
   type ScreeningProgressState,
   type SourceFilterValue,
   type StatusFilterValue,
+  aggregateNonPubMedImportSourceBadges,
   extractDiscriminantPubTypePills,
   getAbstractStatusKind,
   getSourceDisplayBadge
@@ -410,16 +411,22 @@ export function Step3ScreeningView({
                     .replace('{dups}', formattedDuplicatesRemovedLabel)
                     .replace('{unique}', totalCohort.toLocaleString('fr-FR'))}
                 </span>
-                {importBatches
-                  .filter(b => b.source !== 'pubmed')
-                  .map(b => (
-                    <span
-                      key={b.batchId}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] text-slate-700"
-                    >
-                      {getSourceDisplayBadge(b.source, t.step3)} ({b.rawRecordCount})
-                    </span>
-                  ))}
+                {aggregateNonPubMedImportSourceBadges(importBatches, deduplicationStats).map(item => (
+                  <span
+                    key={item.source}
+                    title={
+                      item.fileCount > 0
+                        ? (item.fileCount === 1
+                            ? t.step3.importedFilesSingular
+                            : t.step3.importedFilesPlural
+                          ).replace('{n}', String(item.fileCount))
+                        : undefined
+                    }
+                    className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] text-slate-700"
+                  >
+                    {getSourceDisplayBadge(item.source, t.step3)} ({item.count})
+                  </span>
+                ))}
               </div>
             )}
           </div>

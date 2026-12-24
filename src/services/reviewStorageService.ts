@@ -7,7 +7,13 @@
  */
 
 import type { StructuredAxis, CompiledAxisInventory } from '../types/structuredQuery';
-import type { PicoInputs, PipelineSettings, MappedBlock, CritiqueReport } from './multiAgentWorkflow';
+import {
+  normalizeSearchStrategy,
+  type PicoInputs,
+  type PipelineSettings,
+  type MappedBlock,
+  type CritiqueReport
+} from './multiAgentWorkflow';
 import type { PubMedResponse } from './rustEngineService';
 import type { ScreenedArticle } from './agentScreener';
 import type { Rob2ArticleEvaluation } from './localAiService';
@@ -195,13 +201,16 @@ function stripSensitiveKeys(value: unknown): unknown {
 export function sanitizeSearchSettings(settings: PipelineSettings): PipelineSettings {
   return {
     ...(settings.approach ? { approach: settings.approach } : {}),
-    strategy: settings.strategy,
+    strategy: normalizeSearchStrategy(settings.strategy),
     qualifiers: settings.qualifiers ? [...settings.qualifiers] : undefined,
     filters: settings.filters ? [...settings.filters] : undefined,
     activePico: settings.activePico ? { ...settings.activePico } : undefined,
     screeningMode: settings.screeningMode,
     useTruncation: settings.useTruncation,
     noExplode: settings.noExplode,
+    ...(settings.excludeEmbaseConferenceAbstracts !== undefined
+      ? { excludeEmbaseConferenceAbstracts: Boolean(settings.excludeEmbaseConferenceAbstracts) }
+      : {}),
     dateRange: settings.dateRange ? { ...settings.dateRange } : undefined,
     qualifications: settings.qualifications ? { ...settings.qualifications } : undefined
   };

@@ -115,6 +115,7 @@ export interface EquationOutputProps {
   readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onRefreshPubMedAndAudit?: (newQuery?: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
+  readonly onToggleEmbaseExcludeConferenceAbstracts?: (exclude: boolean) => void;
   readonly onSyncBlocksAndQueries?: (payload: {
     readonly mappedBlocks: MappedBlock[];
     readonly pubmedQuery: string;
@@ -150,6 +151,7 @@ export default function EquationOutput({
   onUpdatePubMedQuery,
   onRefreshPubMedAndAudit,
   onUpdateSecondaryQuery,
+  onToggleEmbaseExcludeConferenceAbstracts,
   onSyncBlocksAndQueries,
   onToggleAxisActive,
   isUpdatingQuery,
@@ -334,7 +336,8 @@ export default function EquationOutput({
           target: activeDbTab,
           query: currentQueryText,
           hasHumansCochraneFilter: queryFlags.hasHumansCochraneFilter,
-          hasDateRange: queryFlags.hasDateRangeFilter
+          hasDateRange: queryFlags.hasDateRangeFilter,
+          approach: settings?.approach
         })
       : null;
 
@@ -414,15 +417,20 @@ export default function EquationOutput({
     editorialDecisionTexts: editorialDecisionItems
   });
 
-  const compiledFromBlocksPubMed = useMemo(
-    () =>
-      buildQuerySyntax(editableBlocks, buildEffectivePipelineSettings(settings)).pubmedQuery.trim(),
+  const compiledFromBlocks = useMemo(
+    () => buildQuerySyntax(editableBlocks, buildEffectivePipelineSettings(settings)),
     [editableBlocks, settings]
   );
+  const compiledFromBlocksPubMed = compiledFromBlocks.pubmedQuery.trim();
+  const compiledFromBlocksEmbase = compiledFromBlocks.embaseQuery.trim();
   const isManualTextareaDivergent =
     activeDbTab === 'pubmed' &&
     customPubMedQuery.trim().length > 0 &&
     customPubMedQuery.trim() !== compiledFromBlocksPubMed;
+  const isManualEmbaseDivergent =
+    Boolean(compiledFromBlocksEmbase) &&
+    customEmbaseQuery.trim().length > 0 &&
+    customEmbaseQuery.trim() !== compiledFromBlocksEmbase;
 
   return (
     <section className="space-y-6">
@@ -727,6 +735,52 @@ export default function EquationOutput({
               <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>{t.step2.pubmedUrlTooLongWarning}</span>
+              </div>
+            )}
+
+            {activeDbTab === 'embase' && onToggleEmbaseExcludeConferenceAbstracts && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    title={
+                      isManualEmbaseDivergent
+                        ? t.step2.embaseExcludeConfAbstractsDisabledHint
+                        : undefined
+                    }
+                    className={`inline-flex items-center gap-2 text-xs font-medium ${
+                      isManualEmbaseDivergent
+                        ? 'text-slate-400 cursor-not-allowed'
+                        : 'text-slate-800 cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings?.excludeEmbaseConferenceAbstracts)}
+                      disabled={isManualEmbaseDivergent}
+                      onChange={(e) => onToggleEmbaseExcludeConferenceAbstracts(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                    />
+                    <span>{t.step2.embaseExcludeConfAbstractsLabel}</span>
+                  </label>
+                  {isManualEmbaseDivergent && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomEmbaseQuery(compiledFromBlocks.embaseQuery);
+                        onUpdateSecondaryQuery?.('embase', compiledFromBlocks.embaseQuery);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{t.step2.embaseResetManualEditBtn}</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug pl-5">
+                  {isManualEmbaseDivergent
+                    ? t.step2.embaseExcludeConfAbstractsDisabledHint
+                    : t.step2.embaseExcludeConfAbstractsHint}
+                </p>
               </div>
             )}
 

@@ -31,6 +31,8 @@ export type {
 } from './workflow/shared';
 
 export {
+  normalizeSearchStrategy,
+  normalizeLegacyPicoFingerprint,
   buildEffectivePipelineSettings,
   computePicoGenerationFingerprint,
   hasMissingPubMedTitleSample,

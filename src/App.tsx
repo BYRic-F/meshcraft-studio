@@ -19,7 +19,10 @@ import {
   applyLocalQueryUpdateToResult,
   applyManualAiAuditReportToResult,
   applyAxisToggleToReviewState,
+  buildEffectivePipelineSettings,
+  buildQuerySyntax,
   isMappedBlockActive,
+  normalizeLegacyPicoFingerprint,
   resolveFreshReviewSettings,
   resolvePostCommitNoOpFingerprint,
   resolveManualAuditContext,
@@ -699,11 +702,43 @@ function MeSHcraftStudioShell() {
     setJustSavedStep2(false);
     setResultData((prev) => {
       if (!prev) return prev;
-      return target === 'embase'
-        ? { ...prev, embaseQuery: query }
-        : { ...prev, cochraneQuery: query };
+      const updated =
+        target === 'embase'
+          ? { ...prev, embaseQuery: query }
+          : { ...prev, cochraneQuery: query };
+      resultDataRef.current = updated;
+      return updated;
     });
   }, []);
+
+  const handleToggleEmbaseExcludeConferenceAbstracts = useCallback(
+    (exclude: boolean) => {
+      hasUserEditedRef.current = true;
+      setHasUnsavedStep2Edits(true);
+      setJustSavedStep2(false);
+      const nextSettings: PipelineSettings = {
+        ...settings,
+        excludeEmbaseConferenceAbstracts: exclude
+      };
+      setSettings(nextSettings);
+      const currentResult = resultDataRef.current ?? resultData;
+      if (!currentResult) return;
+      const rebuilt = buildQuerySyntax(
+        [...currentResult.mappedBlocks],
+        buildEffectivePipelineSettings(nextSettings)
+      );
+      setResultData((prev) => {
+        if (!prev) return prev;
+        const updated: PipelineResultData = {
+          ...prev,
+          embaseQuery: rebuilt.embaseQuery
+        };
+        resultDataRef.current = updated;
+        return updated;
+      });
+    },
+    [settings, resultData]
+  );
 
   const handleSyncBlocksAndQueries = useCallback(
     (payload: {
@@ -1354,7 +1389,7 @@ function MeSHcraftStudioShell() {
             snapshot.resultData.lastCountedPubMedQuery ??
             (snapshot.resultData.liveResult?.error ? undefined : snapshot.resultData.pubmedQuery),
           picoFingerprint:
-            snapshot.resultData.picoFingerprint ??
+            normalizeLegacyPicoFingerprint(snapshot.resultData.picoFingerprint) ??
             computePicoGenerationFingerprint(snapshot.picoInputs, restoredSettings),
           structuredAxes:
             snapshot.resultData.structuredAxes ??
@@ -1862,6 +1897,7 @@ function MeSHcraftStudioShell() {
                 await handleRefreshPubMedAndAudit(q, syncPayload);
               }}
               onUpdateSecondaryQuery={handleUpdateSecondaryQuery}
+              onToggleEmbaseExcludeConferenceAbstracts={handleToggleEmbaseExcludeConferenceAbstracts}
               onSyncBlocksAndQueries={handleSyncBlocksAndQueries}
               onToggleAxisActive={handleToggleAxisActive}
               isUpdatingQuery={isUpdatingQuery}
