@@ -847,6 +847,67 @@ function formatOverallRiskLabelForRow(
   return formatRobLabel(row.riskOfBiasOverall, locale);
 }
 
+function isAbstractOnlyAppraisal(row: ReadingMatrixRow): boolean {
+  if (row.riskOfBiasOverall === 'unassessed' || row.riskOfBiasOverall === 'na') {
+    return false;
+  }
+  if (
+    row.robSourceType === 'fulltext_pdf' ||
+    row.robSourceType === 'fulltext_pmc' ||
+    row.robSourceType === 'manual'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function formatMarkdownOverallRiskLabelForRow(
+  row: ReadingMatrixRow,
+  locale: MatrixExportLocale = 'fr'
+): string {
+  const baseLabel = formatOverallRiskLabelForRow(row, locale);
+  if (isAbstractOnlyAppraisal(row)) {
+    return locale === 'en'
+      ? `Pending full-text (screening: ${baseLabel})`
+      : `En attente (pré-repérage : ${baseLabel})`;
+  }
+  return baseLabel;
+}
+
+function resolveMarkdownRobColumnHeader(
+  rows: readonly ReadingMatrixRow[],
+  locale: MatrixExportLocale = 'fr'
+): string {
+  const fullTextRows = rows.filter(
+    (r) =>
+      (r.robSourceType === 'fulltext_pdf' || r.robSourceType === 'fulltext_pmc') &&
+      r.riskOfBiasOverall !== 'na'
+  );
+
+  if (fullTextRows.length > 0) {
+    const hasRobinsI = fullTextRows.some(
+      (r) => Boolean(r.robinsI) || r.studyDesign === 'observational'
+    );
+    const hasRob2 = fullTextRows.some(
+      (r) => !r.robinsI && r.studyDesign === 'rct'
+    );
+    if (hasRobinsI && !hasRob2) {
+      return 'RoB (ROBINS-I)';
+    }
+    if (hasRob2 && !hasRobinsI) {
+      return 'RoB (RoB 2)';
+    }
+    return locale === 'en' ? 'RoB (Checklist)' : 'RoB (Grille)';
+  }
+
+  const hasAssessedAbstractOnly = rows.some((r) => isAbstractOnlyAppraisal(r));
+  if (hasAssessedAbstractOnly) {
+    return locale === 'en' ? 'RoB pre-screening (D1–D5)' : 'Pré-repérage RoB (D1–D5)';
+  }
+
+  return 'RoB (D1–D5)';
+}
+
 function formatRobDomainCell(
   overall: ReadingMatrixRow['riskOfBiasOverall'],
   domain?: Rob2Judgment,
@@ -1115,10 +1176,11 @@ export function exportReadingMatrixMarkdown(
       ? '_No study retained in the synthesis matrix._'
       : '_Aucune étude retenue dans la matrice de synthèse._';
   }
+  const robColHeader = resolveMarkdownRobColumnHeader(rows, locale);
   const header =
     locale === 'en'
-      ? '| Reference | Sources | Author (Year) | Study design & Status | Title/abstract summary | RoB (D1–D5) | Risk of bias | Notes / Limitations |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |'
-      : '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |';
+      ? `| Reference | Sources | Author (Year) | Study design & Status | Title/abstract summary | ${robColHeader} | Risk of bias | Notes / Limitations |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |`
+      : `| Référence | Sources | Auteur (Année) | Plan d'étude & Statut | Synthèse titre/résumé | ${robColHeader} | Risque de biais | Notes / Limites |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |`;
   const body = rows.map(r => {
     const cleanId = escapeMarkdownTableCell(r.identifierLabel);
     const cleanSources = escapeMarkdownTableCell(r.sourcesLabel || 'PubMed');
@@ -1136,7 +1198,7 @@ export function exportReadingMatrixMarkdown(
     );
     const cleanSummary = escapeMarkdownTableCell(r.abstractSummary);
     const cleanDomains = escapeMarkdownTableCell(formatRobDomainsCompact(r, locale));
-    const cleanRob = escapeMarkdownTableCell(formatOverallRiskLabelForRow(r, locale));
+    const cleanRob = escapeMarkdownTableCell(formatMarkdownOverallRiskLabelForRow(r, locale));
     const cleanNotes = escapeMarkdownTableCell(r.limitationsAndNotes);
     return `| ${cleanId} | ${cleanSources} | **${cleanAuthorYear}** (_${cleanJournal}_) | ${cleanDesign} · ${cleanStatus} | ${cleanSummary} | ${cleanDomains} | ${cleanRob} | ${cleanNotes} |`;
   }).join('\n');

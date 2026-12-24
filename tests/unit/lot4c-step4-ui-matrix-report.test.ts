@@ -296,7 +296,7 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
       });
       expect(frReport).toContain('Évaluation du risque de biais sur texte intégral PDF');
       expect(frReport).toContain('Cochrane RoB 2 — effet d\'assignation à l\'intervention (ITT, 5 domaines, 22 questions de signalisation déterministes ; n = 1)');
-      expect(frReport).toContain('grille structurée ROBINS-I à 7 domaines');
+      expect(frReport).toContain('grille adaptée de ROBINS-I (7 domaines · 17 questions de signalisation clés');
       expect(frReport).toContain('Extraction chiffrée assistée sur texte intégral PDF');
       expect(frReport).toContain('Études restantes (1)');
 
@@ -307,7 +307,7 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
       });
       expect(enReport).toContain('Full-text PDF risk of bias appraisal');
       expect(enReport).toContain('Cochrane RoB 2 — effect of assignment to intervention (ITT, 5 domains, 22 deterministic signaling questions; n = 1)');
-      expect(enReport).toContain('structured 7-domain ROBINS-I grid');
+      expect(enReport).toContain('adapted ROBINS-I checklist (7 domains · 17 key signaling questions');
       expect(enReport).toContain('Remaining studies (1)');
     });
   });
@@ -398,11 +398,11 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
       expect(prepared.text).toContain('double-blind');
     });
 
-    it('calibre ROBINS-I D6 : subjectif comparable (6.1=Y/PY, 6.2=Y/PY) -> serious ; différentiel (6.1=Y/PY, 6.2=N/PN) -> critical', () => {
+    it('calibre ROBINS-I D6 : non-comparabilité avérée (6.1=Y, 6.2=N) -> critical ; biais plausible (6.1=PY, 6.2=PN) ou comparable (6.1=Y/PY, 6.2=Y/PY) -> serious', () => {
       expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'Y' })).toBe('serious');
       expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PY' })).toBe('serious');
       expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'N' })).toBe('critical');
-      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('serious');
       expect(computeRobinsIDomain6({ '6.1': 'N', '6.2': 'Y' })).toBe('low');
     });
 
@@ -453,7 +453,7 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
       const rows = buildReadingMatrixRows(articles, robMap, { locale: 'fr' });
       const md = exportReadingMatrixMarkdown(rows, 'fr');
       expect(md).toContain(
-        '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |'
+        '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (ROBINS-I) | Risque de biais | Notes / Limites |'
       );
       expect(md).toContain(
         'ROBINS-I D1:Critique / D2:Sérieux / D3:Faible / D4:Modéré / D5:Faible / D6:Sérieux / D7:Sérieux'

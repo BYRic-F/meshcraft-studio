@@ -907,10 +907,10 @@ export function generateThesisMethodologyText(
     }
     if (fullTextRobinsICount > 0) {
       toolsUsedEn.push(
-        `structured 7-domain ROBINS-I grid (17 signaling questions, 5-level scale; n = ${fullTextRobinsICount})`
+        `adapted ROBINS-I checklist (7 domains · 17 key signaling questions, 5-level scale; n = ${fullTextRobinsICount})`
       );
       toolsUsedFr.push(
-        `grille structurée ROBINS-I à 7 domaines (17 questions de signalisation, échelle à 5 niveaux ; n = ${fullTextRobinsICount})`
+        `grille adaptée de ROBINS-I (7 domaines · 17 questions de signalisation clés, échelle à 5 niveaux ; n = ${fullTextRobinsICount})`
       );
     }
 
@@ -1052,7 +1052,15 @@ export function generateThesisMethodologyText(
     }
   }
 
-  const hasFullTextAdjudication = prisma.eligibility.fullTextExcluded > 0;
+  const fullTextAppraisedCount = fullTextAllEvals.length;
+  const totalIncludedCount = prisma.included.studiesIncluded;
+  const awaitingFullTextCount = Math.max(0, totalIncludedCount - fullTextAppraisedCount);
+  const hasPartialFullTextAdjudication =
+    fullTextAppraisedCount > 0 && awaitingFullTextCount > 0 && prisma.eligibility.fullTextExcluded === 0;
+  const hasCompletedFullTextAdjudication =
+    prisma.eligibility.fullTextExcluded > 0 ||
+    (fullTextAppraisedCount > 0 && awaitingFullTextCount === 0);
+
   const preselectedLabelFr =
     prisma.included.studiesIncluded === 1
       ? 'référence présélectionnée'
@@ -1061,27 +1069,46 @@ export function generateThesisMethodologyText(
     prisma.included.studiesIncluded === 1
       ? 'record preselected'
       : 'records preselected';
-  const sectionDEligibilityAndInclusionEn = hasFullTextAdjudication
-    ? `4. Full-text eligibility:
-   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment
+
+  const sectionDEligibilityAndInclusionEn = hasPartialFullTextAdjudication
+    ? `4. Full-text eligibility & appraisal (in progress):
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} records retained after title/abstract screening for full-text eligibility
+   - ${fullTextAppraisedCount.toLocaleString(numLocale)} study(ies) already appraised on full text (PDF / PMC Open Access)
+   - ${awaitingFullTextCount.toLocaleString(numLocale)} preselected study(ies) awaiting full-text appraisal (abstract only)
+   - ${pendingFullText.toLocaleString(numLocale)} record(s) pending full-text verification (Maybe)
+   - 0 full-text reports excluded at this stage
+5. Inclusion (full-text adjudication in progress):
+   - ${totalIncludedCount.toLocaleString(numLocale)} studies retained at this stage (${fullTextAppraisedCount.toLocaleString(numLocale)} appraised on full text; ${awaitingFullTextCount.toLocaleString(numLocale)} preselected on abstract awaiting full text)`
+    : hasCompletedFullTextAdjudication
+      ? `4. Full-text eligibility:
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} reports sought for full-text assessment${fullTextAppraisedCount > 0 ? ` (${fullTextAppraisedCount.toLocaleString(numLocale)} appraised on full text)` : ''}
    - ${pendingFullText.toLocaleString(numLocale)} reports pending full-text verification (Maybe)
    - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} reports excluded after full-text reading${fullTextReasonsBlock ? `\n   - Exclusion reasons (Full text):\n${fullTextReasonsBlock}` : ''}
 5. Final inclusion:
    - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} studies included in the systematic review`
-    : `4. Full-text eligibility (full-text adjudication pending):
+      : `4. Full-text eligibility (full-text adjudication pending):
    - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} records retained after title/abstract screening for full-text eligibility (including ${pendingFullText.toLocaleString(numLocale)} pending full-text verification — Maybe)
    - 0 full-text reports excluded (full-text adjudication pending)
 5. Title/abstract preselection prior to full-text reading:
    - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} ${preselectedLabelEn} on title/abstract prior to full-text reading and potential consolidation of multiple reports of the same trial`;
 
-  const sectionDEligibilityAndInclusionFr = hasFullTextAdjudication
-    ? `4. Éligibilité sur texte intégral :
-   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} articles retenus pour évaluation sur texte intégral
+  const sectionDEligibilityAndInclusionFr = hasPartialFullTextAdjudication
+    ? `4. Éligibilité & adjudication sur texte intégral (en cours) :
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} références retenues après titre/résumé pour éligibilité sur texte intégral
+   - ${fullTextAppraisedCount.toLocaleString(numLocale)} étude(s) déjà évaluée(s) sur texte intégral (PDF / PMC Open Access)
+   - ${awaitingFullTextCount.toLocaleString(numLocale)} étude(s) présélectionnée(s) en attente d'évaluation sur texte intégral (résumé seul)
+   - ${pendingFullText.toLocaleString(numLocale)} référence(s) en attente de vérification (« À vérifier »)
+   - 0 texte intégral exclu à ce stade
+5. Inclusion (adjudication sur texte intégral en cours) :
+   - ${totalIncludedCount.toLocaleString(numLocale)} études retenues à ce stade (${fullTextAppraisedCount.toLocaleString(numLocale)} évaluées sur texte intégral ; ${awaitingFullTextCount.toLocaleString(numLocale)} présélectionnées sur résumé en attente de texte intégral)`
+    : hasCompletedFullTextAdjudication
+      ? `4. Éligibilité sur texte intégral :
+   - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} articles retenus pour évaluation sur texte intégral${fullTextAppraisedCount > 0 ? ` (${fullTextAppraisedCount.toLocaleString(numLocale)} évalués sur texte intégral)` : ''}
    - ${pendingFullText.toLocaleString(numLocale)} articles en attente de vérification sur texte intégral (À vérifier)
    - ${prisma.eligibility.fullTextExcluded.toLocaleString(numLocale)} articles exclus après lecture intégrale${fullTextReasonsBlock ? `\n   - Motifs d'exclusion (Texte intégral) :\n${fullTextReasonsBlock}` : ''}
 5. Inclusion finale :
    - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} études incluses dans la revue systématique`
-    : `4. Éligibilité sur texte intégral (adjudication sur texte intégral à compléter) :
+      : `4. Éligibilité sur texte intégral (adjudication sur texte intégral à compléter) :
    - ${prisma.eligibility.fullTextAssessed.toLocaleString(numLocale)} références retenues après titre/résumé pour éligibilité sur texte intégral (dont ${pendingFullText.toLocaleString(numLocale)} en attente de vérification — À vérifier)
    - 0 texte intégral exclu (adjudication sur texte intégral à compléter)
 5. Présélection sur titre/résumé avant lecture intégrale :
@@ -1402,23 +1429,46 @@ export function generatePrismaReportText(
     context?.robEvaluations
   );
 
-  const hasFullTextAdjudication = stats.excludedFullText > 0;
-  const flowEligibilityAndInclusionEn = hasFullTextAdjudication
-    ? `5. Reports assessed / retained for full-text eligibility: ${stats.fullTextAssessed}
+  const topFullTextAppraisedCount = Object.values(context?.robEvaluations ?? {}).filter(
+    (e) => Boolean(e) && (e.sourceType === 'fulltext_pdf' || e.sourceType === 'fulltext_pmc')
+  ).length;
+  const topAwaitingFullTextCount = Math.max(0, stats.includedFinal - topFullTextAppraisedCount);
+  const topHasPartialFullText =
+    topFullTextAppraisedCount > 0 && topAwaitingFullTextCount > 0 && stats.excludedFullText === 0;
+  const topHasCompletedFullText =
+    stats.excludedFullText > 0 ||
+    (topFullTextAppraisedCount > 0 && topAwaitingFullTextCount === 0);
+
+  const flowEligibilityAndInclusionEn = topHasPartialFullText
+    ? `5. Records retained for full-text eligibility: ${stats.fullTextAssessed}
+   - Appraised on full text (PDF / PMC Open Access): ${topFullTextAppraisedCount}
+   - Preselected awaiting full-text appraisal (abstract only): ${topAwaitingFullTextCount}
+   - Pending full-text verification (Maybe): ${pendingFullText}
+6. Full-text reports excluded: 0 (adjudication in progress)
+7. Studies retained at this stage: ${stats.includedFinal} (${topFullTextAppraisedCount} appraised on full text; ${topAwaitingFullTextCount} awaiting full text)`
+    : topHasCompletedFullText
+      ? `5. Reports assessed / retained for full-text eligibility: ${stats.fullTextAssessed}${topFullTextAppraisedCount > 0 ? ` (${topFullTextAppraisedCount} appraised on full text)` : ''}
    - Pending full-text verification (Maybe): ${pendingFullText}
 6. Full-text reports excluded: ${stats.excludedFullText}${fullTextReasonsBlock}
 7. Studies included in qualitative / quantitative synthesis: ${stats.includedFinal}`
-    : `5. Records retained after title/abstract screening for full-text eligibility: ${stats.fullTextAssessed}
+      : `5. Records retained after title/abstract screening for full-text eligibility: ${stats.fullTextAssessed}
    - Pending full-text verification (Maybe): ${pendingFullText}
 6. Full-text reports excluded: 0 (full-text adjudication pending)
 7. Records preselected on title/abstract (prior to full-text reading and consolidation of multiple reports of the same trial): ${stats.includedFinal}`;
 
-  const flowEligibilityAndInclusionFr = hasFullTextAdjudication
-    ? `5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}
+  const flowEligibilityAndInclusionFr = topHasPartialFullText
+    ? `5. Références retenues pour éligibilité sur texte intégral : ${stats.fullTextAssessed}
+   - Évaluées sur texte intégral (PDF / PMC Open Access) : ${topFullTextAppraisedCount}
+   - Présélectionnées en attente de texte intégral (résumé seul) : ${topAwaitingFullTextCount}
+   - En attente de vérification (« À vérifier ») : ${pendingFullText}
+6. Textes intégraux exclus : 0 (adjudication en cours)
+7. Études retenues à ce stade : ${stats.includedFinal} (${topFullTextAppraisedCount} évaluées sur texte intégral ; ${topAwaitingFullTextCount} en attente de texte intégral)`
+    : topHasCompletedFullText
+      ? `5. Textes intégraux évalués / retenus pour éligibilité : ${stats.fullTextAssessed}${topFullTextAppraisedCount > 0 ? ` (${topFullTextAppraisedCount} évalués sur texte intégral)` : ''}
    - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
 6. Textes intégraux exclus : ${stats.excludedFullText}${fullTextReasonsBlock}
 7. Articles inclus définitivement dans la synthèse qualitative / quantitative : ${stats.includedFinal}`
-    : `5. Références retenues après titre/résumé pour éligibilité sur texte intégral : ${stats.fullTextAssessed}
+      : `5. Références retenues après titre/résumé pour éligibilité sur texte intégral : ${stats.fullTextAssessed}
    - En attente de vérification sur texte intégral (À vérifier) : ${pendingFullText}
 6. Textes intégraux exclus : 0 (adjudication sur texte intégral à compléter)
 7. Références présélectionnées sur titre/résumé avant lecture intégrale (et regroupement éventuel des rapports multiples d'un même essai) : ${stats.includedFinal}`;

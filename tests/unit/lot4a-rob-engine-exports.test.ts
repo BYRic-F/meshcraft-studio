@@ -203,14 +203,17 @@ describe('Lot 4A — Moteur RoB 2 / ROBINS-I déterministe, Exports SVG/PNG & CS
       expect(mapRobinsIToLegacyOverall('ni')).toBe('moderate');
       expect(mapRobinsIToLegacyOverall('low')).toBe('low');
 
-      // Micro-calibration ROBINS-I D1, D3, D6 : critical réservé aux défaillances majeures conjointes
-      // D1 : confusion résiduelle (1 seul critère N/PN ou NI) -> serious ; absence totale contrôle+mesure -> critical
+      // Micro-calibration ROBINS-I D1, D3, D6 : critical réservé aux défaillances majeures avérées
+      // D1 : confusion résiduelle (1.2=PN ou 1 seul critère N/PN/NI) -> serious ; absence avérée contrôle (1.2=N) + 1.3=N/PN -> critical
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'Y', '1.3': 'NI' })).toBe('serious');
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'Y', '1.3': 'PN' })).toBe('serious');
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'NI', '1.3': 'Y' })).toBe('serious');
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'Y' })).toBe('serious');
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'NI' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'PN', '1.3': 'PN' })).toBe('serious');
+      expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'PN', '1.3': 'N' })).toBe('serious');
       expect(computeRobinsIDomain1({ '1.1': 'Y', '1.2': 'N', '1.3': 'PN' })).toBe('critical');
+      expect(computeRobinsIDomain1({ '1.1': 'PY', '1.2': 'N', '1.3': 'N' })).toBe('critical');
 
       // D3 : critical uniquement si 3.1=N/PN ET 3.2=Y/PY ; un seul problème -> serious ; seul 3.1=NI -> moderate
       expect(computeRobinsIDomain3({ '3.1': 'N', '3.2': 'Y' })).toBe('critical');
@@ -219,9 +222,11 @@ describe('Lot 4A — Moteur RoB 2 / ROBINS-I déterministe, Exports SVG/PNG & CS
       expect(computeRobinsIDomain3({ '3.1': 'Y', '3.2': 'Y' })).toBe('serious');
       expect(computeRobinsIDomain3({ '3.1': 'NI', '3.2': 'N' })).toBe('moderate');
 
-      // D6 : critical uniquement si 6.1=Y/PY ET 6.2=N/PN ; 6.1=Y/PY + 6.2=Y/PY/NI -> serious
+      // D6 : critical uniquement si 6.1=Y ET 6.2=N ; biais de surveillance plausible (6.1=PY + 6.2=PN) -> serious
       expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'N' })).toBe('critical');
-      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('critical');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'PN' })).toBe('serious');
+      expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'PN' })).toBe('serious');
+      expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'N' })).toBe('serious');
       expect(computeRobinsIDomain6({ '6.1': 'Y', '6.2': 'Y' })).toBe('serious');
       expect(computeRobinsIDomain6({ '6.1': 'PY', '6.2': 'NI' })).toBe('serious');
     });
