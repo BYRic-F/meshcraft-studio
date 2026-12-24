@@ -1776,7 +1776,7 @@ function MeSHcraftStudioShell() {
         onRetrySync={() => { void cloudAdapterRef.current?.retryPendingSync().catch(() => {}); }}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+      <main className={`flex-1 ${wizardStep === 4 ? 'max-w-[1440px]' : 'max-w-7xl'} w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6`}>
         {/* Bandeau bloquant de désynchronisation PICO Étape 1 → Étapes 2–4 */}
         {isPicoStale && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

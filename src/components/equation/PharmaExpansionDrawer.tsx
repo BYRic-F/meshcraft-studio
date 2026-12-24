@@ -92,7 +92,7 @@ export function PharmaExpansionDrawer({
     <div className="space-y-2 pt-1">
       {pharmaMatches.map((cls) => {
         const drawerKey = `${blockIdx}-${cls.meshUi}`;
-        const isDrawerOpen = openPharmaDrawers[drawerKey] ?? true;
+        const isDrawerOpen = openPharmaDrawers[drawerKey] ?? false;
         const {
           terms: selectedTerms,
           internationalTerms,
