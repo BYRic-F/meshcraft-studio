@@ -682,4 +682,236 @@ describe('v4.1a — PMC JATS XML Open Access & Durcissement pdfTextExtractor', (
       expect(reportWithPmc).toContain('PubMed Central Open Access (JATS XML)');
     });
   });
+
+  describe('7. Polish v4.1a — En-tête Markdown dynamique, statut résumé seul, ROBINS-I adaptée & cohérence PRISMA D/E', () => {
+    it('adapte l’en-tête RoB du tableau Markdown (RoB 2, ROBINS-I, Grille mixte, Pré-repérage) et marque les études résumé seul en attente de texte intégral (FR & EN)', () => {
+      const rctArt = {
+        ...normalizePubMedToCanonical({
+          pmid: '46000001',
+          title: 'RCT Trial A',
+          authors: 'Dupont A',
+          source: 'BMJ',
+          pubDate: '2025',
+          abstract: 'Double-blind RCT.',
+          publicationTypes: ['Randomized Controlled Trial']
+        }),
+        status: 'included' as const
+      };
+      const obsArt = {
+        ...normalizePubMedToCanonical({
+          pmid: '46000002',
+          title: 'Cohort Study B',
+          authors: 'Lazarus B',
+          source: 'JAMA Intern Med',
+          pubDate: '2016',
+          abstract: 'Prospective cohort study.',
+          publicationTypes: ['Observational Study']
+        }),
+        status: 'included' as const
+      };
+      const abstractArt = {
+        ...normalizePubMedToCanonical({
+          pmid: '46000003',
+          title: 'Abstract-only Cohort C',
+          authors: 'Durand C',
+          source: 'Lancet',
+          pubDate: '2024',
+          abstract: 'Observational cohort abstract only.',
+          publicationTypes: ['Observational Study']
+        }),
+        status: 'included' as const
+      };
+
+      const rob2Eval: Rob2ArticleEvaluation = {
+        recordId: rctArt.id,
+        pmid: rctArt.pmid,
+        tool: 'rob2',
+        sourceType: 'fulltext_pmc',
+        studyDesign: 'rct',
+        d1: 'low',
+        d2: 'low',
+        d3: 'moderate',
+        d4: 'low',
+        d5: 'low',
+        overall: 'moderate'
+      };
+      const robinsEval: Rob2ArticleEvaluation = {
+        recordId: obsArt.id,
+        pmid: obsArt.pmid,
+        tool: 'robins_i',
+        sourceType: 'fulltext_pdf',
+        studyDesign: 'observational',
+        d1: 'high',
+        d2: 'low',
+        d3: 'low',
+        d4: 'low',
+        d5: 'moderate',
+        overall: 'high',
+        robinsI: {
+          d1: 'serious',
+          d2: 'low',
+          d3: 'low',
+          d4: 'low',
+          d5: 'moderate',
+          d6: 'moderate',
+          d7: 'low',
+          overall: 'serious'
+        }
+      };
+      const abstractEval: Rob2ArticleEvaluation = {
+        recordId: abstractArt.id,
+        pmid: abstractArt.pmid,
+        tool: 'robins_i',
+        sourceType: 'abstract',
+        studyDesign: 'observational',
+        d1: 'moderate',
+        d2: 'moderate',
+        d3: 'moderate',
+        d4: 'moderate',
+        d5: 'moderate',
+        overall: 'moderate'
+      };
+
+      // 1. Uniquement RoB 2 plein texte -> RoB (RoB 2)
+      const mdRob2 = exportReadingMatrixMarkdown(
+        buildReadingMatrixRows([rctArt], { [rctArt.id]: rob2Eval }, 'fr'),
+        'fr'
+      );
+      expect(mdRob2).toContain('| RoB (RoB 2) | Risque de biais |');
+      expect(mdRob2).toContain('| Modéré |');
+      expect(mdRob2).not.toContain('En attente (pré-repérage');
+
+      // 2. Uniquement ROBINS-I plein texte (+ étude résumé seul) -> RoB (ROBINS-I) + statut explicite en attente
+      const rowsRobinsPlusAbstractFr = buildReadingMatrixRows(
+        [obsArt, abstractArt],
+        { [obsArt.id]: robinsEval, [abstractArt.id]: abstractEval },
+        'fr'
+      );
+      const mdRobinsFr = exportReadingMatrixMarkdown(rowsRobinsPlusAbstractFr, 'fr');
+      expect(mdRobinsFr).toContain('| RoB (ROBINS-I) | Risque de biais |');
+      expect(mdRobinsFr).toContain('| Sérieux |');
+      expect(mdRobinsFr).toContain('| En attente (pré-repérage : Modéré) |');
+
+      const rowsRobinsPlusAbstractEn = buildReadingMatrixRows(
+        [obsArt, abstractArt],
+        { [obsArt.id]: robinsEval, [abstractArt.id]: abstractEval },
+        'en'
+      );
+      const mdRobinsEn = exportReadingMatrixMarkdown(rowsRobinsPlusAbstractEn, 'en');
+      expect(mdRobinsEn).toContain('| RoB (ROBINS-I) | Risk of bias |');
+      expect(mdRobinsEn).toContain('| Pending full-text (screening: Moderate) |');
+
+      // 3. Mixte RoB 2 + ROBINS-I -> RoB (Grille) / RoB (Checklist)
+      const mdMixedFr = exportReadingMatrixMarkdown(
+        buildReadingMatrixRows([rctArt, obsArt], { [rctArt.id]: rob2Eval, [obsArt.id]: robinsEval }, 'fr'),
+        'fr'
+      );
+      expect(mdMixedFr).toContain('| RoB (Grille) | Risque de biais |');
+
+      const mdMixedEn = exportReadingMatrixMarkdown(
+        buildReadingMatrixRows([rctArt, obsArt], { [rctArt.id]: rob2Eval, [obsArt.id]: robinsEval }, 'en'),
+        'en'
+      );
+      expect(mdMixedEn).toContain('| RoB (Checklist) | Risk of bias |');
+
+      // 4. Uniquement résumé seul -> Pré-repérage RoB (D1–D5) / RoB pre-screening (D1–D5)
+      const mdAbsFr = exportReadingMatrixMarkdown(
+        buildReadingMatrixRows([abstractArt], { [abstractArt.id]: abstractEval }, 'fr'),
+        'fr'
+      );
+      expect(mdAbsFr).toContain('| Pré-repérage RoB (D1–D5) | Risque de biais |');
+      expect(mdAbsFr).toContain('| En attente (pré-repérage : Modéré) |');
+
+      const mdAbsEn = exportReadingMatrixMarkdown(
+        buildReadingMatrixRows([abstractArt], { [abstractArt.id]: abstractEval }, 'en'),
+        'en'
+      );
+      expect(mdAbsEn).toContain('| RoB pre-screening (D1–D5) | Risk of bias |');
+      expect(mdAbsEn).toContain('| Pending full-text (screening: Moderate) |');
+    });
+
+    it('garantit la cohérence PRISMA Section D vs Section E sur adjudication partielle (6 plein texte + 2 résumé seul sur 8) et conserve 0 % / 100 % plein texte', () => {
+      const makeStats = (includedFinal: number, pendingFullText = 1) => ({
+        identifiedTotal: 200,
+        pubmedCount: 200,
+        embaseCount: 0,
+        duplicatesRemoved: 0,
+        screened: 200,
+        excludedScreening: 191,
+        fullTextAssessed: includedFinal + pendingFullText,
+        pendingFullText,
+        excludedFullText: 0,
+        includedFinal
+      });
+
+      const makeRob = (id: string, sourceType: 'fulltext_pdf' | 'fulltext_pmc' | 'abstract'): Rob2ArticleEvaluation => ({
+        recordId: id,
+        pmid: id,
+        tool: 'robins_i',
+        sourceType,
+        studyDesign: 'observational',
+        d1: 'moderate',
+        d2: 'low',
+        d3: 'low',
+        d4: 'low',
+        d5: 'low',
+        overall: 'moderate'
+      });
+
+      // Cas 1 : Adjudication partielle (6 plein texte : 4 PDF + 2 PMC, et 2 résumé seul sur 8 retenues)
+      const partialRobMap: Record<string, Rob2ArticleEvaluation> = {
+        '1': makeRob('1', 'fulltext_pdf'),
+        '2': makeRob('2', 'fulltext_pdf'),
+        '3': makeRob('3', 'fulltext_pdf'),
+        '4': makeRob('4', 'fulltext_pdf'),
+        '5': makeRob('5', 'fulltext_pmc'),
+        '6': makeRob('6', 'fulltext_pmc'),
+        '7': makeRob('7', 'abstract'),
+        '8': makeRob('8', 'abstract')
+      };
+
+      const partialFr = generatePrismaReportText('"PPI"[Mesh]', makeStats(8, 1), {
+        pico: { p: 'Adultes', i: 'IPP', c: 'Anti-H2', o: 'MRC' },
+        locale: 'fr',
+        robEvaluations: partialRobMap
+      });
+      // Plus de contradiction « 8 références présélectionnées avant lecture intégrale »
+      expect(partialFr).not.toContain('8 références présélectionnées sur titre/résumé avant lecture intégrale');
+      expect(partialFr).toContain('6 étude(s) déjà évaluée(s) sur texte intégral (PDF / PMC Open Access)');
+      expect(partialFr).toContain('2 étude(s) présélectionnée(s) en attente d\'évaluation sur texte intégral (résumé seul)');
+      expect(partialFr).toContain('8 études retenues à ce stade (6 évaluées sur texte intégral ; 2 présélectionnées sur résumé en attente de texte intégral)');
+      expect(partialFr).toContain('grille adaptée de ROBINS-I (7 domaines · 17 questions de signalisation clés');
+
+      const partialEn = generatePrismaReportText('"PPI"[Mesh]', makeStats(8, 1), {
+        pico: { p: 'Adults', i: 'PPI', c: 'H2RA', o: 'CKD' },
+        locale: 'en',
+        robEvaluations: partialRobMap
+      });
+      expect(partialEn).not.toContain('8 records preselected on title/abstract prior to full-text reading');
+      expect(partialEn).toContain('6 study(ies) already appraised on full text (PDF / PMC Open Access)');
+      expect(partialEn).toContain('2 preselected study(ies) awaiting full-text appraisal (abstract only)');
+      expect(partialEn).toContain('adapted ROBINS-I checklist (7 domains · 17 key signaling questions');
+
+      // Cas 2 : 0 % plein texte -> wording historique strictement intact
+      const zeroFullTextFr = generatePrismaReportText('"PPI"[Mesh]', makeStats(8, 1), {
+        pico: { p: 'Adultes', i: 'IPP', c: 'Anti-H2', o: 'MRC' },
+        locale: 'fr',
+        robEvaluations: { '1': makeRob('1', 'abstract') }
+      });
+      expect(zeroFullTextFr).toContain('8 références présélectionnées sur titre/résumé avant lecture intégrale');
+
+      // Cas 3 : 100 % plein texte (2 sur 2) -> Inclusion finale sans mention "en attente"
+      const completeFullTextFr = generatePrismaReportText('"PPI"[Mesh]', makeStats(2, 0), {
+        pico: { p: 'Adultes', i: 'IPP', c: 'Anti-H2', o: 'MRC' },
+        locale: 'fr',
+        robEvaluations: {
+          '1': makeRob('1', 'fulltext_pdf'),
+          '2': makeRob('2', 'fulltext_pmc')
+        }
+      });
+      expect(completeFullTextFr).toContain('5. Inclusion finale :');
+      expect(completeFullTextFr).toContain('2 études incluses dans la revue systématique');
+      expect(completeFullTextFr).not.toContain('présélectionnées sur titre/résumé avant lecture intégrale');
+    });
+  });
 });

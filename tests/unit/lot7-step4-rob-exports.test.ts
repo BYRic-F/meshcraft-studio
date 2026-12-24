@@ -447,8 +447,9 @@ describe('LOT 7 — Durcissement Étape 4 (RoB, Contexte PICO, Omissions partiel
 
     const md = exportReadingMatrixMarkdown(rows);
     expect(md).toContain(
-      '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | RoB (D1–D5) | Risque de biais | Notes / Limites |'
+      '| Référence | Sources | Auteur (Année) | Plan d\'étude & Statut | Synthèse titre/résumé | Pré-repérage RoB (D1–D5) | Risque de biais | Notes / Limites |'
     );
+    expect(md).toContain('En attente (pré-repérage : Élevé)');
     expect(md).toContain('PubMed, Embase');
     expect(md).toContain('D1:Faible / D2:Faible / D3:Modéré / D4:Faible / D5:Élevé');
     expect(md).toContain('Analyse post-hoc suspectée sur D5.');

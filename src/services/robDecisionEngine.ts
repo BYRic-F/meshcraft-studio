@@ -662,8 +662,8 @@ export function computeRobinsIDomain1(map: Readonly<Record<string, SignalingAnsw
   if (isNo(q11)) return 'low';
   if (isNi(q11) && isNi(q12) && isNi(q13)) return 'ni';
   if (isYes(q11)) {
-    // critical réservé à l'absence totale de contrôle valide ET de mesure fiable des facteurs de confusion
-    if (isNo(q12) && isNo(q13)) return 'critical';
+    // critical réservé à l'absence avérée de contrôle valide (1.2=N) ET mesure non fiable (1.3=N/PN)
+    if (q12 === 'N' && isNo(q13)) return 'critical';
     if (isYes(q12) && isYes(q13)) return 'moderate';
     return 'serious';
   }
@@ -728,7 +728,8 @@ export function computeRobinsIDomain6(map: Readonly<Record<string, SignalingAnsw
 
   if (isNo(q61) && isYes(q62)) return 'low';
   if (isNi(q61) && isNi(q62)) return 'ni';
-  if (isYes(q61) && isNo(q62)) return 'critical';
+  // critical réservé à une non-comparabilité manifeste et avérée (6.1=Y ET 6.2=N)
+  if (q61 === 'Y' && q62 === 'N') return 'critical';
   if (isYes(q61) || isNo(q62)) return 'serious';
   return 'moderate';
 }
