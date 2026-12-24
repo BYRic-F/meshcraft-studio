@@ -312,7 +312,7 @@ export function Step4Rob2Tab({
     const isDrawerOpen = Boolean(expandedDrawers[artKey]);
 
     return (
-      <td className="p-3 max-w-xs align-top">
+      <td className="p-3 min-w-[260px] max-w-sm align-top">
         <div className="font-bold text-slate-900 line-clamp-2">{art.title}</div>
         <div className="flex flex-wrap items-center gap-1.5 mt-1">
           {sanitizeExternalUrl(art.url) ? (
@@ -417,7 +417,7 @@ export function Step4Rob2Tab({
           )}
         </div>
 
-        {rob?.justification && !isOtherFormat && (
+        {rob?.justification && !isOtherFormat && !isDrawerOpen && (
           <div className="mt-1 text-[11px] text-slate-500 italic">{rob.justification}</div>
         )}
       </td>

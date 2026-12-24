@@ -125,7 +125,7 @@ export default function Header({
 
   return (
     <header className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-30 shadow-2xs">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className={`${wizardStep === 4 ? 'max-w-[1440px]' : 'max-w-7xl'} mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4`}>
         {/* Logo & identité clinique */}
         <div className="flex items-center gap-3 shrink-0">
           <button
@@ -187,17 +187,8 @@ export default function Header({
           })}
         </nav>
 
-        {/* Actions sobres à droite : Langue, Historique, Admin, Paramètres & API, Compte */}
+        {/* Actions sobres à droite : Historique, Synchronisation, Menu compte & paramètres */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleLocale}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5 text-slate-500" />
-            <span className="uppercase">{locale}</span>
-          </button>
-
           <button
             type="button"
             disabled={isGenerating}
@@ -263,46 +254,27 @@ export default function Header({
             </div>
           )}
 
-          {user?.role === 'admin' && onOpenAdminModal && (
-            <button
-              type="button"
-              onClick={onOpenAdminModal}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-800 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-              <span className="hidden sm:inline">{t.auth.adminAccessBtn}</span>
-              {adminPendingCount > 0 && (
-                <span className="min-w-[18px] text-center leading-4 px-1.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
-                  {adminPendingCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenAiSettings || onOpenPrerequisites}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-colors cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5 text-slate-300" />
-            <span className="hidden sm:inline">{t.header.settingsBtn}</span>
-            <span
-              className={`w-2 h-2 rounded-full ${
-                isAiOnline ? (isAllConnected ? 'bg-emerald-400' : 'bg-amber-400') : 'bg-rose-400'
-              }`}
-            />
-          </button>
-
-          {user && (
+          {user ? (
             <div ref={userMenuRef} className="relative">
               <button
                 type="button"
                 onClick={() => setIsUserMenuOpen((prev) => !prev)}
                 aria-expanded={isUserMenuOpen}
                 title={user.email || user.displayName}
-                className="w-8 h-8 rounded-full bg-indigo-100 border border-indigo-200 hover:bg-indigo-200/80 text-indigo-800 text-xs font-bold flex items-center justify-center transition-colors cursor-pointer"
+                className="relative w-8 h-8 rounded-full bg-indigo-100 border border-indigo-200 hover:bg-indigo-200/80 text-indigo-800 text-xs font-bold flex items-center justify-center transition-colors cursor-pointer"
               >
-                {computeUserInitials(user.displayName, user.email)}
+                <span>{computeUserInitials(user.displayName, user.email)}</span>
+                <span
+                  aria-hidden="true"
+                  className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${
+                    isAiOnline ? (isAllConnected ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-rose-500'
+                  }`}
+                />
+                {user.role === 'admin' && adminPendingCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center ring-2 ring-white">
+                    {adminPendingCount}
+                  </span>
+                )}
               </button>
 
               {isUserMenuOpen && (
@@ -323,6 +295,68 @@ export default function Header({
                     </div>
                   </div>
                   <div className="px-2 pt-1.5 space-y-1">
+                    {(onOpenAiSettings || onOpenPrerequisites) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          (onOpenAiSettings || onOpenPrerequisites)?.();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Settings className="w-3.5 h-3.5 text-slate-500" />
+                          <span>{t.header.settingsBtn}</span>
+                        </span>
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isAiOnline ? (isAllConnected ? 'bg-emerald-500' : 'bg-amber-500') : 'bg-rose-500'
+                          }`}
+                        />
+                      </button>
+                    )}
+
+                    {user.role === 'admin' && onOpenAdminModal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          onOpenAdminModal();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-800 hover:bg-indigo-50 transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>{t.auth.adminAccessBtn}</span>
+                        </span>
+                        {adminPendingCount > 0 && (
+                          <span className="min-w-[18px] text-center leading-4 px-1.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                            {adminPendingCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleToggleLocale();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Globe className="w-3.5 h-3.5 text-slate-500" />
+                        <span>{t.header.languageMenuItem}</span>
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold uppercase">
+                        {locale}
+                      </span>
+                    </button>
+
+                    {(onOpenAccountModal || onLogout) && (
+                      <div className="my-1 border-t border-slate-100" />
+                    )}
+
                     {onOpenAccountModal && (
                       <button
                         type="button"
@@ -353,6 +387,31 @@ export default function Header({
                 </div>
               )}
             </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handleToggleLocale}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-slate-500" />
+                <span className="uppercase">{locale}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenAiSettings || onOpenPrerequisites}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 text-slate-300" />
+                <span className="hidden sm:inline">{t.header.settingsBtn}</span>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isAiOnline ? (isAllConnected ? 'bg-emerald-400' : 'bg-amber-400') : 'bg-rose-400'
+                  }`}
+                />
+              </button>
+            </>
           )}
         </div>
       </div>

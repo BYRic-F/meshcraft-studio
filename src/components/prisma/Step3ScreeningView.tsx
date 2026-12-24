@@ -256,15 +256,22 @@ export function Step3ScreeningView({
             <div className="flex flex-wrap items-center gap-2">
               {!isScreening ? (
                 <>
-                  <button
-                    type="button"
-                    disabled={isLoadingCorpus || isImportingRis || metrics.totalPending === 0}
-                    onClick={() => void handleRunBatchScreening(50)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>{next50Label}</span>
-                  </button>
+                  {metrics.totalPending === 0 && articles.length > 0 && !isLoadingCorpus && !isImportingRis ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{t.step3.allScreenedBadge}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isLoadingCorpus || isImportingRis || metrics.totalPending === 0}
+                      onClick={() => void handleRunBatchScreening(50)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{next50Label}</span>
+                    </button>
+                  )}
 
                   {metrics.totalPending > 50 && (
                     <button

@@ -74,6 +74,88 @@ export function RobLevelBadge({ level }: RobLevelBadgeProps) {
   );
 }
 
+function MatrixRobBadge({ row }: { readonly row: ReadingMatrixRow }) {
+  const { t } = useTranslation();
+
+  if (row.riskOfBiasOverall === 'na' || row.riskOfBiasOverall === 'unassessed') {
+    return <RobLevelBadge level={row.riskOfBiasOverall} />;
+  }
+
+  const isFullTextOrManual =
+    row.robSourceType === 'fulltext_pdf' ||
+    row.robSourceType === 'fulltext_pmc' ||
+    row.robSourceType === 'manual';
+
+  if (!isFullTextOrManual) {
+    const preLevelLabel = row.robinsI?.overall
+      ? row.robinsI.overall === 'low'
+        ? t.step4.robinsILevelLow
+        : row.robinsI.overall === 'moderate'
+          ? t.step4.robinsILevelModerate
+          : row.robinsI.overall === 'serious'
+            ? t.step4.robinsILevelSerious
+            : row.robinsI.overall === 'critical'
+              ? t.step4.robinsILevelCritical
+              : t.step4.robinsILevelNi
+      : row.riskOfBiasOverall === 'low'
+        ? t.step4.robLevelLow
+        : row.riskOfBiasOverall === 'moderate'
+          ? t.step4.robLevelModerate
+          : t.step4.robLevelHigh;
+
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-50 text-slate-600 border border-slate-200 font-medium text-[11px] whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+        <span>{t.step4.matrixRobAbstractPendingBadge.replace('{level}', preLevelLabel)}</span>
+      </span>
+    );
+  }
+
+  if (row.robinsI?.overall) {
+    const level = row.robinsI.overall;
+    if (level === 'low') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span>{t.step4.robinsILevelLow}</span>
+        </span>
+      );
+    }
+    if (level === 'moderate') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-semibold text-[11px]">
+          <span className="w-2 h-2 rounded-full bg-amber-500" />
+          <span>{t.step4.robinsILevelModerate}</span>
+        </span>
+      );
+    }
+    if (level === 'serious') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 font-semibold text-[11px]">
+          <span className="w-2 h-2 rounded-full bg-rose-500" />
+          <span>{t.step4.robinsILevelSerious}</span>
+        </span>
+      );
+    }
+    if (level === 'critical') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-950 text-white border border-rose-900 font-semibold text-[11px]">
+          <span className="w-2 h-2 rounded-full bg-rose-300" />
+          <span>{t.step4.robinsILevelCritical}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium text-[11px]">
+        <span className="w-2 h-2 rounded-full bg-slate-400" />
+        <span>{t.step4.robinsILevelNi}</span>
+      </span>
+    );
+  }
+
+  return <RobLevelBadge level={row.riskOfBiasOverall} />;
+}
+
 export interface Step4ScopeSelectorProps {
   readonly step4IncludeMaybe: boolean;
   readonly includedOnlyCount: number;
@@ -505,7 +587,7 @@ export function Step4MatrixTab({
                   a.click();
                   URL.revokeObjectURL(url);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t.step4.matrixExportExtendedCsvBtn}</span>
@@ -528,7 +610,11 @@ export function Step4MatrixTab({
                 a.click();
                 URL.revokeObjectURL(url);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              className={
+                hasAnyExtractedData
+                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors'
+                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors'
+              }
             >
               <Download className="w-3.5 h-3.5" />
               <span>{t.step4.exportCsvBtn}</span>
@@ -538,7 +624,7 @@ export function Step4MatrixTab({
               type="button"
               disabled={readingMatrixRows.length === 0}
               onClick={() => handleCopyText(readingMatrixMarkdown, 'matrix-md')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
             >
               {copiedFlag === 'matrix-md' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{t.step4.exportMdBtn}</span>
@@ -652,7 +738,7 @@ export function Step4MatrixTab({
                         )}
                       </td>
                       <td className="p-3 align-top">
-                        <RobLevelBadge level={row.riskOfBiasOverall} />
+                        <MatrixRobBadge row={row} />
                       </td>
                     </tr>
                   );

@@ -9,6 +9,7 @@ export interface TranslationDictionary {
   readonly header: {
     readonly historyBtn: string;
     readonly settingsBtn: string;
+    readonly languageMenuItem: string;
     readonly step1Short: string;
     readonly step2Short: string;
     readonly step3Short: string;
@@ -244,6 +245,7 @@ export interface TranslationDictionary {
     readonly confirmAllCancelBtn: string;
     readonly stopScreeningBtn: string;
     readonly screenedProgressUnit: string;
+    readonly allScreenedBadge: string;
     readonly rayyanGroupTitle: string;
     readonly exportRayyanRisBtn: string;
     readonly exportRayyanCsvBtn: string;
@@ -488,6 +490,7 @@ export interface TranslationDictionary {
     readonly robPreviewToggleShow: string;
     readonly robPreviewToggleHide: string;
     readonly matrixColExtracted: string;
+    readonly matrixRobAbstractPendingBadge: string;
     readonly matrixExportExtendedCsvBtn: string;
     readonly matrixImportPdfHint: string;
     readonly matrixFieldSampleSize: string;
@@ -800,6 +803,7 @@ export const frDictionary: TranslationDictionary = {
   header: {
     historyBtn: 'Mes revues',
     settingsBtn: 'Paramètres & API',
+    languageMenuItem: 'Langue',
     step1Short: 'Question & PICO',
     step2Short: 'MeSH & Équations',
     step3Short: 'Sélection & Rayyan',
@@ -1053,6 +1057,7 @@ export const frDictionary: TranslationDictionary = {
     confirmAllCancelBtn: 'Annuler',
     stopScreeningBtn: 'Arrêter',
     screenedProgressUnit: 'triées',
+    allScreenedBadge: 'Toutes les notices sont triées',
     rayyanGroupTitle: 'Interopérabilité Rayyan / Zotero',
     exportRayyanRisBtn: 'Export .ris',
     exportRayyanCsvBtn: 'Export .csv',
@@ -1304,7 +1309,8 @@ export const frDictionary: TranslationDictionary = {
     robSqLabelNI: 'Non renseigné (No Information)',
     robPreviewToggleShow: 'Afficher l\'aperçu des graphiques RoB',
     robPreviewToggleHide: 'Masquer l\'aperçu des graphiques RoB',
-    matrixColExtracted: 'Données cliniques extraites (PDF)',
+    matrixColExtracted: 'Données cliniques extraites (Texte intégral)',
+    matrixRobAbstractPendingBadge: 'En attente · Pré-repérage : {level}',
     matrixExportExtendedCsvBtn: 'Exporter matrice complète (CSV avec données extraites)',
     matrixImportPdfHint: 'Importer le PDF dans l\'onglet Risque de biais pour extraire les données chiffrées.',
     matrixFieldSampleSize: 'Effectif (N)',
@@ -1617,6 +1623,7 @@ export const enDictionary: TranslationDictionary = {
   header: {
     historyBtn: 'My reviews',
     settingsBtn: 'Settings & API',
+    languageMenuItem: 'Language',
     step1Short: 'Clinical PICO',
     step2Short: 'MeSH & Queries',
     step3Short: 'Screening & Rayyan',
@@ -1870,6 +1877,7 @@ export const enDictionary: TranslationDictionary = {
     confirmAllCancelBtn: 'Cancel',
     stopScreeningBtn: 'Stop',
     screenedProgressUnit: 'screened',
+    allScreenedBadge: 'All records screened',
     rayyanGroupTitle: 'Rayyan / Zotero interoperability',
     exportRayyanRisBtn: 'Export .ris',
     exportRayyanCsvBtn: 'Export .csv',
@@ -2121,7 +2129,8 @@ export const enDictionary: TranslationDictionary = {
     robSqLabelNI: 'No information',
     robPreviewToggleShow: 'Show RoB chart preview',
     robPreviewToggleHide: 'Hide RoB chart preview',
-    matrixColExtracted: 'Extracted clinical data (PDF)',
+    matrixColExtracted: 'Extracted clinical data (Full-text)',
+    matrixRobAbstractPendingBadge: 'Pending · Pre-screening: {level}',
     matrixExportExtendedCsvBtn: 'Export extended matrix (CSV with extracted data)',
     matrixImportPdfHint: 'Import the PDF in the Risk of Bias tab to extract quantitative clinical data.',
     matrixFieldSampleSize: 'Sample size (N)',
