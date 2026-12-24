@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Download,
   Copy,
@@ -10,11 +10,8 @@ import {
   Table
 } from 'lucide-react';
 import { sanitizeExternalUrl } from '../../services/studyRecordTypes';
-import {
-  type ReadingMatrixRow,
-  exportExtendedReadingMatrixCsv,
-  exportReadingMatrixCsv
-} from '../../services/rayyanAndMatrixService';
+import type { ReadingMatrixRow } from '../../services/rayyanAndMatrixService';
+import { downloadReadingMatrixXlsx } from '../../services/matrixExcelExport';
 import {
   buildPrisma2020FlowSvg,
   downloadSvgAsPng,
@@ -548,7 +545,17 @@ export function Step4MatrixTab({
   onBackToStep3
 }: Step4MatrixTabProps) {
   const { locale, t } = useTranslation();
-  const hasAnyExtractedData = readingMatrixRows.some((r) => Boolean(r.extractedData));
+  const [isExportingXlsx, setIsExportingXlsx] = useState(false);
+
+  const handleExportXlsx = async () => {
+    if (readingMatrixRows.length === 0 || isExportingXlsx) return;
+    setIsExportingXlsx(true);
+    try {
+      await downloadReadingMatrixXlsx(readingMatrixRows, locale);
+    } finally {
+      setIsExportingXlsx(false);
+    }
+  };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
@@ -571,53 +578,14 @@ export function Step4MatrixTab({
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            {hasAnyExtractedData && (
-              <button
-                type="button"
-                onClick={() => {
-                  const csv = exportExtendedReadingMatrixCsv(readingMatrixRows, locale);
-                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download =
-                    locale === 'en'
-                      ? 'reading_matrix_extended_extracted.csv'
-                      : 'matrice_complete_donnees_extraites.csv';
-                  a.click();
-                  URL.revokeObjectURL(url);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t.step4.matrixExportExtendedCsvBtn}</span>
-              </button>
-            )}
-
             <button
               type="button"
-              disabled={readingMatrixRows.length === 0}
-              onClick={() => {
-                const csv = exportReadingMatrixCsv(readingMatrixRows, locale);
-                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download =
-                  locale === 'en'
-                    ? 'reading_matrix_summary.csv'
-                    : 'matrice_de_synthese_these.csv';
-                a.click();
-                URL.revokeObjectURL(url);
-              }}
-              className={
-                hasAnyExtractedData
-                  ? 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors'
-                  : 'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors'
-              }
+              disabled={readingMatrixRows.length === 0 || isExportingXlsx}
+              onClick={() => { void handleExportXlsx(); }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{t.step4.exportCsvBtn}</span>
+              <span>{t.step4.exportXlsxBtn}</span>
             </button>
 
             <button

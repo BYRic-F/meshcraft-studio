@@ -491,7 +491,6 @@ export interface TranslationDictionary {
     readonly robPreviewToggleHide: string;
     readonly matrixColExtracted: string;
     readonly matrixRobAbstractPendingBadge: string;
-    readonly matrixExportExtendedCsvBtn: string;
     readonly matrixImportPdfHint: string;
     readonly matrixFieldSampleSize: string;
     readonly matrixFieldPopulation: string;
@@ -507,7 +506,7 @@ export interface TranslationDictionary {
     readonly matrixColDesignStatus: string;
     readonly matrixColSummary: string;
     readonly matrixColRob: string;
-    readonly exportCsvBtn: string;
+    readonly exportXlsxBtn: string;
     readonly exportMdBtn: string;
     readonly runRobBatchBtn: string;
     readonly reportTitle: string;
@@ -1311,7 +1310,6 @@ export const frDictionary: TranslationDictionary = {
     robPreviewToggleHide: 'Masquer l\'aperçu des graphiques RoB',
     matrixColExtracted: 'Données cliniques extraites (Texte intégral)',
     matrixRobAbstractPendingBadge: 'En attente · Pré-repérage : {level}',
-    matrixExportExtendedCsvBtn: 'Exporter matrice complète (CSV avec données extraites)',
     matrixImportPdfHint: 'Importer le PDF dans l\'onglet Risque de biais pour extraire les données chiffrées.',
     matrixFieldSampleSize: 'Effectif (N)',
     matrixFieldPopulation: 'Population / Cadre',
@@ -1327,7 +1325,7 @@ export const frDictionary: TranslationDictionary = {
     matrixColDesignStatus: 'Plan d\'étude & statut',
     matrixColSummary: 'Synthèse titre/résumé',
     matrixColRob: 'Risque de biais',
-    exportCsvBtn: 'Exporter en Excel (.csv)',
+    exportXlsxBtn: 'Exporter en Excel (.xlsx)',
     exportMdBtn: 'Copier en tableau Markdown',
     runRobBatchBtn: 'Pré-évaluer les biais par lots (IA)',
     reportTitle: 'Chapitre Méthodes et bilan PRISMA 2020',
@@ -2131,7 +2129,6 @@ export const enDictionary: TranslationDictionary = {
     robPreviewToggleHide: 'Hide RoB chart preview',
     matrixColExtracted: 'Extracted clinical data (Full-text)',
     matrixRobAbstractPendingBadge: 'Pending · Pre-screening: {level}',
-    matrixExportExtendedCsvBtn: 'Export extended matrix (CSV with extracted data)',
     matrixImportPdfHint: 'Import the PDF in the Risk of Bias tab to extract quantitative clinical data.',
     matrixFieldSampleSize: 'Sample size (N)',
     matrixFieldPopulation: 'Population / Setting',
@@ -2147,7 +2144,7 @@ export const enDictionary: TranslationDictionary = {
     matrixColDesignStatus: 'Study design & status',
     matrixColSummary: 'Title/abstract synthesis',
     matrixColRob: 'Risk of bias',
-    exportCsvBtn: 'Export Excel (.csv)',
+    exportXlsxBtn: 'Export Excel (.xlsx)',
     exportMdBtn: 'Copy Markdown table',
     runRobBatchBtn: 'Pre-assess bias in batches (AI)',
     reportTitle: 'Methods section and PRISMA 2020 summary',

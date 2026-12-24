@@ -22,7 +22,8 @@
     "lucide-react": "^1.53.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "write-excel-file": "^4.1.23"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
