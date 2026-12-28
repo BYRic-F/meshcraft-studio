@@ -311,30 +311,18 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50/95 backdrop-blur-xs">
       <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl overflow-hidden shadow-xl flex flex-col max-h-[92vh]">
         {/* En-tête sobre thème clair */}
-        <div className="px-6 py-5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
-          <div className="flex items-start gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shrink-0 shadow-2xs">
-              <Stethoscope className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                {t.prerequisitesModal.title}
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {t.prerequisitesModal.subtitle}
-              </p>
-            </div>
+        <div className="px-6 py-5 border-b border-slate-200 bg-slate-50/70 flex items-start gap-3.5">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shrink-0 shadow-2xs">
+            <Stethoscope className="w-5 h-5" />
           </div>
-          <a
-            href="/docs/guide_premiere_connexion_meshcraft.pdf"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 text-xs font-semibold transition-colors shrink-0 self-start"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{t.prerequisitesModal.guidePdfLabel}</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
+          <div className="space-y-1">
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+              {t.prerequisitesModal.title}
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {t.prerequisitesModal.subtitle}
+            </p>
+          </div>
         </div>
 
         {/* Corps : 3 blocs harmonisés (OpenAI, NCBI PubMed, HeTOP) */}
@@ -343,6 +331,30 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
           {validationSummaryError && (
             <PrerequisiteFeedbackBox ok={false} message={validationSummaryError} />
           )}
+
+          {/* Bandeau d'aide pleine largeur vers le guide illustré de première connexion */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border border-indigo-200/80 bg-indigo-50/60">
+            <div className="flex items-start gap-2.5">
+              <FileText className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+              <div className="text-xs leading-relaxed">
+                <span className="font-semibold text-indigo-950">
+                  {t.prerequisitesModal.guideBannerTitle}
+                </span>{' '}
+                <span className="text-indigo-900/80">
+                  {t.prerequisitesModal.guideBannerDesc}
+                </span>
+              </div>
+            </div>
+            <a
+              href="/docs/guide_premiere_connexion_meshcraft.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-600 hover:text-white hover:border-indigo-600 text-indigo-700 text-xs font-semibold shadow-2xs transition-colors shrink-0"
+            >
+              <span>{t.prerequisitesModal.guidePdfLabel}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
 
           {/* Bloc 1 : Clé API OpenAI (Requis) */}
           <div

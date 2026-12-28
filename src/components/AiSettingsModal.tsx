@@ -494,7 +494,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 text-xs font-semibold transition-colors shrink-0"
             >
               <FileText className="w-3.5 h-3.5" />
-              <span>{t.prerequisitesModal.guidePdfLabel}</span>
+              <span>{t.prerequisitesModal.guidePdfShortLabel}</span>
               <ExternalLink className="w-3 h-3" />
             </a>
             <button
