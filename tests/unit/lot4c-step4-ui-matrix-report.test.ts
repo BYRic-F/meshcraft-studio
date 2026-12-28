@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   applyRobDomainOverride,
   applySignalingQuestionUpdate,
   clearRobDomainOverride,
+  getOverallRobBadgeStyle,
   resolveEffectiveRobinsIJudgment
 } from '../../src/components/prisma/prismaHelpers';
 import {
@@ -15,8 +18,10 @@ import {
   exportExtendedReadingMatrixCsv,
   exportReadingMatrixCsv,
   exportReadingMatrixMarkdown,
-  exportRobvisCsv
+  exportRobvisCsv,
+  resolveMatrixOverallRob
 } from '../../src/services/rayyanAndMatrixService';
+import { buildReadingMatrixXlsxPayload } from '../../src/services/matrixExcelExport';
 import {
   cleanAndPreparePdfTextForLlm,
   rejoinPdfHyphenation
@@ -459,6 +464,165 @@ describe('Lot 4C — Recalcul SQ live, Overrides, Matrice chiffrée & Rapport PR
         'ROBINS-I D1:Critique / D2:Sérieux / D3:Faible / D4:Modéré / D5:Faible / D6:Sérieux / D7:Sérieux'
       );
       expect(md).toContain('| Critique |');
+    });
+
+    it('unifie la restitution ROBINS-I (Critique / Sérieux) vs RoB 2 (Élevé) entre Matrice, Aperçu Chapitre Méthodes, Markdown et Excel (FR & EN)', () => {
+      const articles: ScreenedArticle[] = [
+        {
+          id: 'pmid:63000001',
+          pmid: '63000001',
+          identifiers: { pmid: '63000001' },
+          sources: ['pubmed'],
+          title: 'Lazarus B cohort study',
+          authors: 'Lazarus B',
+          source: 'JAMA Intern Med',
+          pubDate: '2016',
+          abstract: 'Cohort study.',
+          meshHeadings: [],
+          publicationTypes: ['Observational Study'],
+          status: 'included',
+          url: 'https://pubmed.ncbi.nlm.nih.gov/63000001/'
+        },
+        {
+          id: 'pmid:63000002',
+          pmid: '63000002',
+          identifiers: { pmid: '63000002' },
+          sources: ['pubmed'],
+          title: 'Serious risk cohort study',
+          authors: 'Dupont C',
+          source: 'Kidney Int',
+          pubDate: '2023',
+          abstract: 'Cohort study.',
+          meshHeadings: [],
+          publicationTypes: ['Observational Study'],
+          status: 'included',
+          url: 'https://pubmed.ncbi.nlm.nih.gov/63000002/'
+        },
+        {
+          id: 'pmid:63000003',
+          pmid: '63000003',
+          identifiers: { pmid: '63000003' },
+          sources: ['pubmed'],
+          title: 'Open-label RCT',
+          authors: 'Smith J',
+          source: 'Lancet',
+          pubDate: '2024',
+          abstract: 'Randomized controlled trial.',
+          meshHeadings: [],
+          publicationTypes: ['Randomized Controlled Trial'],
+          status: 'included',
+          url: 'https://pubmed.ncbi.nlm.nih.gov/63000003/'
+        }
+      ];
+
+      const robMap: Record<string, Rob2ArticleEvaluation> = {
+        'pmid:63000001': {
+          recordId: 'pmid:63000001',
+          pmid: '63000001',
+          tool: 'robins_i',
+          sourceType: 'fulltext_pmc',
+          studyDesign: 'observational',
+          d1: 'high',
+          d2: 'low',
+          d3: 'low',
+          d4: 'low',
+          d5: 'low',
+          overall: 'high',
+          robinsI: {
+            d1: 'critical',
+            d2: 'low',
+            d3: 'low',
+            d4: 'low',
+            d5: 'low',
+            d6: 'low',
+            d7: 'low',
+            overall: 'critical'
+          }
+        },
+        'pmid:63000002': {
+          recordId: 'pmid:63000002',
+          pmid: '63000002',
+          tool: 'robins_i',
+          sourceType: 'fulltext_pdf',
+          studyDesign: 'observational',
+          d1: 'high',
+          d2: 'low',
+          d3: 'low',
+          d4: 'low',
+          d5: 'low',
+          overall: 'high',
+          robinsI: {
+            d1: 'serious',
+            d2: 'low',
+            d3: 'low',
+            d4: 'low',
+            d5: 'low',
+            d6: 'low',
+            d7: 'low',
+            overall: 'serious'
+          }
+        },
+        'pmid:63000003': {
+          recordId: 'pmid:63000003',
+          pmid: '63000003',
+          tool: 'rob2',
+          sourceType: 'fulltext_pdf',
+          studyDesign: 'rct',
+          d1: 'high',
+          d2: 'low',
+          d3: 'low',
+          d4: 'low',
+          d5: 'low',
+          overall: 'high'
+        }
+      };
+
+      const rowsFr = buildReadingMatrixRows(articles, robMap, { locale: 'fr' });
+      const [criticalFr, seriousFr, rob2HighFr] = rowsFr.map((r) => resolveMatrixOverallRob(r, 'fr'));
+      expect(criticalFr.badgeLabel).toBe('Critique');
+      expect(criticalFr.markdownLabel).toBe('Critique');
+      expect(criticalFr.tone).toBe('critical');
+      expect(getOverallRobBadgeStyle(criticalFr.tone).pillClass).toContain('bg-rose-950');
+
+      expect(seriousFr.badgeLabel).toBe('Sérieux');
+      expect(seriousFr.markdownLabel).toBe('Sérieux');
+      expect(seriousFr.tone).toBe('high_or_serious');
+
+      expect(rob2HighFr.badgeLabel).toBe('Élevé');
+      expect(rob2HighFr.markdownLabel).toBe('Élevé');
+      expect(rob2HighFr.tone).toBe('high_or_serious');
+
+      const rowsEn = buildReadingMatrixRows(articles, robMap, { locale: 'en' });
+      const [criticalEn, seriousEn, rob2HighEn] = rowsEn.map((r) => resolveMatrixOverallRob(r, 'en'));
+      expect(criticalEn.badgeLabel).toBe('Critical');
+      expect(seriousEn.badgeLabel).toBe('Serious');
+      expect(rob2HighEn.badgeLabel).toBe('High');
+
+      // Vérifie la parité dans le tableau Markdown joint au Chapitre Méthodes
+      const mdFr = exportReadingMatrixMarkdown(rowsFr, 'fr');
+      const mdLinesFr = mdFr.trim().split('\n');
+      expect(mdLinesFr[2]).toContain('| Critique |');
+      expect(mdLinesFr[2]).not.toContain('| Élevé |');
+      expect(mdLinesFr[3]).toContain('| Sérieux |');
+      expect(mdLinesFr[3]).not.toContain('| Élevé |');
+      expect(mdLinesFr[4]).toContain('| Élevé |');
+
+      // Vérifie la parité dans l'export Excel (.xlsx)
+      const xlsxFr = buildReadingMatrixXlsxPayload(rowsFr, 'fr');
+      expect((xlsxFr.rows[1][9] as { value?: unknown }).value).toBe('Critique');
+      expect((xlsxFr.rows[2][9] as { value?: unknown }).value).toBe('Sérieux');
+      expect((xlsxFr.rows[3][9] as { value?: unknown }).value).toBe('Élevé');
+
+      // Garde-fou statique : Step4ReportTab utilise MatrixRobBadge (et non RobLevelBadge)
+      const synthesisSource = readFileSync(
+        resolve(process.cwd(), 'src/components/prisma/Step4SynthesisViews.tsx'),
+        'utf-8'
+      );
+      const reportTabStart = synthesisSource.indexOf('export function Step4ReportTab');
+      expect(reportTabStart).toBeGreaterThan(-1);
+      const reportTabSlice = synthesisSource.slice(reportTabStart);
+      expect(reportTabSlice).toContain('<MatrixRobBadge row={row} />');
+      expect(reportTabSlice).not.toContain('<RobLevelBadge level={row.riskOfBiasOverall} />');
     });
   });
 });

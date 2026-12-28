@@ -10,7 +10,10 @@ import {
   Table
 } from 'lucide-react';
 import { sanitizeExternalUrl } from '../../services/studyRecordTypes';
-import type { ReadingMatrixRow } from '../../services/rayyanAndMatrixService';
+import {
+  resolveMatrixOverallRob,
+  type ReadingMatrixRow
+} from '../../services/rayyanAndMatrixService';
 import { downloadReadingMatrixXlsx } from '../../services/matrixExcelExport';
 import {
   buildPrisma2020FlowSvg,
@@ -18,11 +21,12 @@ import {
   downloadSvgFile
 } from '../../services/step4VisualExports';
 import { useTranslation } from '../../i18n';
-import type {
-  ExclusionReasonSummary,
-  PrismaDerivedMetrics,
-  ScreeningMetrics,
-  Step4Tab
+import {
+  getOverallRobBadgeStyle,
+  type ExclusionReasonSummary,
+  type PrismaDerivedMetrics,
+  type ScreeningMetrics,
+  type Step4Tab
 } from './prismaHelpers';
 
 export interface RobLevelBadgeProps {
@@ -71,86 +75,19 @@ export function RobLevelBadge({ level }: RobLevelBadgeProps) {
   );
 }
 
-function MatrixRobBadge({ row }: { readonly row: ReadingMatrixRow }) {
-  const { t } = useTranslation();
+export function MatrixRobBadge({ row }: { readonly row: ReadingMatrixRow }) {
+  const { locale } = useTranslation();
+  const resolved = resolveMatrixOverallRob(row, locale);
+  const style = getOverallRobBadgeStyle(resolved.tone);
 
-  if (row.riskOfBiasOverall === 'na' || row.riskOfBiasOverall === 'unassessed') {
-    return <RobLevelBadge level={row.riskOfBiasOverall} />;
-  }
-
-  const isFullTextOrManual =
-    row.robSourceType === 'fulltext_pdf' ||
-    row.robSourceType === 'fulltext_pmc' ||
-    row.robSourceType === 'manual';
-
-  if (!isFullTextOrManual) {
-    const preLevelLabel = row.robinsI?.overall
-      ? row.robinsI.overall === 'low'
-        ? t.step4.robinsILevelLow
-        : row.robinsI.overall === 'moderate'
-          ? t.step4.robinsILevelModerate
-          : row.robinsI.overall === 'serious'
-            ? t.step4.robinsILevelSerious
-            : row.robinsI.overall === 'critical'
-              ? t.step4.robinsILevelCritical
-              : t.step4.robinsILevelNi
-      : row.riskOfBiasOverall === 'low'
-        ? t.step4.robLevelLow
-        : row.riskOfBiasOverall === 'moderate'
-          ? t.step4.robLevelModerate
-          : t.step4.robLevelHigh;
-
-    return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-50 text-slate-600 border border-slate-200 font-medium text-[11px] whitespace-nowrap">
-        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-        <span>{t.step4.matrixRobAbstractPendingBadge.replace('{level}', preLevelLabel)}</span>
-      </span>
-    );
-  }
-
-  if (row.robinsI?.overall) {
-    const level = row.robinsI.overall;
-    if (level === 'low') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">
-          <span className="w-2 h-2 rounded-full bg-emerald-500" />
-          <span>{t.step4.robinsILevelLow}</span>
-        </span>
-      );
-    }
-    if (level === 'moderate') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 font-semibold text-[11px]">
-          <span className="w-2 h-2 rounded-full bg-amber-500" />
-          <span>{t.step4.robinsILevelModerate}</span>
-        </span>
-      );
-    }
-    if (level === 'serious') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 font-semibold text-[11px]">
-          <span className="w-2 h-2 rounded-full bg-rose-500" />
-          <span>{t.step4.robinsILevelSerious}</span>
-        </span>
-      );
-    }
-    if (level === 'critical') {
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-950 text-white border border-rose-900 font-semibold text-[11px]">
-          <span className="w-2 h-2 rounded-full bg-rose-300" />
-          <span>{t.step4.robinsILevelCritical}</span>
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-medium text-[11px]">
-        <span className="w-2 h-2 rounded-full bg-slate-400" />
-        <span>{t.step4.robinsILevelNi}</span>
-      </span>
-    );
-  }
-
-  return <RobLevelBadge level={row.riskOfBiasOverall} />;
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] ${style.pillClass}`}>
+      {style.dotClass && (
+        <span className={`w-2 h-2 rounded-full ${style.dotClass}`} />
+      )}
+      <span>{resolved.badgeLabel}</span>
+    </span>
+  );
 }
 
 export interface Step4ScopeSelectorProps {
@@ -855,7 +792,7 @@ export function Step4ReportTab({
                       {row.abstractSummary}
                     </td>
                     <td className="p-2.5 align-top">
-                      <RobLevelBadge level={row.riskOfBiasOverall} />
+                      <MatrixRobBadge row={row} />
                     </td>
                   </tr>
                 ))}

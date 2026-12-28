@@ -5,7 +5,10 @@ import {
   type PipelineSettings
 } from '../../services/multiAgentWorkflow';
 import type { ScreenedArticle, computeScreeningMetrics } from '../../services/agentScreener';
-import type { ReadingMatrixRow } from '../../services/rayyanAndMatrixService';
+import type {
+  OverallRobVisualTone,
+  ReadingMatrixRow
+} from '../../services/rayyanAndMatrixService';
 import {
   CANONICAL_SOURCE_ORDER,
   type BibliographicSource,
@@ -224,6 +227,61 @@ export function aggregateNonPubMedImportSourceBadges(
       fileCount: fileCountBySource.get(src) ?? 0
     })
   );
+}
+
+export interface OverallRobBadgeStyle {
+  readonly pillClass: string;
+  readonly dotClass: string | null;
+}
+
+/**
+ * Palette Tailwind unifiée pour les badges de risque de biais (RoB 2 & ROBINS-I)
+ * partagée entre l'onglet Risque de biais, la Matrice de synthèse et l'aperçu Chapitre Méthodes.
+ */
+export function getOverallRobBadgeStyle(tone: OverallRobVisualTone): OverallRobBadgeStyle {
+  switch (tone) {
+    case 'low':
+      return {
+        pillClass: 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold',
+        dotClass: 'bg-emerald-500'
+      };
+    case 'moderate':
+      return {
+        pillClass: 'bg-amber-50 text-amber-900 border border-amber-200 font-semibold',
+        dotClass: 'bg-amber-500'
+      };
+    case 'high_or_serious':
+      return {
+        pillClass: 'bg-rose-50 text-rose-800 border border-rose-200 font-semibold',
+        dotClass: 'bg-rose-500'
+      };
+    case 'critical':
+      return {
+        pillClass: 'bg-rose-950 text-white border border-rose-900 font-semibold',
+        dotClass: 'bg-rose-300'
+      };
+    case 'ni':
+      return {
+        pillClass: 'bg-slate-100 text-slate-600 border border-slate-200 font-medium',
+        dotClass: 'bg-slate-400'
+      };
+    case 'pending_abstract':
+      return {
+        pillClass: 'bg-slate-50 text-slate-600 border border-slate-200 font-medium whitespace-nowrap',
+        dotClass: 'bg-amber-400 shrink-0'
+      };
+    case 'na':
+      return {
+        pillClass: 'bg-slate-100 text-slate-600 border border-slate-200 font-medium',
+        dotClass: 'bg-slate-400'
+      };
+    case 'unassessed':
+    default:
+      return {
+        pillClass: 'bg-slate-50 text-slate-500 border border-slate-200 font-medium',
+        dotClass: 'bg-slate-300'
+      };
+  }
 }
 
 export function getSourceDisplayBadge(

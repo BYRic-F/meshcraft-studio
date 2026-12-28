@@ -495,7 +495,6 @@ export interface TranslationDictionary {
     readonly robPreviewToggleShow: string;
     readonly robPreviewToggleHide: string;
     readonly matrixColExtracted: string;
-    readonly matrixRobAbstractPendingBadge: string;
     readonly matrixImportPdfHint: string;
     readonly matrixFieldSampleSize: string;
     readonly matrixFieldPopulation: string;
@@ -1324,7 +1323,6 @@ export const frDictionary: TranslationDictionary = {
     robPreviewToggleShow: 'Afficher l\'aperçu des graphiques RoB',
     robPreviewToggleHide: 'Masquer l\'aperçu des graphiques RoB',
     matrixColExtracted: 'Données cliniques extraites (Texte intégral)',
-    matrixRobAbstractPendingBadge: 'En attente · Pré-repérage : {level}',
     matrixImportPdfHint: 'Importer le PDF dans l\'onglet Risque de biais pour extraire les données chiffrées.',
     matrixFieldSampleSize: 'Effectif (N)',
     matrixFieldPopulation: 'Population / Cadre',
@@ -2153,7 +2151,6 @@ export const enDictionary: TranslationDictionary = {
     robPreviewToggleShow: 'Show RoB chart preview',
     robPreviewToggleHide: 'Hide RoB chart preview',
     matrixColExtracted: 'Extracted clinical data (Full-text)',
-    matrixRobAbstractPendingBadge: 'Pending · Pre-screening: {level}',
     matrixImportPdfHint: 'Import the PDF in the Risk of Bias tab to extract quantitative clinical data.',
     matrixFieldSampleSize: 'Sample size (N)',
     matrixFieldPopulation: 'Population / Setting',

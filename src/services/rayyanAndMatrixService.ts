@@ -861,17 +861,124 @@ function isAbstractOnlyAppraisal(row: ReadingMatrixRow): boolean {
   return true;
 }
 
+export type OverallRobVisualTone =
+  | 'low'
+  | 'moderate'
+  | 'high_or_serious'
+  | 'critical'
+  | 'ni'
+  | 'pending_abstract'
+  | 'na'
+  | 'unassessed';
+
+export interface ResolvedMatrixOverallRob {
+  /** Libellé principal de l'échelle (ROBINS-I : Faible/Modéré/Sérieux/Critique/NI ; RoB 2 : Faible/Modéré/Élevé ; N/A ; Non évalué). */
+  readonly baseLabel: string;
+  /** Libellé UI concis (inclut le préfixe « En attente · Pré-repérage : … » si résumé seul). */
+  readonly badgeLabel: string;
+  /** Libellé complet pour les exports Markdown (inclut « En attente (pré-repérage : …) » si résumé seul). */
+  readonly markdownLabel: string;
+  /** Libellé complet pour l'export Excel (.xlsx). */
+  readonly excelLabel: string;
+  readonly tone: OverallRobVisualTone;
+  readonly isAbstractOnly: boolean;
+}
+
+/**
+ * Source de vérité unique pour la restitution du risque de biais global d'une ligne de matrice :
+ * respecte l'échelle ROBINS-I (Faible / Modéré / Sérieux / Critique / NI) vs RoB 2 (Faible / Modéré / Élevé)
+ * et distingue explicitement le pré-repérage sur résumé seul des évaluations texte intégral / manuelles.
+ * Partagée entre l'onglet Matrice, l'aperçu Chapitre Méthodes, l'export Markdown et l'export Excel (.xlsx).
+ */
+export function resolveMatrixOverallRob(
+  row: Pick<ReadingMatrixRow, 'riskOfBiasOverall' | 'robinsI' | 'robSourceType'>,
+  locale: MatrixExportLocale = 'fr'
+): ResolvedMatrixOverallRob {
+  if (row.riskOfBiasOverall === 'na') {
+    const label = formatRobLabel('na', locale);
+    return {
+      baseLabel: label,
+      badgeLabel: label,
+      markdownLabel: label,
+      excelLabel: label,
+      tone: 'na',
+      isAbstractOnly: false
+    };
+  }
+
+  if (row.riskOfBiasOverall === 'unassessed') {
+    const label = formatRobLabel('unassessed', locale);
+    return {
+      baseLabel: label,
+      badgeLabel: label,
+      markdownLabel: label,
+      excelLabel: label,
+      tone: 'unassessed',
+      isAbstractOnly: false
+    };
+  }
+
+  const baseLabel = formatOverallRiskLabelForRow(row as ReadingMatrixRow, locale);
+  if (isAbstractOnlyAppraisal(row as ReadingMatrixRow)) {
+    const badgeLabel =
+      locale === 'en'
+        ? `Pending · Pre-screening: ${baseLabel}`
+        : `En attente · Pré-repérage : ${baseLabel}`;
+    const markdownLabel =
+      locale === 'en'
+        ? `Pending full-text (screening: ${baseLabel})`
+        : `En attente (pré-repérage : ${baseLabel})`;
+    const excelLabel =
+      locale === 'en'
+        ? `Pending (pre-screening: ${baseLabel})`
+        : `En attente (pré-repérage : ${baseLabel})`;
+    return {
+      baseLabel,
+      badgeLabel,
+      markdownLabel,
+      excelLabel,
+      tone: 'pending_abstract',
+      isAbstractOnly: true
+    };
+  }
+
+  let tone: OverallRobVisualTone;
+  if (row.robinsI) {
+    const level = row.robinsI.overall;
+    tone =
+      level === 'low'
+        ? 'low'
+        : level === 'moderate'
+          ? 'moderate'
+          : level === 'serious'
+            ? 'high_or_serious'
+            : level === 'critical'
+              ? 'critical'
+              : 'ni';
+  } else {
+    tone =
+      row.riskOfBiasOverall === 'low'
+        ? 'low'
+        : row.riskOfBiasOverall === 'moderate'
+          ? 'moderate'
+          : 'high_or_serious';
+  }
+
+  return {
+    baseLabel,
+    badgeLabel: baseLabel,
+    markdownLabel: baseLabel,
+    excelLabel: baseLabel,
+    tone,
+    isAbstractOnly: false
+  };
+}
+
 function formatMarkdownOverallRiskLabelForRow(
   row: ReadingMatrixRow,
   locale: MatrixExportLocale = 'fr'
 ): string {
-  const baseLabel = formatOverallRiskLabelForRow(row, locale);
-  if (isAbstractOnlyAppraisal(row)) {
-    return locale === 'en'
-      ? `Pending full-text (screening: ${baseLabel})`
-      : `En attente (pré-repérage : ${baseLabel})`;
-  }
-  return baseLabel;
+  return resolveMatrixOverallRob(row, locale).markdownLabel;
 }
 
 function resolveMarkdownRobColumnHeader(

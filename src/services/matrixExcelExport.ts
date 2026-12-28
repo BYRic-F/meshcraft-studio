@@ -4,9 +4,10 @@ import type {
   Row,
   SheetOptions
 } from 'write-excel-file/universal-single-thread';
-import type {
-  MatrixExportLocale,
-  ReadingMatrixRow
+import {
+  resolveMatrixOverallRob,
+  type MatrixExportLocale,
+  type ReadingMatrixRow
 } from './rayyanAndMatrixService';
 import type {
   Rob2Judgment,
@@ -117,53 +118,24 @@ function formatOverallRiskCell(
   row: ReadingMatrixRow,
   locale: MatrixExportLocale
 ): { readonly label: string; readonly backgroundColor?: string; readonly textColor?: string; readonly bold?: boolean } {
-  if (row.riskOfBiasOverall === 'na' || row.riskOfBiasOverall === 'unassessed') {
-    return {
-      label: formatRob2Label(row.riskOfBiasOverall, locale),
-      backgroundColor: '#F8FAFC',
-      textColor: '#475569'
-    };
+  const resolved = resolveMatrixOverallRob(row, locale);
+  switch (resolved.tone) {
+    case 'low':
+      return { label: resolved.excelLabel, backgroundColor: '#ECFDF5', textColor: '#065F46', bold: true };
+    case 'moderate':
+      return { label: resolved.excelLabel, backgroundColor: '#FFFBEB', textColor: '#92400E', bold: true };
+    case 'high_or_serious':
+      return { label: resolved.excelLabel, backgroundColor: '#FFF1F2', textColor: '#9F1239', bold: true };
+    case 'critical':
+      return { label: resolved.excelLabel, backgroundColor: '#FFE4E6', textColor: '#881337', bold: true };
+    case 'ni':
+      return { label: resolved.excelLabel, backgroundColor: '#F1F5F9', textColor: '#475569' };
+    case 'pending_abstract':
+    case 'na':
+    case 'unassessed':
+    default:
+      return { label: resolved.excelLabel, backgroundColor: '#F8FAFC', textColor: '#475569' };
   }
-
-  const baseLabel = row.robinsI
-    ? formatRobinsILabel(row.robinsI.overall, locale)
-    : formatRob2Label(row.riskOfBiasOverall, locale);
-
-  if (isAbstractOnlyRow(row)) {
-    return {
-      label:
-        locale === 'en'
-          ? `Pending (pre-screening: ${baseLabel})`
-          : `En attente (pré-repérage : ${baseLabel})`,
-      backgroundColor: '#F8FAFC',
-      textColor: '#475569'
-    };
-  }
-
-  if (row.robinsI) {
-    const level = row.robinsI.overall;
-    if (level === 'low') {
-      return { label: baseLabel, backgroundColor: '#ECFDF5', textColor: '#065F46', bold: true };
-    }
-    if (level === 'moderate') {
-      return { label: baseLabel, backgroundColor: '#FFFBEB', textColor: '#92400E', bold: true };
-    }
-    if (level === 'serious') {
-      return { label: baseLabel, backgroundColor: '#FFF1F2', textColor: '#9F1239', bold: true };
-    }
-    if (level === 'critical') {
-      return { label: baseLabel, backgroundColor: '#FFE4E6', textColor: '#881337', bold: true };
-    }
-    return { label: baseLabel, backgroundColor: '#F1F5F9', textColor: '#475569' };
-  }
-
-  if (row.riskOfBiasOverall === 'low') {
-    return { label: baseLabel, backgroundColor: '#ECFDF5', textColor: '#065F46', bold: true };
-  }
-  if (row.riskOfBiasOverall === 'moderate') {
-    return { label: baseLabel, backgroundColor: '#FFFBEB', textColor: '#92400E', bold: true };
-  }
-  return { label: baseLabel, backgroundColor: '#FFF1F2', textColor: '#9F1239', bold: true };
 }
 
 function formatSourceCell(

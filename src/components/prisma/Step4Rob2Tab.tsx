@@ -40,6 +40,7 @@ import {
   type PdfQueueEntry,
   type RobProgressState,
   buildRobVisualItemsForTool,
+  getOverallRobBadgeStyle,
   resolveEffectiveRobDesign,
   resolveEffectiveRobinsIJudgment
 } from './prismaHelpers';
@@ -129,49 +130,39 @@ function SvgBlobPreviewImage({ svg, alt }: { readonly svg: string; readonly alt:
 
 function RobinsIBadge({ level }: { readonly level: RobinsIJudgment | 'unassessed' }) {
   const { t } = useTranslation();
-  if (level === 'low') {
+  if (level === 'unassessed') {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-        <span>{t.step4.robinsILevelLow}</span>
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 text-slate-400 border border-slate-200 text-[11px] font-medium">
+        <span>{t.step4.robLevelUnassessed}</span>
       </span>
     );
   }
-  if (level === 'moderate') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-semibold">
-        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-        <span>{t.step4.robinsILevelModerate}</span>
-      </span>
-    );
-  }
-  if (level === 'serious') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-semibold">
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-        <span>{t.step4.robinsILevelSerious}</span>
-      </span>
-    );
-  }
-  if (level === 'critical') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950 text-white border border-rose-900 text-[11px] font-semibold">
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-300" />
-        <span>{t.step4.robinsILevelCritical}</span>
-      </span>
-    );
-  }
-  if (level === 'ni') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium">
-        <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-        <span>{t.step4.robinsILevelNi}</span>
-      </span>
-    );
-  }
+  const tone =
+    level === 'low'
+      ? 'low'
+      : level === 'moderate'
+        ? 'moderate'
+        : level === 'serious'
+          ? 'high_or_serious'
+          : level === 'critical'
+            ? 'critical'
+            : 'ni';
+  const label =
+    level === 'low'
+      ? t.step4.robinsILevelLow
+      : level === 'moderate'
+        ? t.step4.robinsILevelModerate
+        : level === 'serious'
+          ? t.step4.robinsILevelSerious
+          : level === 'critical'
+            ? t.step4.robinsILevelCritical
+            : t.step4.robinsILevelNi;
+  const style = getOverallRobBadgeStyle(tone);
+
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-50 text-slate-400 border border-slate-200 text-[11px] font-medium">
-      <span>{t.step4.robLevelUnassessed}</span>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] ${style.pillClass}`}>
+      {style.dotClass && <span className={`w-1.5 h-1.5 rounded-full ${style.dotClass}`} />}
+      <span>{label}</span>
     </span>
   );
 }
