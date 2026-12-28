@@ -4,6 +4,7 @@ import {
   RefreshCw,
   X,
   Key,
+  FileText,
   ExternalLink,
   CheckCircle2,
   XCircle,
@@ -485,13 +486,25 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="/docs/guide_premiere_connexion_meshcraft.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/70 text-indigo-700 text-xs font-semibold transition-colors shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{t.prerequisitesModal.guidePdfLabel}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Corps de la modale */}

@@ -609,6 +609,7 @@ export interface TranslationDictionary {
   readonly prerequisitesModal: {
     readonly title: string;
     readonly subtitle: string;
+    readonly guidePdfLabel: string;
     readonly badgeRequired: string;
     readonly badgeOptional: string;
     readonly aiBlockTitle: string;
@@ -1434,6 +1435,7 @@ export const frDictionary: TranslationDictionary = {
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
     subtitle: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et ne sont jamais réexposées au navigateur.',
+    guidePdfLabel: 'Guide PDF',
     badgeRequired: 'Requis',
     badgeOptional: 'Optionnel',
     aiBlockTitle: '1. Clé API OpenAI',
@@ -2259,6 +2261,7 @@ export const enDictionary: TranslationDictionary = {
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',
     subtitle: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and are never re-exposed to the browser.',
+    guidePdfLabel: 'PDF guide',
     badgeRequired: 'Required',
     badgeOptional: 'Optional',
     aiBlockTitle: '1. OpenAI API key',
