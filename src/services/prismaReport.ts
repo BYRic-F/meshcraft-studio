@@ -453,7 +453,8 @@ export function generateThesisMethodologyText(
   prosperoId?: string,
   settings?: PipelineSettings,
   mappedBlocks?: readonly MappedBlock[],
-  robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>
+  robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  includedRecordKeys?: readonly string[]
 ): string {
   const isEn = locale === 'en';
   const numLocale = isEn ? 'en-US' : 'fr-FR';
@@ -893,7 +894,22 @@ export function generateThesisMethodologyText(
       ? 'Restrictions linguistiques appliquées dans la stratégie de recherche ([la]/[lang])'
       : 'Aucune restriction linguistique appliquée à la stratégie de recherche documentaire';
 
-  const robEvalValues = Object.values(robEvaluations ?? {}).filter(Boolean);
+  const includedKeySetForThesis =
+    includedRecordKeys !== undefined ? new Set(includedRecordKeys) : null;
+  const filteredRobEntries =
+    includedKeySetForThesis !== null
+      ? Object.entries(robEvaluations ?? {}).filter(([key, val]) => {
+          if (!val) return false;
+          if (includedKeySetForThesis.has(key)) return true;
+          const cleanPmid = val.pmid?.trim();
+          return Boolean(
+            cleanPmid &&
+              (includedKeySetForThesis.has(cleanPmid) ||
+                includedKeySetForThesis.has(`pmid:${cleanPmid}`))
+          );
+        })
+      : Object.entries(robEvaluations ?? {}).filter(([, val]) => Boolean(val));
+  const robEvalValues = filteredRobEntries.map(([, val]) => val);
   const fullTextPdfEvals = robEvalValues.filter((e) => e.sourceType === 'fulltext_pdf');
   const fullTextPmcEvals = robEvalValues.filter((e) => e.sourceType === 'fulltext_pmc');
   const fullTextAllEvals = [...fullTextPdfEvals, ...fullTextPmcEvals];
@@ -1295,6 +1311,7 @@ export interface PrismaReportContextInput {
   readonly settings?: PipelineSettings;
   readonly mappedBlocks?: readonly MappedBlock[];
   readonly robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>;
+  readonly includedRecordKeys?: readonly string[];
 }
 
 export function generatePrismaReportText(
@@ -1437,11 +1454,25 @@ export function generatePrismaReportText(
     cleanProsperoId || undefined,
     context?.settings,
     context?.mappedBlocks,
-    context?.robEvaluations
+    context?.robEvaluations,
+    context?.includedRecordKeys
   );
 
-  const topFullTextAppraisedCount = Object.values(context?.robEvaluations ?? {}).filter(
-    (e) => Boolean(e) && (e.sourceType === 'fulltext_pdf' || e.sourceType === 'fulltext_pmc')
+  const includedKeySet =
+    context?.includedRecordKeys !== undefined
+      ? new Set(context.includedRecordKeys)
+      : null;
+  const scopedRobEvalValues = Object.entries(context?.robEvaluations ?? {})
+    .filter(([key, e]) => {
+      if (!e) return false;
+      if (!includedKeySet) return true;
+      if (includedKeySet.has(key)) return true;
+      const cleanPmid = e.pmid?.trim();
+      return Boolean(cleanPmid && (includedKeySet.has(cleanPmid) || includedKeySet.has(`pmid:${cleanPmid}`)));
+    })
+    .map(([, e]) => e);
+  const topFullTextAppraisedCount = scopedRobEvalValues.filter(
+    (e) => e.sourceType === 'fulltext_pdf' || e.sourceType === 'fulltext_pmc'
   ).length;
   const topAwaitingFullTextCount = Math.max(0, stats.includedFinal - topFullTextAppraisedCount);
   const topHasPartialFullText =

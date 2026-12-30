@@ -532,6 +532,11 @@ export function cleanAndPreparePdfTextForLlm(
 const DOI_EXTRACT_RE = /\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/g;
 const PMID_EXTRACT_RE = /\b(?:PMID|PubMed\s*(?:ID)?)\s*[:#]?\s*(\d{5,10})\b/gi;
 const YEAR_EXTRACT_RE = /\b(19\d{2}|20\d{2})\b/g;
+const EDITORIAL_NON_ORIGINAL_PREFIX_RE =
+  /^\s*(?:erratum|corrigendum|comment\s+on\b|commentary\b|reply\s+to\b|author'?s?\s+reply\b|response\s+to\b|letter\s+to\s+the\s+editor\b|letter\s*[:—-]|retraction(?:\s+notice|\s+of)?\b|study\s+protocol\b|protocol\s+for\b|protocol\s*[:—-])/im;
+
+const PAGE1_HEADER_SCAN_CHARS = 1500;
+const PAGE1_FOOTER_SCAN_CHARS = 1000;
 
 const TITLE_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'after', 'before',
@@ -559,9 +564,10 @@ function cleanExtractedDoiCandidate(raw: string): string | undefined {
 
 /**
  * Apparie strictement un PDF extrait à une notice de la cohorte :
- * 1. DOI exact (pages 1–2)
- * 2. PMID exact (pages 1–2)
- * 3. Similarité de titre >= 0,85 sur tokens significatifs + année concordante si présente dans les deux
+ * 1. DOI exact (en-tête page 1 + pied de page 1 + nom de fichier ; exclut corps central & page 2)
+ * 2. PMID exact (en-tête page 1 + pied de page 1 + nom de fichier)
+ * 3. Similarité de titre >= 0,85 sur tokens significatifs + année concordante si présente dans les deux,
+ *    avec rejet des conflits DOI/PMID en page 1 et des préfixes éditoriaux (Erratum, Comment on, etc.).
  * Retourne `unmatched` en cas de doute ou d'ambiguïté (zéro faux appariement silencieux).
  */
 export function matchPdfToIncludedArticle(
@@ -573,17 +579,20 @@ export function matchPdfToIncludedArticle(
     return { matchedRecordId: null, matchMethod: 'unmatched', confidence: 0 };
   }
 
-  const firstTwoPagesText = (pages || [])
-    .filter((p) => p.pageNumber <= 2)
-    .map((p) => p.text || '')
-    .join('\n');
   const page1Text =
     (pages || []).find((p) => p.pageNumber === 1)?.text ||
     (pages || [])[0]?.text ||
     '';
 
-  // Extraction DOI & PMID sur pages 1–2 (+ nom de fichier en complément pour PMID/DOI)
-  const searchHeader = `${firstTwoPagesText}\n${fileName || ''}`;
+  // Extraction DOI & PMID restreinte à l'en-tête page 1 (1 500 car.), au pied de page 1 (1 000 car.)
+  // et au nom de fichier — exclut le corps central des pages longues et la page 2 (références citées).
+  const page1Head = page1Text.slice(0, PAGE1_HEADER_SCAN_CHARS);
+  const page1Foot =
+    page1Text.length > PAGE1_HEADER_SCAN_CHARS
+      ? page1Text.slice(-PAGE1_FOOTER_SCAN_CHARS)
+      : '';
+  const searchHeader = [page1Head, page1Foot, fileName || ''].filter(Boolean).join('\n');
+
   const detectedDois: string[] = [];
   for (const match of searchHeader.matchAll(DOI_EXTRACT_RE)) {
     const cleaned = cleanExtractedDoiCandidate(match[1]);
@@ -621,6 +630,15 @@ export function matchPdfToIncludedArticle(
         ...(primaryDetectedPmid ? { detectedPmid: primaryDetectedPmid } : {})
       };
     }
+    if (doiMatches.length >= 2) {
+      return {
+        matchedRecordId: null,
+        matchMethod: 'unmatched',
+        confidence: 0,
+        ...(primaryDetectedDoi ? { detectedDoi: primaryDetectedDoi } : {}),
+        ...(primaryDetectedPmid ? { detectedPmid: primaryDetectedPmid } : {})
+      };
+    }
   }
 
   // Priorité 2 : PMID exact
@@ -641,9 +659,30 @@ export function matchPdfToIncludedArticle(
         ...(matchedPmid ? { detectedPmid: matchedPmid } : {})
       };
     }
+    if (pmidMatches.length >= 2) {
+      return {
+        matchedRecordId: null,
+        matchMethod: 'unmatched',
+        confidence: 0,
+        ...(primaryDetectedDoi ? { detectedDoi: primaryDetectedDoi } : {}),
+        ...(primaryDetectedPmid ? { detectedPmid: primaryDetectedPmid } : {})
+      };
+    }
   }
 
   // Priorité 3 : Similarité stricte de titre (>= 0,85 sur tokens significatifs) + année concordante
+  // Rejette immédiatement les errata, commentaires, réponses, lettres et protocoles en début de page 1.
+  const page1Opening = page1Text.slice(0, 400);
+  if (EDITORIAL_NON_ORIGINAL_PREFIX_RE.test(page1Opening)) {
+    return {
+      matchedRecordId: null,
+      matchMethod: 'unmatched',
+      confidence: 0,
+      ...(primaryDetectedDoi ? { detectedDoi: primaryDetectedDoi } : {}),
+      ...(primaryDetectedPmid ? { detectedPmid: primaryDetectedPmid } : {})
+    };
+  }
+
   const page1Intro = page1Text.slice(0, 1800);
   const page1Norm = normalizeTitleForDedup(page1Intro);
   const page1TokenSet = new Set(extractSignificantTitleTokens(page1Intro));
@@ -654,9 +693,21 @@ export function matchPdfToIncludedArticle(
     if (yr >= 1950 && yr <= 2035) pdfYears.add(yr);
   }
 
+  const detectedDoiSet = new Set(detectedDois);
+  const detectedPmidSet = new Set(detectedPmids);
   const candidates: Array<{ readonly recordId: string; readonly score: number }> = [];
 
   for (const art of articles) {
+    // Rejet en cas de conflit explicite de DOI ou PMID en page 1
+    const artDoi = normalizeDoi(art.identifiers?.doi ?? art.doi);
+    if (detectedDoiSet.size > 0 && artDoi && !detectedDoiSet.has(artDoi)) {
+      continue;
+    }
+    const artPmid = normalizePmid(art.identifiers?.pmid ?? art.pmid);
+    if (detectedPmidSet.size > 0 && artPmid && !detectedPmidSet.has(artPmid)) {
+      continue;
+    }
+
     const artTokens = extractSignificantTitleTokens(art.title);
     if (artTokens.length < 4) continue;
 

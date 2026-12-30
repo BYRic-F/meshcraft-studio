@@ -443,7 +443,7 @@ describe('LOT 7 — Durcissement Étape 4 (RoB, Contexte PICO, Omissions partiel
 
     const csv = exportReadingMatrixCsv(rows);
     expect(csv).toContain('"RoB D1","RoB D2","RoB D3","RoB D4","RoB D5","Risque de biais global"');
-    expect(csv).toContain('"Faible","Faible","Modéré","Faible","Élevé","Élevé"');
+    expect(csv).toContain('"Faible","Faible","Modéré","Faible","Élevé","En attente (pré-repérage : Élevé)"');
 
     const md = exportReadingMatrixMarkdown(rows);
     expect(md).toContain(

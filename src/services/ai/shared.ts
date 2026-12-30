@@ -19,22 +19,106 @@ import {
 import { isOpenAiSecretConfigured } from '../secretsService';
 
 /**
+ * Détecte la locale courante (`fr` ou `en`) pour la traduction des erreurs techniques,
+ * sans dépendance React (compatible Node / Vitest).
+ */
+function resolveErrorMessageLocale(explicitLocale?: 'fr' | 'en'): 'fr' | 'en' {
+  if (explicitLocale === 'en' || explicitLocale === 'fr') return explicitLocale;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem('meshcraft_locale');
+      if (saved === 'en' || saved === 'fr') return saved;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return 'fr';
+}
+
+/**
  * Traduit toute erreur technique (réseau, timeout, HTTP 503/429, JSON) en un message utilisateur clair et professionnel,
  * sans jamais exposer de stacktrace brute ni de secret à l'écran (Constitution § 4.4).
+ * Traite explicitement PubMed / NCBI / PMC / D1 AVANT les codes génériques OpenAI.
  */
-export function mapErrorToUserMessage(err: unknown): string {
-  if (!err) return "Une erreur inattendue est survenue. Veuillez réessayer.";
+export function mapErrorToUserMessage(err: unknown, locale?: 'fr' | 'en'): string {
+  const lang = resolveErrorMessageLocale(locale);
+  const isEn = lang === 'en';
+  if (!err) {
+    return isEn
+      ? 'An unexpected error occurred. Please try again.'
+      : 'Une erreur inattendue est survenue. Veuillez réessayer.';
+  }
   const raw = redactSecretPatterns(err instanceof Error ? err.message : String(err));
   const lower = raw.toLowerCase();
 
+  const isPubMedOrNcbi =
+    lower.includes('pubmed') ||
+    lower.includes('ncbi') ||
+    lower.includes('entrez') ||
+    lower.includes('efetch') ||
+    lower.includes('esearch') ||
+    lower.includes('esummary') ||
+    lower.includes('/api/ncbi') ||
+    lower.includes('pmc');
+
+  if (isPubMedOrNcbi) {
+    if (lower.includes('429') || lower.includes('rate limit') || lower.includes('too many requests')) {
+      return isEn
+        ? 'NCBI PubMed / PMC rate limit reached (HTTP 429). Wait a few seconds and retry (verify your NCBI API key in Settings if this persists).'
+        : 'Limite de requêtes NCBI PubMed / PMC atteinte (HTTP 429). Patientez quelques secondes puis réessayez (vérifiez votre clé API NCBI dans les Paramètres si le problème persiste).';
+    }
+    if (lower.includes('422') || lower.includes('ncbi_key_not_configured')) {
+      return isEn
+        ? 'NCBI PubMed API key not configured. Open Settings to add your NCBI key.'
+        : 'Clé API NCBI PubMed non configurée. Ouvrez les Paramètres pour enregistrer votre clé NCBI.';
+    }
+    if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('504') || lower.includes('aborted')) {
+      return isEn
+        ? 'The NCBI PubMed / PMC server took too long to respond (timeout). Please retry.'
+        : 'Le serveur NCBI PubMed / PMC a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.';
+    }
+    if (lower.includes('502') || lower.includes('503') || lower.includes('500') || lower.includes('unavailable')) {
+      return isEn
+        ? 'The NCBI PubMed / PMC server is temporarily unavailable. Please retry in a few seconds.'
+        : 'Le serveur NCBI PubMed / PMC est momentanément indisponible. Veuillez réessayer dans quelques secondes.';
+    }
+  }
+
+  const isD1OrReviews =
+    lower.includes('/api/reviews') ||
+    lower.includes('base d1') ||
+    lower.includes('d1 ') ||
+    lower.includes('put /api/reviews') ||
+    lower.includes('patch /api/reviews') ||
+    lower.includes('get /api/reviews');
+
+  if (isD1OrReviews) {
+    if (lower.includes('413') || lower.includes('payload_too_large')) {
+      return isEn
+        ? 'The review exceeds the server size limit (HTTP 413). Export it as .json as a backup.'
+        : 'Le volume de la revue dépasse la limite autorisée par le serveur (HTTP 413). Exportez-la en .json par sécurité.';
+    }
+    if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('503') || lower.includes('502') || lower.includes('500')) {
+      return isEn
+        ? 'Cloud synchronization server temporarily unavailable. Your local copy is kept and will retry automatically.'
+        : 'Le serveur de synchronisation cloud est momentanément indisponible. Votre copie locale est conservée et sera resynchronisée automatiquement.';
+    }
+  }
+
   if (lower.includes('503') || lower.includes('529') || lower.includes('overloaded') || lower.includes('high demand') || lower.includes('unavailable')) {
-    return "Le serveur OpenAI est momentanément très sollicité (forte demande). Le basculement automatique sur le modèle de secours a été effectué ; veuillez réessayer dans quelques secondes.";
+    return isEn
+      ? 'The OpenAI server is experiencing high demand. Automatic fallback to the backup model was triggered; please retry in a few seconds.'
+      : 'Le serveur OpenAI est momentanément très sollicité (forte demande). Le basculement automatique sur le modèle de secours a été effectué ; veuillez réessayer dans quelques secondes.';
   }
   if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource has been exhausted') || lower.includes('insufficient_quota')) {
-    return "Limite de requêtes ou de crédit atteinte sur votre compte OpenAI. Vérifiez votre solde prépayé ou patientez quelques secondes.";
+    return isEn
+      ? 'OpenAI request rate or credit limit reached on your account. Check your prepaid balance or wait a few seconds.'
+      : 'Limite de requêtes ou de crédit atteinte sur votre compte OpenAI. Vérifiez votre solde prépayé ou patientez quelques secondes.';
   }
   if (lower.includes('api key') || lower.includes('incorrect api key') || lower.includes('401') || lower.includes('403') || lower.includes('non configurée') || lower.includes('clé api')) {
-    return "Clé API OpenAI manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé OpenAI.";
+    return isEn
+      ? 'Missing or invalid OpenAI API key. Open AI Settings (top right) to configure your OpenAI key.'
+      : 'Clé API OpenAI manquante ou invalide. Ouvrez les Paramètres IA (en haut à droite) pour configurer votre clé OpenAI.';
   }
   if (
     lower.includes('model_not_found') ||
@@ -44,13 +128,19 @@ export function mapErrorToUserMessage(err: unknown): string {
     /\bopenai\s*\(\s*404\s*\)|\bhttp\s*404\b/i.test(lower)
   ) {
     const activeExamples = Array.from(new Set([getDefaultFastModel(), getDefaultReasoningModel()])).join(', ');
-    return `Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. ${activeExamples}).`;
+    return isEn
+      ? `OpenAI model not found or deprecated (HTTP 404). Open AI Settings to select an active model (e.g. ${activeExamples}).`
+      : `Modèle OpenAI introuvable ou déprécié (HTTP 404). Ouvrez les Paramètres IA pour sélectionner un modèle actif (ex. ${activeExamples}).`;
   }
   if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
-    return "Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.";
+    return isEn
+      ? 'The OpenAI server took too long to respond (timeout). Please retry.'
+      : 'Le serveur OpenAI a mis trop de temps à répondre (délai dépassé). Veuillez réessayer.';
   }
   if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
-    return "Connexion réseau interrompue ou serveur OpenAI injoignable. Vérifiez votre connexion Internet.";
+    return isEn
+      ? 'Network connection interrupted or server unreachable. Please check your Internet connection.'
+      : 'Connexion réseau interrompue ou serveur injoignable. Vérifiez votre connexion Internet.';
   }
 
   const cleaned = raw.replace(/^Error:\s*/i, '').trim();
@@ -62,7 +152,9 @@ export function mapErrorToUserMessage(err: unknown): string {
     return cleaned;
   }
 
-  return "Une erreur technique est survenue lors du traitement. Veuillez réessayer ou vérifier vos paramètres.";
+  return isEn
+    ? 'A technical error occurred during processing. Please retry or check your settings.'
+    : 'Une erreur technique est survenue lors du traitement. Veuillez réessayer ou vérifier vos paramètres.';
 }
 
 export function createAbortError(): DOMException {

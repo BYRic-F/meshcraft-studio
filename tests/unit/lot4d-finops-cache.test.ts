@@ -204,7 +204,9 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
           };
           const userMsg = body.messages[body.messages.length - 1]?.content ?? '';
           const idMatches = Array.from(userMsg.matchAll(/"idLot":"(\d+)"/g)).map((m) => m[1]);
-          await new Promise((r) => setTimeout(r, 20));
+          // Laisse un tour de microtasks déterministe pour vérifier le parallélisme des lots > 0 sans timer réel
+          await Promise.resolve();
+          await Promise.resolve();
           timeline.push(`end:${id}`);
           return jsonResponse({
             choices: [
@@ -267,7 +269,9 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
           };
           const userMsg = body.messages[body.messages.length - 1]?.content ?? '';
           const idMatches = Array.from(userMsg.matchAll(/"idLot":"(\d+)"/g)).map((m) => m[1]);
-          await new Promise((r) => setTimeout(r, 20));
+          // Laisse un tour de microtasks déterministe pour vérifier le parallélisme des lots > 0 sans timer réel
+          await Promise.resolve();
+          await Promise.resolve();
           timeline.push(`end:${id}`);
           return jsonResponse({
             choices: [
@@ -373,7 +377,9 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
           const studyMatch = /PDF_MARKER_(\d+)/.exec(userMsg);
           const tag = `${studyMatch?.[1] ?? '?'}:${body.role}`;
           timeline.push(`start:${tag}`);
-          await new Promise((r) => setTimeout(r, 20));
+          // Laisse un tour de microtasks déterministe sans dépendre d'un setTimeout mural
+          await Promise.resolve();
+          await Promise.resolve();
           timeline.push(`end:${tag}`);
           const isMatrix = body.role === 'extract_study_data';
           return jsonResponse({

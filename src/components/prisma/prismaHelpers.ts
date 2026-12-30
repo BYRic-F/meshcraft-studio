@@ -733,6 +733,7 @@ export function buildStep4MethodsReportText(params: {
   readonly settings?: PipelineSettings;
   readonly mappedBlocks?: readonly MappedBlock[];
   readonly robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>;
+  readonly includedRecordKeys?: readonly string[];
 }): string {
   const {
     pubmedQuery,
@@ -746,14 +747,15 @@ export function buildStep4MethodsReportText(params: {
     prosperoId,
     settings,
     mappedBlocks,
-    robEvaluations
+    robEvaluations,
+    includedRecordKeys
   } = params;
 
   return generatePrismaReportText(
     pubmedQuery,
     {
       identifiedTotal: derived.identifiedTotal,
-      pubmedCount: derived.pubmedIdentified,
+      pubmedCount: derived.effectivePubmedIdentified,
       pubmedLoadedCount: derived.loadedPubmedCount,
       embaseCount: derived.embaseIdentified,
       cochraneCount: derived.cochraneIdentified,
@@ -780,7 +782,8 @@ export function buildStep4MethodsReportText(params: {
       prosperoId: prosperoId.trim() || undefined,
       settings,
       mappedBlocks,
-      robEvaluations
+      robEvaluations,
+      includedRecordKeys
     }
   );
 }
@@ -957,13 +960,24 @@ export function resolveEffectiveRobinsIJudgment(
 export function buildRobVisualItemsForTool(
   articles: readonly ScreenedArticle[],
   robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
-  tool: RobToolKind
+  tool: RobToolKind,
+  options?: { readonly fullTextOnly?: boolean }
 ): RobVisualItem[] {
   const items: RobVisualItem[] = [];
+  const fullTextOnly = Boolean(options?.fullTextOnly);
   for (const art of articles) {
     const key = getArticleKey(art);
     const rob = robEvaluations[key] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
     if (!rob || rob.overall === 'na') continue;
+    const effectiveSourceType = rob.sourceType ?? 'abstract';
+    if (
+      fullTextOnly &&
+      effectiveSourceType !== 'fulltext_pdf' &&
+      effectiveSourceType !== 'fulltext_pmc' &&
+      effectiveSourceType !== 'manual'
+    ) {
+      continue;
+    }
     const design = resolveEffectiveRobDesign(art, robEvaluations);
     const resolvedTool: RobToolKind | null =
       rob.tool ?? (design === 'rct' ? 'rob2' : design === 'observational' ? 'robins_i' : null);
@@ -992,8 +1006,164 @@ export function buildRobVisualItemsForTool(
       d4: rob.d4,
       d5: rob.d5,
       overall: rob.overall,
+      sourceType: effectiveSourceType,
       ...(semanticRobinsI ? { robinsI: semanticRobinsI } : {})
     });
   }
   return items;
+}
+
+/**
+ * Fusionne un nouveau lot de fichiers PDF dans la file d'attente en empêchant deux PDF
+ * du même lot (ou un nouveau lot vs existant) de cibler silencieusement le même `recordId`.
+ * Si deux entrées d'un même lot matchent le même `recordId`, seule la meilleure correspondance
+ * (confiance maximale, ou la première en cas d'égalité) reste `matched` ; les doublons sont
+ * déclassés en `unmatched` pour confirmation humaine explicite.
+ */
+export function mergePdfQueueEntries(
+  prev: readonly PdfQueueEntry[],
+  nextEntries: readonly PdfQueueEntry[]
+): PdfQueueEntry[] {
+  const bestIdxByRecordId = new Map<string, number>();
+  nextEntries.forEach((entry, idx) => {
+    if (entry.status !== 'matched' || !entry.matchedRecordId) return;
+    const prevIdx = bestIdxByRecordId.get(entry.matchedRecordId);
+    if (prevIdx === undefined) {
+      bestIdxByRecordId.set(entry.matchedRecordId, idx);
+    } else {
+      const prevConf = nextEntries[prevIdx].confidence ?? 0;
+      const curConf = entry.confidence ?? 0;
+      if (curConf > prevConf) {
+        bestIdxByRecordId.set(entry.matchedRecordId, idx);
+      }
+    }
+  });
+
+  const deduplicatedNext: PdfQueueEntry[] = nextEntries.map((entry, idx) => {
+    if (entry.status !== 'matched' || !entry.matchedRecordId) return entry;
+    if (bestIdxByRecordId.get(entry.matchedRecordId) === idx) return entry;
+    return {
+      ...entry,
+      status: 'unmatched',
+      matchMethod: 'unmatched',
+      confidence: 0,
+      matchedRecordId: null
+    };
+  });
+
+  const claimedIds = new Set(bestIdxByRecordId.keys());
+  const kept = prev.filter(
+    (existing) => !(existing.matchedRecordId && claimedIds.has(existing.matchedRecordId))
+  );
+  return [...kept, ...deduplicatedNext];
+}
+
+/**
+ * Résout une évaluation RoB depuis `robEvaluations` en supportant à la fois
+ * la clé canonique (`pmid:12345678`) et l'ancienne clé PMID nu (`12345678`).
+ */
+export function resolveRobEvaluationByRecordKey(
+  robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  recordKey: string
+): Rob2ArticleEvaluation | undefined {
+  if (robEvaluations[recordKey]) return robEvaluations[recordKey];
+  const barePmid = recordKey.startsWith('pmid:') ? recordKey.slice(5).trim() : '';
+  return barePmid ? robEvaluations[barePmid] : undefined;
+}
+
+/**
+ * Construit le bandeau de retour PMC Open Access en distinguant explicitement les erreurs réseau
+ * (`networkErrorCount`) des embargos XML éditeur (`unavailableCount`), afin qu'un `429`/timeout
+ * ne soit jamais classé à tort en embargo ni masqué sous un bandeau vert de succès.
+ */
+export function buildPmcAnalysisOutcomeBanner(params: {
+  readonly readyCount: number;
+  readonly completedCount: number;
+  readonly unavailableCount: number;
+  readonly networkErrorCount: number;
+  readonly failedRobCount?: number;
+  readonly failedMatrixCount?: number;
+  readonly aborted?: boolean;
+  readonly labels: {
+    readonly pdfAnalysisStoppedFeedback: string;
+    readonly pmcAllNetworkErrorFeedback: string;
+    readonly pmcAllUnavailableFeedback: string;
+    readonly pmcAnalysisWithNetworkErrorsFeedback: string;
+    readonly pmcAnalysisWithUnavailableFeedback: string;
+    readonly pmcUnavailableSuffix: string;
+    readonly pdfAnalysisPartialFeedback: string;
+    readonly pmcAnalysisDoneFeedback: string;
+  };
+}): FeedbackBannerState {
+  const {
+    readyCount,
+    completedCount,
+    unavailableCount,
+    networkErrorCount,
+    failedRobCount = 0,
+    failedMatrixCount = 0,
+    aborted = false,
+    labels
+  } = params;
+
+  const unavailSuffix =
+    unavailableCount > 0
+      ? labels.pmcUnavailableSuffix.replace('{unavail}', String(unavailableCount))
+      : '';
+
+  if (readyCount === 0) {
+    if (networkErrorCount > 0) {
+      return {
+        kind: 'error',
+        text: labels.pmcAllNetworkErrorFeedback
+          .replace('{netErr}', String(networkErrorCount))
+          .replace('{unavailSuffix}', unavailSuffix)
+      };
+    }
+    return {
+      kind: 'info',
+      text: labels.pmcAllUnavailableFeedback.replace('{n}', String(unavailableCount))
+    };
+  }
+
+  if (aborted) {
+    return {
+      kind: 'info',
+      text: labels.pdfAnalysisStoppedFeedback.replace('{n}', String(completedCount))
+    };
+  }
+
+  if (networkErrorCount > 0) {
+    return {
+      kind: 'info',
+      text: labels.pmcAnalysisWithNetworkErrorsFeedback
+        .replace('{n}', String(completedCount))
+        .replace('{netErr}', String(networkErrorCount))
+        .replace('{unavailSuffix}', unavailSuffix)
+    };
+  }
+
+  if (unavailableCount > 0) {
+    return {
+      kind: 'info',
+      text: labels.pmcAnalysisWithUnavailableFeedback
+        .replace('{n}', String(completedCount))
+        .replace('{unavail}', String(unavailableCount))
+    };
+  }
+
+  if (failedRobCount > 0 || failedMatrixCount > 0) {
+    return {
+      kind: 'info',
+      text: labels.pdfAnalysisPartialFeedback
+        .replace('{n}', String(completedCount))
+        .replace('{robErr}', String(failedRobCount))
+        .replace('{matErr}', String(failedMatrixCount))
+    };
+  }
+
+  return {
+    kind: 'success',
+    text: labels.pmcAnalysisDoneFeedback.replace('{n}', String(completedCount))
+  };
 }

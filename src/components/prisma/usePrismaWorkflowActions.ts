@@ -75,11 +75,14 @@ import {
   type ScreeningProgressState,
   applyRobDomainOverride,
   applySignalingQuestionUpdate,
+  buildPmcAnalysisOutcomeBanner,
   buildStep2QualificationsList,
   buildStep2ScopeSummary,
   clearRobDomainOverride,
   getSourceDisplayBadge,
-  resolveEffectiveRobDesign
+  mergePdfQueueEntries,
+  resolveEffectiveRobDesign,
+  resolveRobEvaluationByRecordKey
 } from './prismaHelpers';
 
 export interface UsePrismaWorkflowActionsParams {
@@ -925,9 +928,14 @@ export function usePrismaWorkflowActions(
     const currentVal = existing[domainKey];
     const currentIdx = currentVal === 'na' ? -1 : order.indexOf(currentVal);
     const nextVal = order[(currentIdx + 1) % order.length];
+    const preservedSourceType =
+      existing.sourceType === 'fulltext_pdf' || existing.sourceType === 'fulltext_pmc'
+        ? existing.sourceType
+        : 'manual';
     const updated: Rob2ArticleEvaluation = {
       ...existing,
       recordId: artKey,
+      sourceType: preservedSourceType,
       [domainKey]: nextVal,
       evaluatedBy: t.step4.robManualEvaluator
     };
@@ -1003,17 +1011,7 @@ export function usePrismaWorkflowActions(
       }
 
       if (sessionIdRef.current === activeSession && nextEntries.length > 0) {
-        setPdfQueue(prev => {
-          const targetIds = new Set(
-            nextEntries
-              .filter(e => e.status === 'matched' && e.matchedRecordId)
-              .map(e => e.matchedRecordId as string)
-          );
-          const kept = prev.filter(
-            existing => !(existing.matchedRecordId && targetIds.has(existing.matchedRecordId))
-          );
-          return [...kept, ...nextEntries];
-        });
+        setPdfQueue(prev => mergePdfQueueEntries(prev, nextEntries));
       }
     } finally {
       if (sessionIdRef.current === activeSession) {
@@ -1298,11 +1296,15 @@ export function usePrismaWorkflowActions(
       if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
 
       if (readyItems.length === 0) {
-        setFeedbackBanner({
-          kind: unavailableCount > 0 ? 'info' : 'error',
-          text: t.step4.pmcAllUnavailableFeedback
-            .replace('{n}', String(unavailableCount + networkErrorCount))
-        });
+        setFeedbackBanner(
+          buildPmcAnalysisOutcomeBanner({
+            readyCount: 0,
+            completedCount: 0,
+            unavailableCount,
+            networkErrorCount,
+            labels: t.step4
+          })
+        );
         return;
       }
 
@@ -1347,32 +1349,18 @@ export function usePrismaWorkflowActions(
       });
 
       if (sessionIdRef.current !== activeSession) return;
-      if (result.aborted || controller.signal.aborted) {
-        setFeedbackBanner({
-          kind: 'info',
-          text: t.step4.pdfAnalysisStoppedFeedback.replace('{n}', String(result.completedCount))
-        });
-      } else if (unavailableCount > 0) {
-        setFeedbackBanner({
-          kind: 'info',
-          text: t.step4.pmcAnalysisWithUnavailableFeedback
-            .replace('{n}', String(result.completedCount))
-            .replace('{unavail}', String(unavailableCount))
-        });
-      } else if (result.failedRobCount > 0 || result.failedMatrixCount > 0) {
-        setFeedbackBanner({
-          kind: 'info',
-          text: t.step4.pdfAnalysisPartialFeedback
-            .replace('{n}', String(result.completedCount))
-            .replace('{robErr}', String(result.failedRobCount))
-            .replace('{matErr}', String(result.failedMatrixCount))
-        });
-      } else {
-        setFeedbackBanner({
-          kind: 'success',
-          text: t.step4.pmcAnalysisDoneFeedback.replace('{n}', String(result.completedCount))
-        });
-      }
+      setFeedbackBanner(
+        buildPmcAnalysisOutcomeBanner({
+          readyCount: readyItems.length,
+          completedCount: result.completedCount,
+          unavailableCount,
+          networkErrorCount,
+          failedRobCount: result.failedRobCount,
+          failedMatrixCount: result.failedMatrixCount,
+          aborted: result.aborted || controller.signal.aborted,
+          labels: t.step4
+        })
+      );
     } catch (err: unknown) {
       if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
@@ -1398,7 +1386,7 @@ export function usePrismaWorkflowActions(
     nextAnswer: SignalingAnswer
   ) => {
     setRobEvaluations(prev => {
-      const existing = prev[recordKey];
+      const existing = resolveRobEvaluationByRecordKey(prev, recordKey);
       if (!existing) return prev;
       return {
         ...prev,
@@ -1414,7 +1402,7 @@ export function usePrismaWorkflowActions(
     reason?: string
   ) => {
     setRobEvaluations(prev => {
-      const existing = prev[recordKey];
+      const existing = resolveRobEvaluationByRecordKey(prev, recordKey);
       if (!existing) return prev;
       return {
         ...prev,
@@ -1425,7 +1413,7 @@ export function usePrismaWorkflowActions(
 
   const handleClearRobDomainOverride = (recordKey: string, domainKey: string) => {
     setRobEvaluations(prev => {
-      const existing = prev[recordKey];
+      const existing = resolveRobEvaluationByRecordKey(prev, recordKey);
       if (!existing) return prev;
       return {
         ...prev,

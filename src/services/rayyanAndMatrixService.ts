@@ -1114,7 +1114,7 @@ export function exportReadingMatrixCsv(
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD3, locale)),
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD4, locale)),
     escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD5, locale)),
-    escapeCsvCell(formatOverallRiskLabelForRow(r, locale)),
+    escapeCsvCell(resolveMatrixOverallRob(r, locale).excelLabel),
     escapeCsvCell(r.limitationsAndNotes)
   ].join(','));
 
@@ -1124,16 +1124,29 @@ export function exportReadingMatrixCsv(
 function formatMatrixSourceTypeCell(
   sourceType: RobSourceType | undefined,
   hasExtracted: boolean,
+  overall: ReadingMatrixRow['riskOfBiasOverall'],
   locale: MatrixExportLocale
 ): string {
   if (sourceType === 'fulltext_pmc') {
     return locale === 'en' ? 'Full-text (PMC XML)' : 'Texte intégral (PMC XML)';
   }
-  if (sourceType === 'fulltext_pdf' || hasExtracted) {
+  if (sourceType === 'fulltext_pdf') {
     return locale === 'en' ? 'Full-text PDF' : 'PDF texte intégral';
   }
   if (sourceType === 'manual') {
     return locale === 'en' ? 'Manual' : 'Manuel';
+  }
+  if (sourceType === 'abstract') {
+    if (hasExtracted) {
+      return locale === 'en' ? 'Abstract only (matrix extracted)' : 'Résumé seul (matrice extraite)';
+    }
+    return locale === 'en' ? 'Abstract only' : 'Résumé seul';
+  }
+  if (overall === 'na' && hasExtracted) {
+    return locale === 'en' ? 'Full-text PDF' : 'PDF texte intégral';
+  }
+  if (hasExtracted) {
+    return locale === 'en' ? 'Abstract only (matrix extracted)' : 'Résumé seul (matrice extraite)';
   }
   return locale === 'en' ? 'Abstract only' : 'Résumé seul';
 }
@@ -1230,9 +1243,9 @@ export function exportExtendedReadingMatrixCsv(
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD3, locale)),
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD4, locale)),
       escapeCsvCell(formatRobDomainCell(r.riskOfBiasOverall, r.robD5, locale)),
-      escapeCsvCell(formatOverallRiskLabelForRow(r, locale)),
+      escapeCsvCell(resolveMatrixOverallRob(r, locale).excelLabel),
       escapeCsvCell(r.limitationsAndNotes),
-      escapeCsvCell(formatMatrixSourceTypeCell(r.robSourceType, Boolean(ext), locale)),
+      escapeCsvCell(formatMatrixSourceTypeCell(r.robSourceType, Boolean(ext), r.riskOfBiasOverall, locale)),
       escapeCsvCell(ext?.sampleSize || missingLabel),
       escapeCsvCell(ext?.populationSetting || missingLabel),
       escapeCsvCell(ext?.interventionRegimen || missingLabel),
@@ -1336,7 +1349,8 @@ function formatRobvisRobinsIValue(val?: Rob2Judgment | RobinsIJudgment): string 
 export function exportRobvisCsv(
   articles: readonly ScreenedArticle[],
   robEvaluations: Readonly<Record<string, Rob2ArticleEvaluation>>,
-  tool: RobToolKind
+  tool: RobToolKind,
+  options?: { readonly fullTextOnly?: boolean }
 ): string {
   const header =
     tool === 'robins_i'
@@ -1344,11 +1358,20 @@ export function exportRobvisCsv(
       : 'Study,D1,D2,D3,D4,D5,Overall';
 
   const rows: string[] = [header];
+  const fullTextOnly = Boolean(options?.fullTextOnly);
 
   for (const art of articles) {
     const key = getArticleKey(art);
     const rob = robEvaluations[key] ?? (art.pmid ? robEvaluations[art.pmid] : undefined);
     if (!rob || rob.overall === 'na') continue;
+    if (
+      fullTextOnly &&
+      rob.sourceType !== 'fulltext_pdf' &&
+      rob.sourceType !== 'fulltext_pmc' &&
+      rob.sourceType !== 'manual'
+    ) {
+      continue;
+    }
 
     const design: StudyDesignType =
       rob.studyDesign ||

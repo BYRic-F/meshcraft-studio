@@ -207,7 +207,7 @@ export function Step4FlowchartTab({
   const { locale, t } = useTranslation();
   const {
     totalCohort,
-    pubmedIdentified,
+    effectivePubmedIdentified,
     embaseIdentified,
     cochraneReviewsIdentified,
     cochraneCentralIdentified,
@@ -230,7 +230,7 @@ export function Step4FlowchartTab({
   const buildFlowSvg = (): string =>
     buildPrisma2020FlowSvg(
       {
-        pubmedIdentified,
+        pubmedIdentified: effectivePubmedIdentified,
         embaseIdentified,
         cochraneReviewsIdentified,
         cochraneCentralIdentified,
@@ -288,7 +288,7 @@ export function Step4FlowchartTab({
             </div>
             <div className="text-xs text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5">
               <span>
-                {t.step4.phase1PubmedLabel} (n = {pubmedIdentified.toLocaleString('fr-FR')}
+                {t.step4.phase1PubmedLabel} (n = {effectivePubmedIdentified.toLocaleString('fr-FR')}
                 {isPubmedPartial
                   ? ` ; ${t.step4.phase1PubmedPartialDetail.replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))}`
                   : ''}
@@ -376,7 +376,7 @@ export function Step4FlowchartTab({
               <div className="text-[11px] text-amber-800">
                 {t.step4.phase2CappedNote
                   .replace('{loaded}', loadedPubmedCount.toLocaleString('fr-FR'))
-                  .replace('{total}', pubmedIdentified.toLocaleString('fr-FR'))
+                  .replace('{total}', effectivePubmedIdentified.toLocaleString('fr-FR'))
                   .replace('{unloaded}', pubmedUnloadedCount.toLocaleString('fr-FR'))}
               </div>
             )}

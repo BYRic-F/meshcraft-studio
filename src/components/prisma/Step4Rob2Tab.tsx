@@ -207,18 +207,25 @@ export function Step4Rob2Tab({
 }: Step4Rob2TabProps) {
   const { locale, t } = useTranslation();
   const [selectedExportTool, setSelectedExportTool] = useState<RobToolKind>('rob2');
+  const [fullTextOnlyExports, setFullTextOnlyExports] = useState<boolean>(false);
   const [showChartPreview, setShowChartPreview] = useState<boolean>(false);
   const [expandedDrawers, setExpandedDrawers] = useState<Record<string, boolean>>({});
   const rowPdfInputRef = useRef<HTMLInputElement>(null);
   const rowPdfTargetKeyRef = useRef<string | null>(null);
 
   const rob2VisualItems = useMemo(
-    () => buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'rob2'),
-    [step4ScopedArticles, robEvaluations]
+    () =>
+      buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'rob2', {
+        fullTextOnly: fullTextOnlyExports
+      }),
+    [step4ScopedArticles, robEvaluations, fullTextOnlyExports]
   );
   const robinsIVisualItems = useMemo(
-    () => buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'robins_i'),
-    [step4ScopedArticles, robEvaluations]
+    () =>
+      buildRobVisualItemsForTool(step4ScopedArticles, robEvaluations, 'robins_i', {
+        fullTextOnly: fullTextOnlyExports
+      }),
+    [step4ScopedArticles, robEvaluations, fullTextOnlyExports]
   );
   const activeExportTool: RobToolKind =
     selectedExportTool === 'rob2'
@@ -273,7 +280,9 @@ export function Step4Rob2Tab({
   }, [paginatedRobArticles, robEvaluations]);
 
   const handleDownloadRobvisCsv = () => {
-    const csv = exportRobvisCsv(step4ScopedArticles, robEvaluations, activeExportTool);
+    const csv = exportRobvisCsv(step4ScopedArticles, robEvaluations, activeExportTool, {
+      fullTextOnly: fullTextOnlyExports
+    });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -565,6 +574,16 @@ export function Step4Rob2Tab({
                     </button>
                   </div>
                 )}
+
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={fullTextOnlyExports}
+                    onChange={(e) => setFullTextOnlyExports(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>{t.step4.robExportFullTextOnlyToggle}</span>
+                </label>
 
                 <button
                   type="button"

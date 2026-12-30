@@ -487,7 +487,11 @@ export function pruneByPrefixSubsumptionRust(
   const seen = new Set<string>();
 
   for (const raw of candidatePhrases) {
-    const normalized = normalizeNlmEntryForTiabRust(raw);
+    const normalized = normalizeNlmEntryForTiabRust(raw)
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/["“”«»[\]]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!normalized || normalized.includes(',')) continue;
     if (isIupacOrLabCodeTerm(normalized)) continue;
     if (seen.has(normalized)) continue;

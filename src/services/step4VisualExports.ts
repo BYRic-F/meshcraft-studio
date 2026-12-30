@@ -8,6 +8,7 @@
  */
 
 import type {
+  RobSourceType,
   RobToolKind,
   RobinsIDomainRatings,
   RobinsIJudgment
@@ -49,6 +50,7 @@ export interface RobVisualItem {
   readonly d7?: RobinsIJudgment;
   readonly overall?: Rob2Judgment | RobinsIJudgment;
   readonly robinsI?: RobinsIDomainRatings;
+  readonly sourceType?: RobSourceType;
 }
 
 const FONT_STACK = "system-ui, -apple-system, 'Segoe UI', Arial, sans-serif";
@@ -167,7 +169,27 @@ export function buildPrisma2020FlowSvg(
     );
   }
 
-  const idBoxH = Math.max(106, 56 + dbLines.length * 18);
+  const unloadedPubmedCount =
+    metrics.isPubmedPartial && typeof metrics.loadedPubmedCount === 'number'
+      ? Math.max(0, metrics.pubmedIdentified - metrics.loadedPubmedCount)
+      : 0;
+  const removedBoxLines: string[] = [
+    isEn
+      ? `Duplicates removed: n = ${formatNum(metrics.duplicatesRemoved, lang)}`
+      : `Doublons retirés : n = ${formatNum(metrics.duplicatesRemoved, lang)}`,
+    ...(unloadedPubmedCount > 0
+      ? [
+          isEn
+            ? `Unloaded PubMed records (5,000 cap): n = ${formatNum(unloadedPubmedCount, lang)}`
+            : `Notices PubMed non chargées (plafond 5 000) : n = ${formatNum(unloadedPubmedCount, lang)}`
+        ]
+      : []),
+    isEn
+      ? `Unique records for screening: n = ${formatNum(metrics.totalCohort, lang)}`
+      : `Notices uniques pour dépouillement : n = ${formatNum(metrics.totalCohort, lang)}`
+  ];
+
+  const idBoxH = Math.max(106, 56 + Math.max(dbLines.length, removedBoxLines.length) * 18);
   const screenBoxH = Math.max(114, 58 + exclusionDetailLines.length * 16);
   const eligBoxH = 96;
   const incBoxH = 88;
@@ -253,16 +275,7 @@ export function buildPrisma2020FlowSvg(
     `<text x="${rightX + 16}" y="${yId + 24}" font-family="${FONT_STACK}" font-size="12.5" font-weight="700" fill="#0f172a">${escapeXml(
       isEn ? 'Records removed before screening' : 'Notices retirées avant dépouillement'
     )}</text>`,
-    `<text x="${rightX + 16}" y="${yId + 48}" font-family="${FONT_STACK}" font-size="12" fill="#334155">${escapeXml(
-      isEn
-        ? `Duplicates removed: n = ${formatNum(metrics.duplicatesRemoved, lang)}`
-        : `Doublons retirés : n = ${formatNum(metrics.duplicatesRemoved, lang)}`
-    )}</text>`,
-    `<text x="${rightX + 16}" y="${yId + 70}" font-family="${FONT_STACK}" font-size="11.5" fill="#475569">${escapeXml(
-      isEn
-        ? `Unique records for screening: n = ${formatNum(metrics.totalCohort, lang)}`
-        : `Notices uniques pour dépouillement : n = ${formatNum(metrics.totalCohort, lang)}`
-    )}</text>`,
+    renderLines(removedBoxLines, rightX + 16, yId + 48, 18, '#334155', 11.5),
 
     // Flèche Identification -> Screening
     arrowDown(leftCenterX, yId + idBoxH, yScreen),
@@ -446,7 +459,9 @@ export function buildRobTrafficLightSvg(
   const legendY = rowsStartY + Math.max(1, items.length) * rowH + 24;
   const height = legendY + 48;
 
-  const title =
+  const abstractPreScreenCount = items.filter((item) => item.sourceType === 'abstract').length;
+  const hasAbstractPreScreening = abstractPreScreenCount > 0;
+  const baseTitle =
     tool === 'robins_i'
       ? isEn
         ? `Risk of Bias Traffic-Light Plot — ROBINS-I (N = ${items.length})`
@@ -454,6 +469,11 @@ export function buildRobTrafficLightSvg(
       : isEn
         ? `Risk of Bias Traffic-Light Plot — RoB 2 (N = ${items.length})`
         : `Graphique Traffic-Light du risque de biais — RoB 2 (N = ${items.length})`;
+  const title = hasAbstractPreScreening
+    ? isEn
+      ? `${baseTitle} · incl. ${abstractPreScreenCount} abstract pre-screening`
+      : `${baseTitle} · dont ${abstractPreScreenCount} pré-repérage résumé`
+    : baseTitle;
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(title)}">`,
@@ -544,7 +564,9 @@ export function buildRobSummaryBarSvg(
   const legendY = axisY + 36;
   const height = legendY + 34;
 
-  const title =
+  const abstractPreScreenCount = items.filter((item) => item.sourceType === 'abstract').length;
+  const hasAbstractPreScreening = abstractPreScreenCount > 0;
+  const baseTitle =
     tool === 'robins_i'
       ? isEn
         ? `Risk of Bias Summary — ROBINS-I (N = ${items.length} studies)`
@@ -552,6 +574,11 @@ export function buildRobSummaryBarSvg(
       : isEn
         ? `Risk of Bias Summary — RoB 2 (N = ${items.length} studies)`
         : `Synthèse du risque de biais — RoB 2 (N = ${items.length} études)`;
+  const title = hasAbstractPreScreening
+    ? isEn
+      ? `${baseTitle} · incl. ${abstractPreScreenCount} abstract pre-screening`
+      : `${baseTitle} · dont ${abstractPreScreenCount} pré-repérage résumé`
+    : baseTitle;
 
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(title)}">`,

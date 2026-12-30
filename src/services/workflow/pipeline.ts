@@ -585,7 +585,7 @@ function buildUpdatedMappedBlocksFromAxes(
   const updatedBlocks: MappedBlock[] = [];
 
   for (const axis of resolvedAxes) {
-    if (!axis.active || axis.groups.length === 0) {
+    if (axis.groups.length === 0) {
       continue;
     }
 
@@ -708,11 +708,15 @@ function buildUpdatedMappedBlocksFromAxes(
 
     updatedBlocks.push({
       picoType: axis.picoType,
+      active: axis.active,
       originalText: originalText || existingBlock?.originalText || primaryDescriptor,
       descriptor: primaryDescriptor,
       meshId: primaryMeshId,
       descriptors,
       entryTerms,
+      ...(existingBlock?.attachedPharmaClassKeys && existingBlock.attachedPharmaClassKeys.length > 0
+        ? { attachedPharmaClassKeys: [...existingBlock.attachedPharmaClassKeys] }
+        : {}),
       ...(effectiveExpansionSummary.expandedInnTerms
         ? { expandedInnTerms: effectiveExpansionSummary.expandedInnTerms }
         : {}),

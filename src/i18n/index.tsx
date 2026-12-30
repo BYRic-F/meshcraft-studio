@@ -417,6 +417,7 @@ export interface TranslationDictionary {
     readonly robSourceManualBadge: string;
     readonly robImageTableWarnBadge: string;
     readonly robExportSectionLabel: string;
+    readonly robExportFullTextOnlyToggle: string;
     readonly robExportRobvisCsvBtn: string;
     readonly robExportTrafficLightLabel: string;
     readonly robExportSummaryLabel: string;
@@ -450,7 +451,10 @@ export interface TranslationDictionary {
     readonly pmcDownloadingLabel: string;
     readonly pmcAnalysisDoneFeedback: string;
     readonly pmcAnalysisWithUnavailableFeedback: string;
+    readonly pmcAnalysisWithNetworkErrorsFeedback: string;
+    readonly pmcUnavailableSuffix: string;
     readonly pmcAllUnavailableFeedback: string;
+    readonly pmcAllNetworkErrorFeedback: string;
     readonly pmcAllAlreadyPdfFeedback: string;
     readonly pmcNoneFoundFeedback: string;
     readonly pmcDrawerBadge: string;
@@ -1296,6 +1300,7 @@ export const frDictionary: TranslationDictionary = {
     robSourceManualBadge: 'Évaluation manuelle',
     robImageTableWarnBadge: '{n} tableau(x) image · PDF conseillé',
     robExportSectionLabel: 'Exports RoB :',
+    robExportFullTextOnlyToggle: 'Plein texte uniquement',
     robExportRobvisCsvBtn: 'CSV robvis',
     robExportTrafficLightLabel: 'Traffic-light',
     robExportSummaryLabel: 'Résumé RoB',
@@ -1329,7 +1334,10 @@ export const frDictionary: TranslationDictionary = {
     pmcDownloadingLabel: 'Téléchargement XML PMC ({pmcid})…',
     pmcAnalysisDoneFeedback: 'Analyse PMC Open Access terminée pour {n} étude(s).',
     pmcAnalysisWithUnavailableFeedback: 'Analyse PMC terminée pour {n} étude(s) ({unavail} non redistribuable(s) en XML — déposez le PDF).',
+    pmcAnalysisWithNetworkErrorsFeedback: 'Analyse PMC terminée pour {n} étude(s) ({netErr} échec(s) réseau/NCBI{unavailSuffix}) — réessayez ou déposez les PDF manquants.',
+    pmcUnavailableSuffix: ', {unavail} non redistribuable(s) en XML',
     pmcAllUnavailableFeedback: '{n} article(s) PMC non redistribuable(s) en XML (embargo éditeur) — veuillez déposer les PDF.',
+    pmcAllNetworkErrorFeedback: 'Impossible de récupérer les textes intégraux PMC ({netErr} erreur(s) réseau / limite NCBI 429 ou délai dépassé{unavailSuffix}). Réessayez dans quelques secondes ou déposez vos PDF.',
     pmcAllAlreadyPdfFeedback: '{n} étude(s) déjà évaluée(s) sur PDF complet (cocher « Forcer la ré-analyse » pour relancer).',
     pmcNoneFoundFeedback: 'Aucun identifiant PMC Open Access trouvé pour cette cohorte — déposez vos PDF.',
     pmcDrawerBadge: 'PMC XML Open Access',
@@ -2175,6 +2183,7 @@ export const enDictionary: TranslationDictionary = {
     robSourceManualBadge: 'Manual appraisal',
     robImageTableWarnBadge: '{n} image table(s) · PDF advised',
     robExportSectionLabel: 'RoB exports:',
+    robExportFullTextOnlyToggle: 'Full-text only',
     robExportRobvisCsvBtn: 'robvis CSV',
     robExportTrafficLightLabel: 'Traffic-light',
     robExportSummaryLabel: 'RoB summary',
@@ -2208,7 +2217,10 @@ export const enDictionary: TranslationDictionary = {
     pmcDownloadingLabel: 'Downloading PMC XML ({pmcid})…',
     pmcAnalysisDoneFeedback: 'PMC Open Access analysis completed for {n} study(ies).',
     pmcAnalysisWithUnavailableFeedback: 'PMC analysis completed for {n} study(ies) ({unavail} unavailable in XML — upload PDF instead).',
+    pmcAnalysisWithNetworkErrorsFeedback: 'PMC analysis completed for {n} study(ies) ({netErr} network/NCBI error(s){unavailSuffix}) — retry or upload the missing PDFs.',
+    pmcUnavailableSuffix: ', {unavail} unavailable in XML',
     pmcAllUnavailableFeedback: '{n} PMC article(s) unavailable in XML (publisher embargo) — please upload the PDFs.',
+    pmcAllNetworkErrorFeedback: 'Unable to retrieve PMC full texts ({netErr} network / NCBI 429 rate-limit or timeout error(s){unavailSuffix}). Retry in a few seconds or upload your PDFs.',
     pmcAllAlreadyPdfFeedback: '{n} study(ies) already appraised on full-text PDF (check "Force re-analysis" to rerun).',
     pmcNoneFoundFeedback: 'No PMC Open Access ID found for this cohort — please upload PDFs.',
     pmcDrawerBadge: 'PMC XML Open Access',

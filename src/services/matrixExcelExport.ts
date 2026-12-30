@@ -143,24 +143,50 @@ function formatSourceCell(
   locale: MatrixExportLocale
 ): string {
   const sourceType: RobSourceType | undefined = row.robSourceType;
+  const hasExtracted = hasAnyNonEmptyExtractedField(row.extractedData);
   if (sourceType === 'fulltext_pmc') {
     return locale === 'en' ? 'Full-text (PMC XML)' : 'Texte intégral (PMC XML)';
   }
-  if (sourceType === 'fulltext_pdf' || hasAnyNonEmptyExtractedField(row.extractedData)) {
+  if (sourceType === 'fulltext_pdf') {
     return locale === 'en' ? 'Full-text PDF' : 'PDF texte intégral';
   }
   if (sourceType === 'manual') {
     return locale === 'en' ? 'Manual' : 'Manuel';
   }
-  if (row.riskOfBiasOverall === 'unassessed' || row.riskOfBiasOverall === 'na') {
-    return formatRob2Label(row.riskOfBiasOverall, locale);
+  if (sourceType === 'abstract') {
+    if (hasExtracted) {
+      return locale === 'en' ? 'Abstract only (matrix extracted)' : 'Résumé seul (matrice extraite)';
+    }
+    return locale === 'en' ? 'Abstract only' : 'Résumé seul';
+  }
+  if (row.riskOfBiasOverall === 'na') {
+    if (hasExtracted) {
+      return locale === 'en' ? 'Full-text PDF' : 'PDF texte intégral';
+    }
+    return formatRob2Label('na', locale);
+  }
+  if (row.riskOfBiasOverall === 'unassessed') {
+    return formatRob2Label('unassessed', locale);
+  }
+  if (hasExtracted) {
+    return locale === 'en' ? 'Abstract only (matrix extracted)' : 'Résumé seul (matrice extraite)';
   }
   return locale === 'en' ? 'Abstract only' : 'Résumé seul';
 }
 
+// eslint-disable-next-line no-control-regex
+const XML_ILLEGAL_CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
+const EXCEL_FORMULA_PREFIX_RE = /^[\t\r ]*[=+\-@]/;
+
+export function sanitizeXlsxCellText(raw: string): string {
+  const cleaned = String(raw ?? '').replace(XML_ILLEGAL_CONTROL_CHARS_RE, '');
+  if (!cleaned) return '';
+  return EXCEL_FORMULA_PREFIX_RE.test(cleaned) ? `'${cleaned}` : cleaned;
+}
+
 function makeHeaderCell(label: string): CellObject {
   return {
-    value: label,
+    value: sanitizeXlsxCellText(label),
     type: String,
     fontWeight: 'bold',
     backgroundColor: '#F1F5F9',
@@ -178,7 +204,7 @@ function makeTextCell(
   style?: { readonly backgroundColor?: string; readonly textColor?: string; readonly bold?: boolean }
 ): CellObject {
   return {
-    value,
+    value: sanitizeXlsxCellText(value),
     type: String,
     alignVertical: 'top',
     wrap: true,

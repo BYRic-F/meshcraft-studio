@@ -151,7 +151,12 @@ export function applyAxisToggleToReviewState(params: {
  * dans `structuredAxis.groups` pour que `compileStructuredAxisRust` le compile.
  */
 export function addEntryTermToBlock(block: MappedBlock, rawTerm: string): MappedBlock {
-  const clean = rawTerm.trim().toLowerCase();
+  const clean = rawTerm
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/["“”«»[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
   if (!clean) return block;
 
   const alreadyInEntryTerms = block.entryTerms.some((t) => t.trim().toLowerCase() === clean);

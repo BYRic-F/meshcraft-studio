@@ -429,6 +429,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
 
   const methodsReportText = useMemo(() => {
     if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
+    const includedRecordKeys = articles
+      .filter((a) => a.status === 'included')
+      .map((a) => getArticleKey(a));
     return buildStep4MethodsReportText({
       pubmedQuery,
       derived,
@@ -441,11 +444,13 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       prosperoId,
       settings,
       mappedBlocks,
-      robEvaluations
+      robEvaluations,
+      includedRecordKeys
     });
   }, [
     wizardMode,
     step4Tab,
+    articles,
     pubmedQuery,
     derived,
     metrics,

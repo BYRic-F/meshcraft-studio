@@ -577,38 +577,55 @@ export function buildQuerySyntax(mappedBlocks: MappedBlock[], settings: Pipeline
       const textTag = mode === 'specific' && !isNotBlock ? '[Ti]' : '[TiAb]';
       const secondaryFieldTag = mode === 'specific' && !isNotBlock ? ':ti' : ':ti,ab,kw';
       const rawTerms = block.entryTerms && block.entryTerms.length > 0 ? block.entryTerms : [block.descriptor];
+      const safeDescriptorFallback = block.descriptor
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/["“”«»[\],]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       const validTerms = Array.from(new Set([block.descriptor.toLowerCase(), ...rawTerms.map((t) => t.toLowerCase())]))
-        .map((t) => t.replace(/["“”«»]/g, '').replace(/\[[^\]]+\]/g, '').trim())
+        .map((t) => t.replace(/\[[^\]]*\]/g, ' ').replace(/["“”«»[\]]/g, '').replace(/\s+/g, ' ').trim())
         .filter((t) => Boolean(t) && !t.includes(','));
       const termStrings = validTerms.slice(0, 60).map((term) => `"${term}"${textTag}`);
       const cleanTruncs = useTrunc
         ? (block.truncationTerms || [])
             .slice(0, 4)
-            .map((t) => t.replace(/["“”«»]/g, '').trim())
-            .filter(Boolean)
+            .map((t) =>
+              t
+                .replace(/\[[^\]]*\]/g, '')
+                .replace(/["“”«»[\]*]/g, '')
+                .trim()
+            )
+            .filter((stem) => /^[a-z]{5,}$/i.test(stem))
         : [];
-      const truncStrings = cleanTruncs.map((t) => (t.endsWith('*') ? `${t}${textTag}` : `${t}*${textTag}`));
+      const truncStrings = cleanTruncs.map((t) => `${t}*${textTag}`);
 
       const combined = [...termStrings, ...truncStrings];
-      pubmedBlock = combined.length > 1 ? `(${combined.join(' OR ')})` : combined[0] || `"${block.descriptor}"[TiAb]`;
+      pubmedBlock =
+        combined.length > 1
+          ? `(${combined.join(' OR ')})`
+          : combined[0] || `"${safeDescriptorFallback}"[TiAb]`;
 
       const embaseValidTerms = Array.from(
         new Set(validTerms.slice(0, 60).map((t) => sanitizeEmbaseLiteralRust(t)).filter(Boolean))
       );
       const embaseLexParts = [
         ...embaseValidTerms.map((t) => `${quoteEmbaseLiteralRust(t)}${secondaryFieldTag}`),
-        ...cleanTruncs.map((t) => (t.endsWith('*') ? `${t}${secondaryFieldTag}` : `${t}*${secondaryFieldTag}`))
+        ...cleanTruncs.map((t) => `${t}*${secondaryFieldTag}`)
       ];
       embaseBlock =
         embaseLexParts.length > 1
           ? `(${embaseLexParts.join(' OR ')})`
-          : embaseLexParts[0] || `${quoteEmbaseLiteralRust(sanitizeEmbaseLiteralRust(block.descriptor))}${secondaryFieldTag}`;
+          : embaseLexParts[0] ||
+            `${quoteEmbaseLiteralRust(sanitizeEmbaseLiteralRust(safeDescriptorFallback))}${secondaryFieldTag}`;
 
-      const cochraneLex = [...validTerms.slice(0, 60).map((t) => `"${t}"`), ...cleanTruncs];
+      const cochraneLex = [
+        ...validTerms.slice(0, 60).map((t) => `"${t}"`),
+        ...cleanTruncs.map((t) => `${t}*`)
+      ];
       cochraneBlock =
         cochraneLex.length > 1
           ? `(${cochraneLex.join(' OR ')})${secondaryFieldTag}`
-          : `${cochraneLex[0] || `"${block.descriptor}"`}${secondaryFieldTag}`;
+          : `${cochraneLex[0] || `"${safeDescriptorFallback}"`}${secondaryFieldTag}`;
     }
 
     if (isNotBlock) {
