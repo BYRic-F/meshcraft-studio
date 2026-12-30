@@ -10,6 +10,8 @@ export interface TranslationDictionary {
     readonly historyBtn: string;
     readonly settingsBtn: string;
     readonly languageMenuItem: string;
+    readonly videoTutorialMenuItem: string;
+    readonly videoTutorialDurationShort: string;
     readonly step1Short: string;
     readonly step2Short: string;
     readonly step3Short: string;
@@ -802,6 +804,50 @@ export interface TranslationDictionary {
     readonly loadError: string;
     readonly closeBtn: string;
   };
+  readonly videoTutorial: {
+    readonly modalTitle: string;
+    readonly modalSubtitle: string;
+    readonly iframeTitle: string;
+    readonly playAriaLabel: string;
+    readonly facadeTitle: string;
+    readonly facadeChapterPreview: string;
+    readonly privacyFacadeNote: string;
+    readonly activeChapterCaption: string;
+    readonly chaptersHeading: string;
+    readonly currentStepBadge: string;
+    readonly closeBtn: string;
+    readonly chapters: {
+      readonly presentation: string;
+      readonly step1: string;
+      readonly step2: string;
+      readonly step3: string;
+      readonly step4: string;
+      readonly reviews: string;
+      readonly account: string;
+    };
+  };
+  readonly onboarding: {
+    readonly stepperAriaLabel: string;
+    readonly stepCounterPrefix: string;
+    readonly step1Short: string;
+    readonly step2Short: string;
+    readonly step3Short: string;
+    readonly step1Title: string;
+    readonly step1Subtitle: string;
+    readonly step1ReturnHint: string;
+    readonly step1FooterHint: string;
+    readonly step2Title: string;
+    readonly step2Subtitle: string;
+    readonly step2ValidateBtn: string;
+    readonly step2AllValidatedHint: string;
+    readonly step3Title: string;
+    readonly step3Subtitle: string;
+    readonly step3InfoBanner: string;
+    readonly step3LinkedSubtitle: string;
+    readonly backBtn: string;
+    readonly nextBtn: string;
+    readonly finishBtn: string;
+  };
 }
 
 export const frDictionary: TranslationDictionary = {
@@ -811,6 +857,8 @@ export const frDictionary: TranslationDictionary = {
     historyBtn: 'Mes revues',
     settingsBtn: 'Paramètres & API',
     languageMenuItem: 'Langue',
+    videoTutorialMenuItem: 'Tutoriel vidéo',
+    videoTutorialDurationShort: '8 min',
     step1Short: 'Question & PICO',
     step2Short: 'MeSH & Équations',
     step3Short: 'Sélection & Rayyan',
@@ -1629,6 +1677,50 @@ export const frDictionary: TranslationDictionary = {
     noEmailLabel: 'Sans email (ORCID)',
     loadError: 'Impossible de charger la liste des utilisateurs.',
     closeBtn: 'Fermer'
+  },
+  videoTutorial: {
+    modalTitle: 'Tutoriel vidéo · MeSHcraft Studio',
+    modalSubtitle: 'Présentation complète du workflow de revue systématique en 4 étapes et des réglages du compte.',
+    iframeTitle: 'Démonstration vidéo de MeSHcraft Studio (YouTube sans cookie)',
+    playAriaLabel: 'Lancer le tutoriel vidéo MeSHcraft Studio',
+    facadeTitle: 'Démonstration complète de MeSHcraft Studio',
+    facadeChapterPreview: 'Chapitre sélectionné : {timecode} · {chapter}',
+    privacyFacadeNote: 'Cliquer sur Lecture charge le lecteur YouTube sans cookie (youtube-nocookie.com).',
+    activeChapterCaption: 'Chapitre sélectionné : {timecode} — {chapter}',
+    chaptersHeading: 'Chapitres de la vidéo',
+    currentStepBadge: 'Étape active',
+    closeBtn: 'Fermer',
+    chapters: {
+      presentation: 'Présentation',
+      step1: 'Étape 1 — Question clinique et cadrage PICO',
+      step2: 'Étape 2 — Équations MeSH et audit de syntaxe',
+      step3: 'Étape 3 — Sélection et import Rayyan',
+      step4: 'Étape 4 — Synthèse, évaluation des biais (RoB 2 / ROBINS-I) et chapitre Méthodes',
+      reviews: 'Mes revues, synchronisation et export JSON',
+      account: 'Paramètres du compte, clés API et comptes liés'
+    }
+  },
+  onboarding: {
+    stepperAriaLabel: 'Progression de la configuration initiale',
+    stepCounterPrefix: 'Étape {n}/3',
+    step1Short: 'Découverte',
+    step2Short: 'Clés API',
+    step3Short: 'Comptes liés',
+    step1Title: 'Bienvenue sur MeSHcraft Studio',
+    step1Subtitle: 'Découvrez le parcours en 4 étapes avant de configurer vos accès (facultatif).',
+    step1ReturnHint: 'Vous pourrez retrouver ce tutoriel à tout moment depuis le menu de votre compte (initiales en haut à droite → Tutoriel vidéo).',
+    step1FooterHint: 'Étape facultative : vous pouvez passer directement à la configuration des clés API.',
+    step2Title: 'Configuration des clés API',
+    step2Subtitle: 'Vos clés OpenAI, NCBI PubMed et HeTOP sont chiffrées côté serveur (AES-256-GCM) et jamais réexposées au navigateur.',
+    step2ValidateBtn: 'Valider mes 3 accès',
+    step2AllValidatedHint: '3/3 accès validés · vous pouvez passer à l\'étape suivante',
+    step3Title: 'Lier d\'autres comptes de connexion',
+    step3Subtitle: 'Ajoutez un fournisseur secondaire (Google, Microsoft ou ORCID) si vous souhaitez sécuriser votre accès.',
+    step3InfoBanner: 'Étape facultative : lier d\'autres comptes (Google, Microsoft, ORCID) vous permet de vous reconnecter ensuite indifféremment avec n\'importe lequel d\'entre eux.',
+    step3LinkedSubtitle: 'Vous pouvez lier un compte supplémentaire maintenant ou le faire plus tard depuis votre menu profil.',
+    backBtn: 'Retour',
+    nextBtn: 'Suivant',
+    finishBtn: 'Terminer et ouvrir l\'outil'
   }
 };
 
@@ -1639,6 +1731,8 @@ export const enDictionary: TranslationDictionary = {
     historyBtn: 'My reviews',
     settingsBtn: 'Settings & API',
     languageMenuItem: 'Language',
+    videoTutorialMenuItem: 'Video tutorial',
+    videoTutorialDurationShort: '8 min',
     step1Short: 'Clinical PICO',
     step2Short: 'MeSH & Queries',
     step3Short: 'Screening & Rayyan',
@@ -2457,6 +2551,50 @@ export const enDictionary: TranslationDictionary = {
     noEmailLabel: 'No email (ORCID)',
     loadError: 'Unable to load the user list.',
     closeBtn: 'Close'
+  },
+  videoTutorial: {
+    modalTitle: 'Video tutorial · MeSHcraft Studio',
+    modalSubtitle: 'Complete walkthrough of the 4-step systematic review workflow and account settings (French audio).',
+    iframeTitle: 'MeSHcraft Studio video walkthrough (privacy-enhanced YouTube)',
+    playAriaLabel: 'Play the MeSHcraft Studio video tutorial',
+    facadeTitle: 'MeSHcraft Studio full walkthrough',
+    facadeChapterPreview: 'Selected chapter: {timecode} · {chapter}',
+    privacyFacadeNote: 'Clicking Play loads the privacy-enhanced YouTube player (youtube-nocookie.com).',
+    activeChapterCaption: 'Selected chapter: {timecode} — {chapter}',
+    chaptersHeading: 'Video chapters',
+    currentStepBadge: 'Current step',
+    closeBtn: 'Close',
+    chapters: {
+      presentation: 'Overview',
+      step1: 'Step 1 — Clinical question and PICO framing',
+      step2: 'Step 2 — MeSH queries and syntax audit',
+      step3: 'Step 3 — Screening and Rayyan import',
+      step4: 'Step 4 — Synthesis, bias appraisal (RoB 2 / ROBINS-I) and Methods chapter',
+      reviews: 'My reviews, cloud sync and JSON export',
+      account: 'Account settings, API keys and linked accounts'
+    }
+  },
+  onboarding: {
+    stepperAriaLabel: 'Initial onboarding progress',
+    stepCounterPrefix: 'Step {n}/3',
+    step1Short: 'Overview',
+    step2Short: 'API keys',
+    step3Short: 'Linked accounts',
+    step1Title: 'Welcome to MeSHcraft Studio',
+    step1Subtitle: 'Preview the 4-step workflow before configuring your credentials (optional).',
+    step1ReturnHint: 'You can reopen this tutorial anytime from your account menu (initials in the top-right corner → Video tutorial).',
+    step1FooterHint: 'Optional step: you can proceed directly to API keys setup.',
+    step2Title: 'API keys setup',
+    step2Subtitle: 'Your OpenAI, NCBI PubMed, and HeTOP keys are encrypted server-side (AES-256-GCM) and never re-exposed to the browser.',
+    step2ValidateBtn: 'Validate my 3 credentials',
+    step2AllValidatedHint: '3/3 credentials validated · ready for the next step',
+    step3Title: 'Link additional sign-in accounts',
+    step3Subtitle: 'Optionally add a secondary provider (Google, Microsoft, or ORCID) to make future sign-ins more resilient.',
+    step3InfoBanner: 'Optional step: linking additional accounts (Google, Microsoft, ORCID) lets you sign back in later with any of them.',
+    step3LinkedSubtitle: 'You can link another provider now or manage linked accounts anytime from your profile menu.',
+    backBtn: 'Back',
+    nextBtn: 'Next',
+    finishBtn: 'Finish and open tool'
   }
 };
 

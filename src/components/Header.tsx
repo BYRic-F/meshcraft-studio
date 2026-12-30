@@ -11,7 +11,8 @@ import {
   CloudOff,
   RefreshCw,
   AlertTriangle,
-  Link2
+  Link2,
+  PlayCircle
 } from 'lucide-react';
 import { useTranslation, type LocaleCode } from '../i18n';
 import { canAccessWizardStep } from '../services/multiAgentWorkflow';
@@ -40,6 +41,7 @@ export interface HeaderProps {
   readonly adminPendingCount?: number;
   readonly onOpenAdminModal?: () => void;
   readonly onOpenAccountModal?: () => void;
+  readonly onOpenVideoTutorial?: () => void;
   readonly onLogout?: () => void;
   readonly onLocaleChange?: (nextLocale: LocaleCode) => void;
   readonly syncState?: CloudSyncState;
@@ -65,6 +67,7 @@ export default function Header({
   adminPendingCount = 0,
   onOpenAdminModal,
   onOpenAccountModal,
+  onOpenVideoTutorial,
   onLogout,
   onLocaleChange,
   syncState,
@@ -352,6 +355,25 @@ export default function Header({
                         {locale}
                       </span>
                     </button>
+
+                    {onOpenVideoTutorial && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          onOpenVideoTutorial();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <PlayCircle className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>{t.header.videoTutorialMenuItem}</span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-slate-600 text-[10px] font-semibold">
+                          {t.header.videoTutorialDurationShort}
+                        </span>
+                      </button>
+                    )}
 
                     {(onOpenAccountModal || onLogout) && (
                       <div className="my-1 border-t border-slate-100" />

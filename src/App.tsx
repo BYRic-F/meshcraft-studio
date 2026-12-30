@@ -5,7 +5,15 @@ import AgentStepper from './components/AgentStepper';
 import EquationOutput from './components/EquationOutput';
 import PrismaFlowchart from './components/PrismaFlowchart';
 import HistoryDrawer from './components/HistoryDrawer';
-import PrerequisitesModal from './components/PrerequisitesModal';
+import OnboardingModal from './components/OnboardingModal';
+import VideoTutorialModal from './components/VideoTutorialModal';
+import {
+  readOnboardingCompleted,
+  readOnboardingResumeStep,
+  readOnboardingVideoSeen,
+  resolveInitialOnboardingState,
+  type OnboardingStep
+} from './services/onboardingState';
 import AiSettingsModal from './components/AiSettingsModal';
 import AuthGate from './components/AuthGate';
 import AdminUsersModal from './components/AdminUsersModal';
@@ -304,7 +312,9 @@ function MeSHcraftStudioShell() {
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState<boolean>(false);
-  const [isPrerequisitesOpen, setIsPrerequisitesOpen] = useState<boolean>(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>(1);
+  const [isVideoTutorialOpen, setIsVideoTutorialOpen] = useState<boolean>(false);
   const [lastNoOpPatchFingerprint, setLastNoOpPatchFingerprint] = useState<string | null>(null);
   const [isHetopConnected, setIsHetopConnected] = useState<boolean>(() => isHetopConfigured());
   const effectiveIsHetopConnected = Boolean(secretsStatus?.hetop.configured ?? isHetopConnected);
@@ -1271,8 +1281,15 @@ function MeSHcraftStudioShell() {
       await Promise.resolve();
       if (!active) return;
       const cfg = getAiConfig();
+      const userId = user?.id ?? null;
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated,
+        videoSeen: readOnboardingVideoSeen(userId),
+        resumeStep: readOnboardingResumeStep(userId),
+        completed: readOnboardingCompleted(userId)
+      });
+
       if (allRequiredSecretsValidated) {
-        setIsPrerequisitesOpen(false);
         setAiStatus({
           online: true,
           provider: 'OpenAI',
@@ -1281,7 +1298,12 @@ function MeSHcraftStudioShell() {
           batchModel: resolveActiveModelForTask(cfg, 'batch'),
           message: 'OpenAI prêt.'
         });
-        if (linkCallbackNotice) {
+        if (decision.shouldOpen && decision.initialStep === 3) {
+          setOnboardingStep(3);
+          setIsOnboardingOpen(true);
+          return;
+        }
+        if (!isOnboardingOpen && linkCallbackNotice) {
           setIsAccountModalOpen(true);
         }
         return;
@@ -1297,8 +1319,9 @@ function MeSHcraftStudioShell() {
           ? 'OpenAI prêt.'
           : 'Configuration initiale requise.'
       });
-      if (!isAiSettingsOpen) {
-        setIsPrerequisitesOpen(true);
+      if (!isAiSettingsOpen && !isOnboardingOpen) {
+        setOnboardingStep(decision.initialStep);
+        setIsOnboardingOpen(true);
       }
     };
     void syncInitialSetupGate();
@@ -1307,10 +1330,12 @@ function MeSHcraftStudioShell() {
     };
   }, [
     isApprovedUser,
+    user?.id,
     serverSecretsLoaded,
     allRequiredSecretsValidated,
     isOpenAiServerValidated,
     isAiSettingsOpen,
+    isOnboardingOpen,
     linkCallbackNotice
   ]);
 
@@ -1787,8 +1812,12 @@ function MeSHcraftStudioShell() {
     <div className="min-h-screen flex flex-col font-sans bg-slate-50 text-slate-900">
       <Header
         onOpenHistory={() => setIsHistoryOpen(true)}
-        onOpenPrerequisites={() => setIsPrerequisitesOpen(true)}
+        onOpenPrerequisites={() => {
+          setOnboardingStep(2);
+          setIsOnboardingOpen(true);
+        }}
         onOpenAiSettings={() => setIsAiSettingsOpen(true)}
+        onOpenVideoTutorial={() => setIsVideoTutorialOpen(true)}
         isHetopConnected={effectiveIsHetopConnected}
         hasNcbiKey={Boolean(secretsStatus?.ncbi.configured ?? hasNcbiApiKey())}
         isAiOnline={aiStatus?.online ?? false}
@@ -1981,11 +2010,13 @@ function MeSHcraftStudioShell() {
         onExportReviewJson={handleExportSavedReviewJson}
       />
 
-      {isPrerequisitesOpen && (
-        <PrerequisitesModal
-          isOpen={isPrerequisitesOpen}
-          onSuccess={() => {
-            setIsPrerequisitesOpen(false);
+      {isOnboardingOpen && (
+        <OnboardingModal
+          isOpen={isOnboardingOpen}
+          step={onboardingStep}
+          onStepChange={setOnboardingStep}
+          allRequiredSecretsValidated={allRequiredSecretsValidated}
+          onKeysValidated={() => {
             setIsHetopConnected(true);
             const cfg = getAiConfig();
             setAiStatus({
@@ -1997,6 +2028,17 @@ function MeSHcraftStudioShell() {
               message: 'OpenAI prêt.'
             });
           }}
+          onComplete={() => {
+            setIsOnboardingOpen(false);
+          }}
+        />
+      )}
+
+      {isVideoTutorialOpen && (
+        <VideoTutorialModal
+          isOpen={isVideoTutorialOpen}
+          onClose={() => setIsVideoTutorialOpen(false)}
+          wizardStep={wizardStep}
         />
       )}
 

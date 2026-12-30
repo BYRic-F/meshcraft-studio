@@ -6,6 +6,7 @@ import {
   FileText,
   ExternalLink,
   RefreshCw,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   XCircle
@@ -35,6 +36,10 @@ import { useTranslation } from '../i18n';
 interface PrerequisitesModalProps {
   readonly isOpen: boolean;
   readonly onSuccess: () => void;
+  /** Mode intégré dans le wizard d'onboarding (étape 2/3) : conserve la validation sans fermer la modale et affiche Retour / Suivant. */
+  readonly embedded?: boolean;
+  readonly onBack?: () => void;
+  readonly onNextStep?: () => void;
 }
 
 function PrerequisiteFeedbackBox({
@@ -62,7 +67,13 @@ function PrerequisiteFeedbackBox({
   );
 }
 
-export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesModalProps) {
+export default function PrerequisitesModal({
+  isOpen,
+  onSuccess,
+  embedded = false,
+  onBack,
+  onNextStep
+}: PrerequisitesModalProps) {
   const { t } = useTranslation();
   const { secretsStatus, refreshSecretsStatus } = useAuth();
   const [apiKey, setApiKey] = useState<string>('');
@@ -307,26 +318,14 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
     hetopStatus?.ok === true ||
     (hetopStatus === null && !trimmedHetopUser && !trimmedHetopPass && isHetopConfiguredOnServer && isHetopValidatedOnServer);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50/95 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl overflow-hidden shadow-xl flex flex-col max-h-[92vh]">
-        {/* En-tête sobre thème clair */}
-        <div className="px-6 py-5 border-b border-slate-200 bg-slate-50/70 flex items-start gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shrink-0 shadow-2xs">
-            <Stethoscope className="w-5 h-5" />
-          </div>
-          <div className="space-y-1">
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-              {t.prerequisitesModal.title}
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {t.prerequisitesModal.subtitle}
-            </p>
-          </div>
-        </div>
+  const hasUnsavedKeyDraft = Boolean(
+    trimmedOpenAi || trimmedNcbi || trimmedHetopUser || trimmedHetopPass
+  );
+  const allThreeValidatedNow =
+    isOpenAiValidated && isNcbiValidated && isHetopValidated && !hasUnsavedKeyDraft;
 
-        {/* Corps : 3 blocs harmonisés (OpenAI, NCBI PubMed, HeTOP) */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs text-slate-700">
+  const bodyContent = (
+    <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs text-slate-700">
           {saveError && <PrerequisiteFeedbackBox ok={false} message={saveError} />}
           {validationSummaryError && (
             <PrerequisiteFeedbackBox ok={false} message={validationSummaryError} />
@@ -710,6 +709,100 @@ export default function PrerequisitesModal({ isOpen, onSuccess }: PrerequisitesM
             )}
           </div>
         </div>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {bodyContent}
+        <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            {onBack && (
+              <button
+                type="button"
+                disabled={isValidating}
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{t.onboarding.backBtn}</span>
+              </button>
+            )}
+            {allThreeValidatedNow ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>{t.onboarding.step2AllValidatedHint}</span>
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-500">
+                {canValidate
+                  ? t.prerequisitesModal.footerHintReady
+                  : t.prerequisitesModal.footerHintMissingAi}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!allThreeValidatedNow ? (
+              <button
+                type="button"
+                disabled={!canValidate || isValidating}
+                onClick={() => void handleValidateAndEnter()}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isValidating ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>
+                  {isValidating ? t.prerequisitesModal.validatingBtn : t.onboarding.step2ValidateBtn}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNextStep?.()}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm ring-2 ring-indigo-600/20 transition-colors cursor-pointer"
+              >
+                <span>{t.onboarding.nextBtn}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="prerequisites-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50/95 backdrop-blur-xs"
+    >
+      <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-2xl overflow-hidden shadow-xl flex flex-col max-h-[92vh]">
+        {/* En-tête sobre thème clair */}
+        <div className="px-6 py-5 border-b border-slate-200 bg-slate-50/70 flex items-start gap-3.5">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white shrink-0 shadow-2xs">
+            <Stethoscope className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h2
+              id="prerequisites-modal-title"
+              className="text-base sm:text-lg font-bold text-slate-900 tracking-tight"
+            >
+              {t.prerequisitesModal.title}
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {t.prerequisitesModal.subtitle}
+            </p>
+          </div>
+        </div>
+
+        {/* Corps : 3 blocs harmonisés (OpenAI, NCBI PubMed, HeTOP) */}
+        {bodyContent}
 
         {/* Pied de modale */}
         <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

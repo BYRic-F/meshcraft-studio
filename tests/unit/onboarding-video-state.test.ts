@@ -1,0 +1,144 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  ONBOARDING_RESUME_TTL_MS,
+  VIDEO_TUTORIAL_CHAPTERS,
+  buildYouTubeNoCookieEmbedUrl,
+  clearOnboardingResumeStep,
+  getChapterIndexForWizardStep,
+  markOnboardingCompleted,
+  markOnboardingVideoSeen,
+  readOnboardingCompleted,
+  readOnboardingResumeStep,
+  readOnboardingVideoSeen,
+  resolveInitialOnboardingState,
+  writeOnboardingResumeStep
+} from '../../src/services/onboardingState';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    }
+  };
+}
+
+describe('Onboarding 3 étapes & Tutoriel vidéo YouTube sans cookie', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  describe('1. Matrice de décision initiale (Cas A / B / C) & résilience OAuth', () => {
+    it('Cas B1 : clés non valides et vidéo non vue -> ouvre sur Étape 1/3', () => {
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated: false,
+        videoSeen: false,
+        resumeStep: null,
+        completed: false
+      });
+      expect(decision).toEqual({ shouldOpen: true, initialStep: 1 });
+    });
+
+    it('Cas B2 : clés non valides après passage étape 1 -> rouvre directement sur Étape 2/3', () => {
+      markOnboardingVideoSeen('user-1');
+      expect(readOnboardingVideoSeen('user-1')).toBe(true);
+      expect(readOnboardingVideoSeen('user-2')).toBe(false);
+
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated: false,
+        videoSeen: readOnboardingVideoSeen('user-1'),
+        resumeStep: null,
+        completed: false
+      });
+      expect(decision).toEqual({ shouldOpen: true, initialStep: 2 });
+    });
+
+    it('Cas A : retour de redirection OAuth avec resume_step=3 -> rouvre directement sur Étape 3/3', () => {
+      const now = 1_700_000_000_000;
+      writeOnboardingResumeStep(3, 'user-1', now);
+      expect(readOnboardingResumeStep('user-1', now + 60_000)).toBe(3);
+
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated: true,
+        videoSeen: true,
+        resumeStep: readOnboardingResumeStep('user-1', now + 60_000),
+        completed: readOnboardingCompleted('user-1')
+      });
+      expect(decision).toEqual({ shouldOpen: true, initialStep: 3 });
+
+      // Expiration automatique après 30 min (TTL)
+      expect(readOnboardingResumeStep('user-1', now + ONBOARDING_RESUME_TTL_MS + 1)).toBeNull();
+    });
+
+    it('Cas C : compte déjà configuré ou onboarding terminé -> ne rouvre pas le wizard', () => {
+      writeOnboardingResumeStep(3, 'user-1');
+      markOnboardingCompleted('user-1');
+
+      expect(readOnboardingCompleted('user-1')).toBe(true);
+      expect(readOnboardingResumeStep('user-1')).toBeNull();
+
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated: true,
+        videoSeen: readOnboardingVideoSeen('user-1'),
+        resumeStep: readOnboardingResumeStep('user-1'),
+        completed: readOnboardingCompleted('user-1')
+      });
+      expect(decision).toEqual({ shouldOpen: false, initialStep: 1 });
+
+      // Nettoyage manuel explicite de resumeStep
+      writeOnboardingResumeStep(3, 'user-2');
+      clearOnboardingResumeStep('user-2');
+      expect(readOnboardingResumeStep('user-2')).toBeNull();
+    });
+  });
+
+  describe('2. Chapitres vidéo & URL YouTube sans cookie', () => {
+    it('mappe exactement les 7 chapitres et contextualise wizardStep 1–4', () => {
+      expect(VIDEO_TUTORIAL_CHAPTERS).toHaveLength(7);
+      expect(VIDEO_TUTORIAL_CHAPTERS.map((c) => c.startSeconds)).toEqual([
+        0, 34, 92, 213, 329, 454, 468
+      ]);
+      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(1)].startSeconds).toBe(34);
+      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(2)].startSeconds).toBe(92);
+      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(3)].startSeconds).toBe(213);
+      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(4)].startSeconds).toBe(329);
+
+      expect(buildYouTubeNoCookieEmbedUrl(92)).toBe(
+        'https://www.youtube-nocookie.com/embed/o72DAvBTWrk?start=92&autoplay=1&rel=0'
+      );
+    });
+  });
+
+  describe('3. Garde-fou CSP & Referrer-Policy dans public/_headers', () => {
+    it('autorise strictement frame-src youtube-nocookie.com et Referrer-Policy strict-origin-when-cross-origin sans ouvrir img-src ni connect-src', () => {
+      const headersPath = path.resolve(process.cwd(), 'public', '_headers');
+      const content = fs.readFileSync(headersPath, 'utf8');
+      expect(content).toContain('frame-src https://www.youtube-nocookie.com');
+      expect(content).toContain('Referrer-Policy: strict-origin-when-cross-origin');
+      expect(content).toContain("img-src 'self' data: blob:;");
+      expect(content).not.toContain('i.ytimg.com');
+      expect(content).toContain("connect-src 'self';");
+    });
+  });
+});
