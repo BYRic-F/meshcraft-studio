@@ -22,6 +22,7 @@ import { useTranslation } from '../../i18n';
 export interface PharmaExpansionDrawerProps {
   readonly block: MappedBlock;
   readonly blockIdx: number;
+  readonly isBusy?: boolean;
   readonly pharmaMatches: readonly PharmaClassLookupResult[];
   readonly openPharmaDrawers: Readonly<Record<string, boolean>>;
   readonly setOpenPharmaDrawers: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
@@ -67,6 +68,7 @@ export interface PharmaExpansionDrawerProps {
 export function PharmaExpansionDrawer({
   block,
   blockIdx,
+  isBusy = false,
   pharmaMatches,
   openPharmaDrawers,
   setOpenPharmaDrawers,
@@ -208,7 +210,7 @@ export function PharmaExpansionDrawer({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={allSelectableSelected}
+                      disabled={allSelectableSelected || isBusy}
                       onClick={() =>
                         handleSelectAllPharmaClass(blockIdx, cls, showInternational)
                       }
@@ -218,7 +220,7 @@ export function PharmaExpansionDrawer({
                     </button>
                     <button
                       type="button"
-                      disabled={nothingSelected}
+                      disabled={nothingSelected || isBusy}
                       onClick={() => handleClearAllPharmaClass(blockIdx, cls)}
                       className="px-2 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:bg-slate-50 disabled:cursor-not-allowed"
                     >
@@ -237,6 +239,7 @@ export function PharmaExpansionDrawer({
                   <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-900 cursor-pointer select-none">
                     <input
                       type="checkbox"
+                      disabled={isBusy}
                       checked={showInternational}
                       onChange={(e) =>
                         setShowInternationalByDrawer((prev) => ({
@@ -244,7 +247,7 @@ export function PharmaExpansionDrawer({
                           [drawerKey]: e.target.checked
                         }))
                       }
-                      className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                      className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-50"
                     />
                     <span>
                       {t.step2.pharmaIncludeInternationalToggle.replace(
@@ -287,9 +290,10 @@ export function PharmaExpansionDrawer({
                       >
                         <input
                           type="checkbox"
+                          disabled={isBusy}
                           checked={checked}
                           onChange={() => handleTogglePharmaMolecule(blockIdx, cls, molIdx)}
-                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-50"
                         />
                         <span className="min-w-0 leading-tight">
                           <span className="font-mono font-medium break-words">{mol.inn}</span>
@@ -328,11 +332,12 @@ export function PharmaExpansionDrawer({
                         >
                           <input
                             type="checkbox"
+                            disabled={isBusy}
                             checked={checked}
                             onChange={() =>
                               handleToggleInternationalPharmaInn(blockIdx, cls, intlInn)
                             }
-                            className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                            className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer disabled:opacity-50"
                           />
                           <span className="min-w-0 leading-tight">
                             <span className="font-mono font-medium break-words">{intlInn}</span>
@@ -363,8 +368,9 @@ export function PharmaExpansionDrawer({
                         </span>
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => handleRemoveCustomPharmaInn(blockIdx, cls, customTerm)}
-                          className="text-indigo-400 hover:text-rose-600 cursor-pointer"
+                          className="text-indigo-400 hover:text-rose-600 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                         >
                           <X className="w-2.5 h-2.5" />
                         </button>
@@ -376,6 +382,7 @@ export function PharmaExpansionDrawer({
                 <div className="flex items-center gap-1.5 pt-0.5">
                   <input
                     type="text"
+                    disabled={isBusy}
                     value={customInnInputs[drawerKey] || ''}
                     onChange={(e) =>
                       setCustomInnInputs((prev) => ({
@@ -387,12 +394,13 @@ export function PharmaExpansionDrawer({
                       e.key === 'Enter' && handleAddCustomPharmaInn(blockIdx, cls)
                     }
                     placeholder={t.step2.pharmaCustomInputPlaceholder}
-                    className="flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-800 placeholder:font-sans placeholder:text-slate-400"
+                    className="flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-mono text-slate-800 placeholder:font-sans placeholder:text-slate-400 disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => handleAddCustomPharmaInn(blockIdx, cls)}
-                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[10px] font-semibold cursor-pointer shrink-0"
                   >
                     {t.step2.pharmaCustomAddBtn}
                   </button>

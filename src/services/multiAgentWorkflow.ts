@@ -37,6 +37,8 @@ export {
   computePicoGenerationFingerprint,
   hasMissingPubMedTitleSample,
   isPubMedCountStaleForResult,
+  shouldInvalidateScreeningForPubMedUpdate,
+  shouldResetScreeningAfterPatchCommit,
   canAccessWizardStep,
   isMappedBlockActive,
   resolveSessionLoadedQueryReset,

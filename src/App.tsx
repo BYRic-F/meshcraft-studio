@@ -38,6 +38,8 @@ import {
   computeRefinementStateFingerprint,
   hasMissingPubMedTitleSample,
   isPubMedCountStaleForResult,
+  shouldInvalidateScreeningForPubMedUpdate,
+  shouldResetScreeningAfterPatchCommit,
   canAccessWizardStep,
   resolveAllPharmaClassesByGroupIdFromBlocks,
   PicoInputs,
@@ -361,7 +363,16 @@ function MeSHcraftStudioShell() {
   );
 
   const isBusyStep2 = isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit;
-  const step2BusyRef = useRef<boolean>(false);
+  const step2LockEpochRef = useRef<number | null>(null);
+  const step2LockCounterRef = useRef<number>(0);
+
+  const confirmScreeningResetIfNeeded = (willReset: boolean): boolean => {
+    if (!willReset || screenedArticles.length === 0) return true;
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true;
+    return window.confirm(
+      t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
+    );
+  };
 
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState<boolean>(false);
@@ -397,8 +408,22 @@ function MeSHcraftStudioShell() {
     []
   );
 
-  const handleGenerate = async (customInputs?: unknown, customSettings?: unknown): Promise<boolean> => {
-    if (isBusyStep2) return false;
+  const handleGenerate = async (
+    customInputs?: unknown,
+    customSettings?: unknown,
+    options?: { readonly bypassBusyLock?: boolean; readonly skipScreeningConfirm?: boolean }
+  ): Promise<boolean> => {
+    const acquiredLock = !options?.bypassBusyLock;
+    if (acquiredLock && (step2LockEpochRef.current !== null || isBusyStep2)) return false;
+    if (!options?.skipScreeningConfirm && !confirmScreeningResetIfNeeded(true)) {
+      return false;
+    }
+
+    let myLockEpoch: number | null = null;
+    if (acquiredLock) {
+      myLockEpoch = ++step2LockCounterRef.current;
+      step2LockEpochRef.current = myLockEpoch;
+    }
     hasUserEditedRef.current = true;
     const epoch = ++pipelineEpochRef.current;
 
@@ -499,15 +524,20 @@ function MeSHcraftStudioShell() {
       if (pipelineEpochRef.current === epoch) {
         setIsGenerating(false);
       }
+      if (myLockEpoch !== null && step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
+      }
     }
   };
 
   const handlePreviewAuditRefinement = async (): Promise<AuditRefinementResult | null> => {
-    if (!resultData?.critiqueReport || isBusyStep2) return null;
+    if (!resultData?.critiqueReport || step2LockEpochRef.current !== null || isBusyStep2) return null;
     const currentFingerprint = computeRefinementStateFingerprint(resultData.pubmedQuery, settings);
     if (lastNoOpPatchFingerprint === currentFingerprint) {
       return null;
     }
+    const myLockEpoch = ++step2LockCounterRef.current;
+    step2LockEpochRef.current = myLockEpoch;
     const epoch = ++pipelineEpochRef.current;
     const currentReport = resultData.critiqueReport;
     setIsRefiningAudit(true);
@@ -586,12 +616,26 @@ function MeSHcraftStudioShell() {
       if (pipelineEpochRef.current === epoch) {
         setIsRefiningAudit(false);
       }
+      if (step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
+      }
     }
   };
 
   const handleCommitAuditRefinement = async (preview: AuditRefinementResult): Promise<boolean> => {
-    if (isBusyStep2) return false;
-    setErrorBanner(null);
+    if (step2LockEpochRef.current !== null || isBusyStep2) return false;
+    const isIncrementalPath = Boolean(
+      preview.patchProposal && resultData?.structuredAxes && resultData.structuredAxes.length > 0
+    );
+    const hasPlannedOps = !isIncrementalPath || (preview.patchPreview?.appliedOps.length ?? 1) > 0;
+    if (hasPlannedOps && !confirmScreeningResetIfNeeded(true)) {
+      return false;
+    }
+
+    const myLockEpoch = ++step2LockCounterRef.current;
+    step2LockEpochRef.current = myLockEpoch;
+    try {
+      setErrorBanner(null);
     const mergedQualifications = {
       ...(settings.qualifications || {}),
       ...(preview.qualifications || {})
@@ -705,6 +749,10 @@ function MeSHcraftStudioShell() {
               : {})
           }
         };
+        const shouldResetScreening = shouldResetScreeningAfterPatchCommit(
+          patchOutcome.postCommitSummary?.queryChanged,
+          patchOutcome.patchResult.appliedOps.length
+        );
         const nextNoOpFingerprint = resolvePostCommitNoOpFingerprint({
           queryChanged: patchOutcome.postCommitSummary?.queryChanged ?? true,
           nextPubmedQuery: patchOutcome.result.pubmedQuery,
@@ -716,12 +764,14 @@ function MeSHcraftStudioShell() {
         resultDataRef.current = patchOutcome.result;
         setResultData(patchOutcome.result);
         setIsAiAuditStale(false);
-        setScreenedArticles([]);
-        setRobEvaluations({});
-        setImportBatches([]);
-        setDeduplicationStats(undefined);
-        setHydratedQuery('');
-        setReviewSessionId(prev => prev + 1);
+        if (shouldResetScreening) {
+          setScreenedArticles([]);
+          setRobEvaluations({});
+          setImportBatches([]);
+          setDeduplicationStats(undefined);
+          setHydratedQuery('');
+          setReviewSessionId(prev => prev + 1);
+        }
         setCurrentStep(6);
         markNamedReviewDirty();
         persistImmediateDraft({
@@ -729,10 +779,14 @@ function MeSHcraftStudioShell() {
           settings: persistedSettings,
           wizardStep: 2,
           refinementCount: nextCount,
-          screenedArticles: [],
-          robEvaluations: {},
-          importBatches: [],
-          deduplicationStats: undefined
+          ...(shouldResetScreening
+            ? {
+                screenedArticles: [],
+                robEvaluations: {},
+                importBatches: [],
+                deduplicationStats: undefined
+              }
+            : {})
         });
         setStepLogs(prev => ({
           ...prev,
@@ -758,33 +812,46 @@ function MeSHcraftStudioShell() {
       }
     }
 
-    const succeeded = await handleGenerate(preview.refinedPico, newSettings);
+    const succeeded = await handleGenerate(preview.refinedPico, newSettings, {
+      bypassBusyLock: true,
+      skipScreeningConfirm: true
+    });
     if (!succeeded) {
       return false;
     }
     setSettings(newSettings);
     setRefinementCount(nextCount);
     return true;
+    } finally {
+      if (step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
+      }
+    }
   };
 
-  const handleUpdateSecondaryQuery = useCallback((target: 'embase' | 'cochrane', query: string) => {
-    hasUserEditedRef.current = true;
-    hasUnsavedReviewChangesRef.current = true;
-    setHasUnsavedReviewChanges(true);
-    setJustSavedStep2(false);
-    setResultData((prev) => {
-      if (!prev) return prev;
-      const updated =
-        target === 'embase'
-          ? { ...prev, embaseQuery: query }
-          : { ...prev, cochraneQuery: query };
-      resultDataRef.current = updated;
-      return updated;
-    });
-  }, []);
+  const handleUpdateSecondaryQuery = useCallback(
+    (target: 'embase' | 'cochrane', query: string) => {
+      if (step2LockEpochRef.current !== null || isBusyStep2) return;
+      hasUserEditedRef.current = true;
+      hasUnsavedReviewChangesRef.current = true;
+      setHasUnsavedReviewChanges(true);
+      setJustSavedStep2(false);
+      setResultData((prev) => {
+        if (!prev) return prev;
+        const updated =
+          target === 'embase'
+            ? { ...prev, embaseQuery: query }
+            : { ...prev, cochraneQuery: query };
+        resultDataRef.current = updated;
+        return updated;
+      });
+    },
+    [isBusyStep2]
+  );
 
   const handleToggleEmbaseExcludeConferenceAbstracts = useCallback(
     (exclude: boolean) => {
+      if (step2LockEpochRef.current !== null || isBusyStep2) return;
       hasUserEditedRef.current = true;
       hasUnsavedReviewChangesRef.current = true;
       setHasUnsavedReviewChanges(true);
@@ -810,7 +877,7 @@ function MeSHcraftStudioShell() {
         return updated;
       });
     },
-    [settings, resultData]
+    [isBusyStep2, settings, resultData]
   );
 
   const handleSyncBlocksAndQueries = useCallback(
@@ -821,6 +888,7 @@ function MeSHcraftStudioShell() {
       readonly cochraneQuery: string;
       readonly compiledInventory?: CompiledAxisInventory[];
     }) => {
+      if (step2LockEpochRef.current !== null || isBusyStep2) return;
       hasUserEditedRef.current = true;
       hasUnsavedReviewChangesRef.current = true;
       setHasUnsavedReviewChanges(true);
@@ -841,13 +909,13 @@ function MeSHcraftStudioShell() {
         return nextResult;
       });
     },
-    []
+    [isBusyStep2]
   );
 
   const handleToggleAxisActive = useCallback(
     (picoType: MappedBlock['picoType'], nextActive: boolean) => {
       const currentResult = resultDataRef.current ?? resultData;
-      if (!currentResult || isBusyStep2) return;
+      if (!currentResult || step2LockEpochRef.current !== null || isBusyStep2) return;
       const outcome = applyAxisToggleToReviewState({
         currentResult,
         picoInputs,
@@ -886,14 +954,16 @@ function MeSHcraftStudioShell() {
   ): Promise<{ readonly ok: true; readonly updatedResult: PipelineResultData } | { readonly ok: false }> => {
     const activeResultData = resultDataRef.current ?? resultData;
     const acquiredLock = !options?.bypassBusyLock;
-    if (!activeResultData || (acquiredLock && (step2BusyRef.current || isBusyStep2))) {
+    if (!activeResultData || (acquiredLock && (step2LockEpochRef.current !== null || isBusyStep2))) {
       return { ok: false };
     }
     const normalizedNewQuery = newQuery.trim();
     if (!normalizedNewQuery) return { ok: false };
 
+    let myLockEpoch: number | null = null;
     if (acquiredLock) {
-      step2BusyRef.current = true;
+      myLockEpoch = ++step2LockCounterRef.current;
+      step2LockEpochRef.current = myLockEpoch;
     }
     try {
       const lastCounted = (activeResultData.lastCountedPubMedQuery || '').trim();
@@ -929,19 +999,13 @@ function MeSHcraftStudioShell() {
 
       const willInvalidateScreening =
         screenedArticles.length > 0 &&
-        (lastCounted !== normalizedNewQuery ||
-          (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery));
-      if (
-        willInvalidateScreening &&
-        typeof window !== 'undefined' &&
-        typeof window.confirm === 'function'
-      ) {
-        const confirmed = window.confirm(
-          t.step2.confirmRecalculateResetScreening.replace('{count}', String(screenedArticles.length))
-        );
-        if (!confirmed) {
-          return { ok: false };
-        }
+        shouldInvalidateScreeningForPubMedUpdate({
+          lastCountedQuery: lastCounted,
+          hydratedQuery,
+          normalizedNewQuery
+        });
+      if (!confirmScreeningResetIfNeeded(willInvalidateScreening)) {
+        return { ok: false };
       }
 
       const epoch = ++pipelineEpochRef.current;
@@ -1055,9 +1119,11 @@ function MeSHcraftStudioShell() {
 
         if (pipelineEpochRef.current !== epoch) return { ok: false };
         const queryChangedFromLastCount = lastCounted !== normalizedNewQuery;
-        const screeningInvalidated =
-          queryChangedFromLastCount ||
-          (hydratedQuery.trim().length > 0 && hydratedQuery.trim() !== normalizedNewQuery);
+        const screeningInvalidated = shouldInvalidateScreeningForPubMedUpdate({
+          lastCountedQuery: lastCounted,
+          hydratedQuery,
+          normalizedNewQuery
+        });
         hasUserEditedRef.current = true;
         hasUnsavedReviewChangesRef.current = true;
         setHasUnsavedReviewChanges(true);
@@ -1110,8 +1176,8 @@ function MeSHcraftStudioShell() {
         }
       }
     } finally {
-      if (acquiredLock) {
-        step2BusyRef.current = false;
+      if (myLockEpoch !== null && step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
       }
     }
   };
@@ -1123,10 +1189,17 @@ function MeSHcraftStudioShell() {
     const initialResultData = overrideResult ?? resultDataRef.current ?? resultData;
     const acquiredLock = !options?.bypassBusyLock;
     if (!initialResultData || isPicoStale) return;
-    if (acquiredLock && (step2BusyRef.current || (!overrideResult && isBusyStep2))) return;
+    if (
+      acquiredLock &&
+      (step2LockEpochRef.current !== null || (!overrideResult && isBusyStep2))
+    ) {
+      return;
+    }
 
+    let myLockEpoch: number | null = null;
     if (acquiredLock) {
-      step2BusyRef.current = true;
+      myLockEpoch = ++step2LockCounterRef.current;
+      step2LockEpochRef.current = myLockEpoch;
     }
     try {
       const wasAuditStaleBeforeManualRun =
@@ -1302,8 +1375,8 @@ function MeSHcraftStudioShell() {
         }
       }
     } finally {
-      if (acquiredLock) {
-        step2BusyRef.current = false;
+      if (myLockEpoch !== null && step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
       }
     }
   };
@@ -1319,8 +1392,11 @@ function MeSHcraftStudioShell() {
   ): Promise<void> => {
     const current = resultDataRef.current ?? resultData;
     const targetQuery = (newQuery ?? current?.pubmedQuery ?? '').trim();
-    if (!current || !targetQuery || step2BusyRef.current || isBusyStep2 || isPicoStale) return;
-    step2BusyRef.current = true;
+    if (!current || !targetQuery || step2LockEpochRef.current !== null || isBusyStep2 || isPicoStale) {
+      return;
+    }
+    const myLockEpoch = ++step2LockCounterRef.current;
+    step2LockEpochRef.current = myLockEpoch;
     try {
       const res = await handleUpdatePubMedQuery(targetQuery, syncPayload, {
         preserveQualitativeAudit: true,
@@ -1329,7 +1405,9 @@ function MeSHcraftStudioShell() {
       if (!res.ok) return;
       await handleRunManualAiAudit(res.updatedResult, { bypassBusyLock: true });
     } finally {
-      step2BusyRef.current = false;
+      if (step2LockEpochRef.current === myLockEpoch) {
+        step2LockEpochRef.current = null;
+      }
     }
   };
 
@@ -1467,6 +1545,7 @@ function MeSHcraftStudioShell() {
     ) => {
       pipelineEpochRef.current += 1;
       reviewContextEpochRef.current += 1;
+      step2LockEpochRef.current = null;
       if (isNamedReview) {
         hasUserEditedRef.current = true;
       }
@@ -2042,6 +2121,7 @@ function MeSHcraftStudioShell() {
   const handleStartNewReview = async (): Promise<void> => {
     pipelineEpochRef.current += 1;
     reviewContextEpochRef.current += 1;
+    step2LockEpochRef.current = null;
     hasUserEditedRef.current = true;
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
@@ -2280,7 +2360,10 @@ function MeSHcraftStudioShell() {
               isPatchStabilized={isPatchStabilized}
               refinementCount={refinementCount}
               onUpdatePubMedQuery={async (q, syncPayload) => {
-                await handleUpdatePubMedQuery(q, syncPayload, { preserveQualitativeAudit: true });
+                const res = await handleUpdatePubMedQuery(q, syncPayload, {
+                  preserveQualitativeAudit: true
+                });
+                return res.ok;
               }}
               onRefreshPubMedAndAudit={async (q, syncPayload) => {
                 await handleRefreshPubMedAndAudit(q, syncPayload);
@@ -2289,6 +2372,7 @@ function MeSHcraftStudioShell() {
               onToggleEmbaseExcludeConferenceAbstracts={handleToggleEmbaseExcludeConferenceAbstracts}
               onSyncBlocksAndQueries={handleSyncBlocksAndQueries}
               onToggleAxisActive={handleToggleAxisActive}
+              isGenerating={isGenerating}
               isUpdatingQuery={isUpdatingQuery}
               isPubMedCountStale={isPubMedCountStale}
               onRunAiAudit={() => { void handleRunManualAiAudit(); }}

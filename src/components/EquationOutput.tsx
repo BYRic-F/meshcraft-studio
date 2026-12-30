@@ -112,7 +112,7 @@ export interface EquationOutputProps {
   readonly isRefiningAudit?: boolean;
   readonly isPatchStabilized?: boolean;
   readonly refinementCount?: number;
-  readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<void>;
+  readonly onUpdatePubMedQuery?: (newQuery: string, syncPayload?: QuerySyncPayload) => Promise<boolean | void>;
   readonly onRefreshPubMedAndAudit?: (newQuery?: string, syncPayload?: QuerySyncPayload) => Promise<void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
   readonly onToggleEmbaseExcludeConferenceAbstracts?: (exclude: boolean) => void;
@@ -124,6 +124,7 @@ export interface EquationOutputProps {
     readonly compiledInventory?: CompiledAxisInventory[];
   }) => void;
   readonly onToggleAxisActive?: (picoType: MappedBlock['picoType'], nextActive: boolean) => void;
+  readonly isGenerating?: boolean;
   readonly isUpdatingQuery?: boolean;
   readonly isPubMedCountStale?: boolean;
   readonly onRunAiAudit?: () => void | Promise<void>;
@@ -154,6 +155,7 @@ export default function EquationOutput({
   onToggleEmbaseExcludeConferenceAbstracts,
   onSyncBlocksAndQueries,
   onToggleAxisActive,
+  isGenerating = false,
   isUpdatingQuery,
   isPubMedCountStale,
   onRunAiAudit,
@@ -263,6 +265,10 @@ export default function EquationOutput({
   const critiqueSuggestedRemovableProp = resultData?.critiqueReport?.suggestedRemovableConcepts;
   const critiqueSuggestedAxesToTestProp = resultData?.critiqueReport?.suggestedAxesToTest;
 
+  const isStep2Busy = Boolean(
+    isGenerating || isUpdatingQuery || isRefiningAudit || isRunningAiAudit
+  );
+
   const mutations = useEquationMutations({
     t,
     resultData,
@@ -299,6 +305,10 @@ export default function EquationOutput({
     activeIBlock,
     critiqueSuggestedPharmaHintsProp,
     isRefiningAudit,
+    isStep2Busy,
+    customPubMedQuery,
+    customEmbaseQuery,
+    customCochraneQuery,
     onPreviewAuditRefinement,
     onCommitAuditRefinement,
     onUpdatePubMedQuery,
@@ -557,8 +567,10 @@ export default function EquationOutput({
         <MeshAxesColumn
           editableBlocks={editableBlocks}
           activePositiveBlockCount={activePositiveBlockCount}
+          isGenerating={isGenerating}
           isUpdatingQuery={isUpdatingQuery}
           isRefiningAudit={isRefiningAudit}
+          isRunningAiAudit={isRunningAiAudit}
           blockRefs={blockRefs}
           pharmaSearchInputRefs={pharmaSearchInputRefs}
           openQualifierPickerKey={openQualifierPickerKey}
@@ -696,7 +708,7 @@ export default function EquationOutput({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                    disabled={isStep2Busy}
                     onClick={mutations.handleResetQueryFromBlocks}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
                   >
@@ -708,7 +720,9 @@ export default function EquationOutput({
               <textarea
                 rows={Math.max(8, Math.min(24, currentQueryText.split('\n').length + 3))}
                 value={currentQueryText}
+                disabled={isStep2Busy}
                 onChange={e => {
+                  if (isStep2Busy) return;
                   const nextVal = e.target.value;
                   if (activeDbTab === 'pubmed') {
                     setCustomPubMedQuery(nextVal);
@@ -727,7 +741,7 @@ export default function EquationOutput({
                     onUpdateSecondaryQuery?.('cochrane', nextVal);
                   }
                 }}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
 
@@ -756,7 +770,7 @@ export default function EquationOutput({
                     <input
                       type="checkbox"
                       checked={Boolean(settings?.excludeEmbaseConferenceAbstracts)}
-                      disabled={isManualEmbaseDivergent}
+                      disabled={isManualEmbaseDivergent || isStep2Busy}
                       onChange={(e) => onToggleEmbaseExcludeConferenceAbstracts(e.target.checked)}
                       className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                     />
@@ -765,11 +779,13 @@ export default function EquationOutput({
                   {isManualEmbaseDivergent && (
                     <button
                       type="button"
+                      disabled={isStep2Busy}
                       onClick={() => {
+                        if (isStep2Busy) return;
                         setCustomEmbaseQuery(compiledFromBlocks.embaseQuery);
                         onUpdateSecondaryQuery?.('embase', compiledFromBlocks.embaseQuery);
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
                     >
                       <RefreshCw className="w-3 h-3" />
                       <span>{t.step2.embaseResetManualEditBtn}</span>
@@ -845,10 +861,7 @@ export default function EquationOutput({
                     <button
                       type="button"
                       disabled={Boolean(
-                        customPubMedQuery.trim().length === 0 ||
-                          isRunningAiAudit ||
-                          isUpdatingQuery ||
-                          isRefiningAudit
+                        customPubMedQuery.trim().length === 0 || isStep2Busy
                       )}
                       onClick={() => {
                         const syncPayload: QuerySyncPayload = {
@@ -879,7 +892,7 @@ export default function EquationOutput({
                   ) : refinementCta.state === 're_audit' && onRunAiAudit ? (
                     <button
                       type="button"
-                      disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                      disabled={isStep2Busy}
                       onClick={() => void onRunAiAudit()}
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                     >
@@ -905,7 +918,7 @@ export default function EquationOutput({
                     onPreviewAuditRefinement && (
                       <button
                         type="button"
-                        disabled={Boolean(isRefiningAudit || isUpdatingQuery)}
+                        disabled={isStep2Busy}
                         onClick={() => void mutations.handleRefineFromAudit()}
                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                       >
@@ -924,10 +937,7 @@ export default function EquationOutput({
                   <button
                     type="button"
                     disabled={Boolean(
-                      customPubMedQuery.trim().length === 0 ||
-                        isUpdatingQuery ||
-                        isRefiningAudit ||
-                        isRunningAiAudit
+                      customPubMedQuery.trim().length === 0 || isStep2Busy
                     )}
                     onClick={() => {
                       void onUpdatePubMedQuery(customPubMedQuery, {
@@ -954,6 +964,7 @@ export default function EquationOutput({
                 picoInputs={picoInputs}
                 settings={settings}
                 isRefiningAudit={isRefiningAudit}
+                isBusy={isStep2Busy}
                 onCancel={() => setPendingRefinement(null)}
                 onConfirm={mutations.handleConfirmRefinement}
               />
@@ -965,6 +976,7 @@ export default function EquationOutput({
             <PressAuditPanel
               critiqueReport={resultData.critiqueReport}
               isAiAuditStale={isAiAuditStale}
+              isGenerating={isGenerating}
               isRunningAiAudit={isRunningAiAudit}
               isUpdatingQuery={isUpdatingQuery}
               isRefiningAudit={isRefiningAudit}
@@ -1096,9 +1108,7 @@ export default function EquationOutput({
               disabled={Boolean(
                 effectiveIsPubMedCountStale ||
                   isPubMedQueryModified ||
-                  isUpdatingQuery ||
-                  isRefiningAudit ||
-                  isRunningAiAudit
+                  isStep2Busy
               )}
               title={
                 effectiveIsPubMedCountStale || isPubMedQueryModified

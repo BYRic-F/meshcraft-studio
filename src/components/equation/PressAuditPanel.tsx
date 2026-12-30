@@ -24,6 +24,7 @@ import type { EquationCritiqueReportInput } from './equationHelpers';
 export interface PressAuditPanelProps {
   readonly critiqueReport: EquationCritiqueReportInput;
   readonly isAiAuditStale: boolean;
+  readonly isGenerating?: boolean;
   readonly isRunningAiAudit: boolean;
   readonly isUpdatingQuery?: boolean;
   readonly isRefiningAudit?: boolean;
@@ -49,6 +50,7 @@ export interface PressAuditPanelProps {
 export function PressAuditPanel({
   critiqueReport,
   isAiAuditStale,
+  isGenerating = false,
   isRunningAiAudit,
   isUpdatingQuery,
   isRefiningAudit,
@@ -71,6 +73,7 @@ export function PressAuditPanel({
   handleToggleAxisActive
 }: PressAuditPanelProps) {
   const { t } = useTranslation();
+  const isBusy = Boolean(isGenerating || isRunningAiAudit || isUpdatingQuery || isRefiningAudit);
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
@@ -152,7 +155,7 @@ export function PressAuditPanel({
               refinementCta.state !== 're_audit' && (
                 <button
                   type="button"
-                  disabled={Boolean(isRunningAiAudit || isUpdatingQuery || isRefiningAudit)}
+                  disabled={isBusy}
                   onClick={() => void onRunAiAudit()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 disabled:opacity-60 text-indigo-700 text-[11px] font-semibold transition-colors cursor-pointer"
                 >
@@ -206,7 +209,7 @@ export function PressAuditPanel({
                       <button
                         key={`suggested-pharma-${cls.meshUi}`}
                         type="button"
-                        disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                        disabled={isBusy}
                         onClick={() => handleSelectPharmaClassToAdd(activeIBlockIdx, cls)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-semibold transition-colors cursor-pointer shadow-2xs"
                       >
@@ -223,7 +226,7 @@ export function PressAuditPanel({
                     <button
                       key={`removable-${item.axis}-${item.meshId || item.descriptor}`}
                       type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit || isRunningAiAudit)}
+                      disabled={isBusy}
                       onClick={() => handleRemoveDescriptor(item.blockIdx, item.descriptorItem)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-60 border border-rose-300 text-rose-900 text-[11px] font-semibold transition-colors cursor-pointer"
                     >
@@ -239,7 +242,7 @@ export function PressAuditPanel({
                   {showAddPharmaClassShortcut && (
                     <button
                       type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                      disabled={isBusy}
                       onClick={handleOpenPharmaClassPickerFromEditorial}
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg disabled:opacity-60 text-[11px] font-semibold transition-colors cursor-pointer ${
                         effectiveVerifiedPharmaSuggestions.length > 0
@@ -255,7 +258,7 @@ export function PressAuditPanel({
                   {showDisableOutcomeShortcut && (
                     <button
                       type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                      disabled={isBusy}
                       onClick={() => handleToggleAxisActive('O', false)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
                     >
@@ -266,7 +269,7 @@ export function PressAuditPanel({
                   {showDisableComparatorShortcut && (
                     <button
                       type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                      disabled={isBusy}
                       onClick={() => handleToggleAxisActive('C', false)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200/80 disabled:opacity-60 border border-amber-300 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
                     >
@@ -277,7 +280,7 @@ export function PressAuditPanel({
                   {onBackToStep1 && (
                     <button
                       type="button"
-                      disabled={Boolean(isUpdatingQuery || isRefiningAudit)}
+                      disabled={isBusy}
                       onClick={onBackToStep1}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 disabled:opacity-60 border border-amber-300/80 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer"
                     >

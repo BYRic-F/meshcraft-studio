@@ -237,13 +237,50 @@ export function isPubMedCountStaleForResult(
     | null
     | undefined
 ): boolean {
-  const currentQuery = (resultData?.pubmedQuery || '').trim();
-  if (!currentQuery) return false;
-  if (hasMissingPubMedTitleSample(resultData?.liveResult)) {
+  if (!resultData) return false;
+  const currentQuery = (resultData.pubmedQuery || '').trim();
+  if (!currentQuery) return true;
+  if (hasMissingPubMedTitleSample(resultData.liveResult)) {
     return true;
   }
-  const countedQuery = (resultData?.lastCountedPubMedQuery || '').trim();
+  const countedQuery = (resultData.lastCountedPubMedQuery || '').trim();
   return currentQuery !== countedQuery;
+}
+
+/**
+ * Détermine si un recalcul PubMed sur `normalizedNewQuery` invalide le corpus déjà chargé
+ * en Étape 3. Préserve intégralement le corpus/RoB sur un aller-retour `Q1 -> Q2 -> Q1`
+ * lorsque `hydratedQuery` correspond toujours exactement à `normalizedNewQuery`.
+ */
+export function shouldInvalidateScreeningForPubMedUpdate(params: {
+  readonly lastCountedQuery: string;
+  readonly hydratedQuery: string;
+  readonly normalizedNewQuery: string;
+}): boolean {
+  const trimmedHydrated = params.hydratedQuery.trim();
+  const trimmedNew = params.normalizedNewQuery.trim();
+  if (trimmedHydrated.length > 0 && trimmedHydrated === trimmedNew) {
+    return false;
+  }
+  return (
+    params.lastCountedQuery.trim() !== trimmedNew ||
+    (trimmedHydrated.length > 0 && trimmedHydrated !== trimmedNew)
+  );
+}
+
+/**
+ * Détermine si un commit d'affinage AST doit réinitialiser le corpus/RoB Étapes 3–4.
+ * Un patch sans opération appliquée (`appliedOpsCount === 0`) ou sans changement effectif
+ * de l'équation compilée (`queryChanged === false`) ne vide pas le corpus.
+ */
+export function shouldResetScreeningAfterPatchCommit(
+  queryChanged?: boolean,
+  appliedOpsCount?: number
+): boolean {
+  if (appliedOpsCount !== undefined && appliedOpsCount <= 0) {
+    return false;
+  }
+  return queryChanged !== false;
 }
 
 export interface WizardStepAccessState {

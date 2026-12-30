@@ -12,6 +12,7 @@ export interface RefinementPreviewPanelProps {
   readonly picoInputs?: PicoInputs;
   readonly settings?: PipelineSettings;
   readonly isRefiningAudit?: boolean;
+  readonly isBusy?: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => Promise<void>;
 }
@@ -22,6 +23,7 @@ export function RefinementPreviewPanel({
   picoInputs,
   settings,
   isRefiningAudit,
+  isBusy = false,
   onCancel,
   onConfirm
 }: RefinementPreviewPanelProps) {
@@ -421,7 +423,7 @@ export function RefinementPreviewPanel({
             </button>
             <button
               type="button"
-              disabled={isRefiningAudit}
+              disabled={Boolean(isRefiningAudit || isBusy)}
               onClick={() => void onConfirm()}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
             >

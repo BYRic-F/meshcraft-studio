@@ -100,7 +100,7 @@ export interface UseEquationMutationsParams {
   readonly onUpdatePubMedQuery?: (
     newQuery: string,
     syncPayload?: EquationQuerySyncPayload
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   readonly onUpdateSecondaryQuery?: (target: 'embase' | 'cochrane', query: string) => void;
   readonly onSyncBlocksAndQueries?: (payload: {
     readonly mappedBlocks: MappedBlock[];
@@ -110,6 +110,105 @@ export interface UseEquationMutationsParams {
     readonly compiledInventory?: CompiledAxisInventory[];
   }) => void;
   readonly onToggleAxisActive?: (picoType: MappedBlock['picoType'], nextActive: boolean) => void;
+  readonly isStep2Busy?: boolean;
+  readonly customPubMedQuery: string;
+  readonly customEmbaseQuery: string;
+  readonly customCochraneQuery: string;
+}
+
+export interface DemographicToggleSnapshot {
+  readonly blocks: MappedBlock[];
+  readonly pubmedQuery: string;
+  readonly embaseQuery: string;
+  readonly cochraneQuery: string;
+}
+
+export async function executeDemographicExclusionToggle(params: {
+  readonly blockIdx: number;
+  readonly snapshot: DemographicToggleSnapshot;
+  readonly settings?: PipelineSettings;
+  readonly applyState: (next: DemographicToggleSnapshot) => void;
+  readonly onUpdatePubMedQuery?: (
+    newQuery: string,
+    syncPayload?: EquationQuerySyncPayload
+  ) => Promise<boolean | void>;
+}): Promise<boolean> {
+  const { blockIdx, snapshot, settings, applyState, onUpdatePubMedQuery } = params;
+  const updatedBlocks = snapshot.blocks.map((b, idx) => {
+    if (idx !== blockIdx || !b.structuredAxis) return b;
+    const demoGroups = b.structuredAxis.groups.filter(
+      (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+    );
+    if (demoGroups.length === 0) return b;
+    const currentlyDeferred = demoGroups.some((g) => g.excludedByCochraneDefault === true);
+    const nextExcluded = !currentlyDeferred;
+    const nextGroups = b.structuredAxis.groups.map((g) =>
+      g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
+        ? { ...g, excludedByCochraneDefault: nextExcluded }
+        : g
+    );
+
+    const demoDescriptorNames = new Set(demoGroups.flatMap((g) => g.meshDescriptors));
+    let nextDescriptors = [...(b.descriptors || [])];
+    if (!nextExcluded && b.descriptorMetadata) {
+      const metadataSource = b.descriptorMetadata;
+      for (const descName of demoDescriptorNames) {
+        const meta =
+          metadataSource instanceof Map
+            ? metadataSource.get(descName)
+            : (metadataSource as Readonly<Record<string, MeshDescriptorItem>>)[descName];
+        if (
+          meta &&
+          !nextDescriptors.some((d) => d.descriptor.toLowerCase() === meta.descriptor.toLowerCase())
+        ) {
+          nextDescriptors.push(meta);
+        }
+      }
+    } else if (nextExcluded) {
+      nextDescriptors = nextDescriptors.filter((d) => !demoDescriptorNames.has(d.descriptor));
+    }
+
+    return {
+      ...b,
+      descriptors: nextDescriptors,
+      structuredAxis: {
+        ...b.structuredAxis,
+        groups: nextGroups
+      }
+    };
+  });
+
+  const effectiveSettings = buildEffectivePipelineSettings(settings);
+  const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
+  applyState({
+    blocks: updatedBlocks,
+    pubmedQuery: rebuilt.pubmedQuery,
+    embaseQuery: rebuilt.embaseQuery,
+    cochraneQuery: rebuilt.cochraneQuery
+  });
+
+  let updatedOk = true;
+  if (onUpdatePubMedQuery) {
+    try {
+      const outcome = await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
+        mappedBlocks: updatedBlocks,
+        embaseQuery: rebuilt.embaseQuery,
+        cochraneQuery: rebuilt.cochraneQuery,
+        compiledInventory: rebuilt.compiledInventory
+      });
+      if (outcome === false) {
+        updatedOk = false;
+      }
+    } catch {
+      updatedOk = false;
+    }
+  }
+
+  if (!updatedOk) {
+    applyState(snapshot);
+    return false;
+  }
+  return true;
 }
 
 export interface EquationMutationsResult {
@@ -215,7 +314,11 @@ export function useEquationMutations(
     onUpdatePubMedQuery,
     onUpdateSecondaryQuery,
     onSyncBlocksAndQueries,
-    onToggleAxisActive
+    onToggleAxisActive,
+    isStep2Busy = false,
+    customPubMedQuery,
+    customEmbaseQuery,
+    customCochraneQuery
   } = params;
 
   // Chargement paresseux des classes pharmacologiques (MeSH Dxxxxxx + clés secondaires ATC4 + super-classes > 35 DCI)
@@ -282,6 +385,7 @@ export function useEquationMutations(
   };
 
   const commitLocalBlockMutation = (updatedBlocks: MappedBlock[]) => {
+    if (isStep2Busy) return;
     setStatusBanner(null);
     setEditableBlocks(updatedBlocks);
     const rebuilt = recompileBlockMutation(updatedBlocks, settings);
@@ -303,6 +407,7 @@ export function useEquationMutations(
   };
 
   const toggleDescriptorOption = (blockIdx: number, descIdx: number, field: 'noExp' | 'isMajor') => {
+    if (isStep2Busy) return;
     const updatedBlocks = editableBlocks.map((b, idx) =>
       idx === blockIdx ? toggleDescriptorOptionOnBlock(b, descIdx, field) : b
     );
@@ -310,6 +415,7 @@ export function useEquationMutations(
   };
 
   const handleRemoveDescriptor = (blockIdx: number, desc: MeshDescriptorItem) => {
+    if (isStep2Busy) return;
     const block = editableBlocks[blockIdx];
     if (!block) return;
     const result = removeDescriptorOrGroupFromBlock(block, desc.meshId || desc.descriptor);
@@ -324,6 +430,7 @@ export function useEquationMutations(
     desc: MeshDescriptorItem,
     qualifier: string
   ) => {
+    if (isStep2Busy) return;
     const updatedBlocks = editableBlocks.map((b, idx) =>
       idx === blockIdx
         ? toggleDescriptorQualifierOnBlock(b, desc.meshId || desc.descriptor, qualifier)
@@ -333,6 +440,7 @@ export function useEquationMutations(
   };
 
   const handleTogglePharmaClassPicker = (blockIdx: number) => {
+    if (isStep2Busy) return;
     const nextOpen = !openPharmaClassPickerByBlock[blockIdx];
     setOpenPharmaClassPickerByBlock((prev) => ({ ...prev, [blockIdx]: nextOpen }));
     if (nextOpen) {
@@ -343,6 +451,7 @@ export function useEquationMutations(
   };
 
   const handlePharmaClassSearchChange = (blockIdx: number, query: string) => {
+    if (isStep2Busy) return;
     setPharmaClassQueryByBlock((prev) => ({ ...prev, [blockIdx]: query }));
     const nextSeq = (pharmaSearchSeqRef.current[blockIdx] || 0) + 1;
     pharmaSearchSeqRef.current[blockIdx] = nextSeq;
@@ -358,6 +467,7 @@ export function useEquationMutations(
   };
 
   const handleSelectPharmaClassToAdd = (blockIdx: number, cls: PharmaClassLookupResult) => {
+    if (isStep2Busy) return;
     const block = editableBlocks[blockIdx];
     if (!block) return;
     const genericIds = getGenericPlaceholderDescriptorIds(block);
@@ -378,6 +488,7 @@ export function useEquationMutations(
   };
 
   const handleOpenPharmaClassPickerFromEditorial = () => {
+    if (isStep2Busy) return;
     const targetIdx = editableBlocks.findIndex(
       (b) => b.picoType === 'I' && isMappedBlockActive(b)
     );
@@ -390,6 +501,7 @@ export function useEquationMutations(
   };
 
   const handleToggleAxisActive = (picoType: MappedBlock['picoType'], nextActive: boolean) => {
+    if (isStep2Busy) return;
     if (onToggleAxisActive) {
       onToggleAxisActive(picoType, nextActive);
       return;
@@ -400,6 +512,7 @@ export function useEquationMutations(
   };
 
   const handleRemoveEntryTerm = (blockIdx: number, termToRemove: string) => {
+    if (isStep2Busy) return;
     const updatedBlocks = editableBlocks.map((b, idx) =>
       idx === blockIdx ? removeEntryTermFromBlock(b, termToRemove) : b
     );
@@ -407,6 +520,7 @@ export function useEquationMutations(
   };
 
   const handleAddEntryTerm = (blockIdx: number) => {
+    if (isStep2Busy) return;
     const val = (newTermInputs[blockIdx] || '').trim();
     if (!val) return;
     const updatedBlocks = editableBlocks.map((b, idx) =>
@@ -433,6 +547,7 @@ export function useEquationMutations(
     nextInternationalTerms: readonly string[],
     nextCustomTerms: readonly string[]
   ) => {
+    if (isStep2Busy) return;
     const scope: InnExpansionMeta['scope'] =
       nextInternationalTerms.length > 0 || nextCustomTerms.length > 0
         ? 'INTL_ATC_MESH'
@@ -553,6 +668,7 @@ export function useEquationMutations(
   };
 
   const handleAddCustomPharmaInn = (blockIdx: number, cls: PharmaClassLookupResult) => {
+    if (isStep2Busy) return;
     const drawerKey = `${blockIdx}-${cls.meshUi}`;
     const raw = (customInnInputs[drawerKey] || '').trim().toLowerCase().replace(/\s+/g, ' ');
     if (!raw || !isValidEnglishSearchTerm(raw)) return;
@@ -582,73 +698,35 @@ export function useEquationMutations(
   };
 
   const handleToggleDemographicExclusion = async (blockIdx: number) => {
+    if (isStep2Busy) return;
     setStatusBanner(null);
-    const updatedBlocks = editableBlocks.map((b, idx) => {
-      if (idx !== blockIdx || !b.structuredAxis) return b;
-      const demoGroups = b.structuredAxis.groups.filter(
-        (g) => g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
-      );
-      if (demoGroups.length === 0) return b;
-      const currentlyDeferred = demoGroups.some((g) => g.excludedByCochraneDefault === true);
-      const nextExcluded = !currentlyDeferred;
-      const nextGroups = b.structuredAxis.groups.map((g) =>
-        g.kind === 'demographic' && g.excludedByCochraneDefault !== undefined
-          ? { ...g, excludedByCochraneDefault: nextExcluded }
-          : g
-      );
-
-      const demoDescriptorNames = new Set(demoGroups.flatMap((g) => g.meshDescriptors));
-      let nextDescriptors = [...(b.descriptors || [])];
-      if (!nextExcluded && b.descriptorMetadata) {
-        const metadataSource = b.descriptorMetadata;
-        for (const descName of demoDescriptorNames) {
-          const meta =
-            metadataSource instanceof Map
-              ? metadataSource.get(descName)
-              : (metadataSource as Readonly<Record<string, MeshDescriptorItem>>)[descName];
-          if (
-            meta &&
-            !nextDescriptors.some((d) => d.descriptor.toLowerCase() === meta.descriptor.toLowerCase())
-          ) {
-            nextDescriptors.push(meta);
-          }
-        }
-      } else if (nextExcluded) {
-        nextDescriptors = nextDescriptors.filter((d) => !demoDescriptorNames.has(d.descriptor));
-      }
-
-      return {
-        ...b,
-        descriptors: nextDescriptors,
-        structuredAxis: {
-          ...b.structuredAxis,
-          groups: nextGroups
-        }
-      };
+    const snapshot: DemographicToggleSnapshot = {
+      blocks: editableBlocks,
+      pubmedQuery: customPubMedQuery,
+      embaseQuery: customEmbaseQuery,
+      cochraneQuery: customCochraneQuery
+    };
+    await executeDemographicExclusionToggle({
+      blockIdx,
+      snapshot,
+      settings,
+      applyState: (next) => {
+        setEditableBlocks(next.blocks);
+        setCustomPubMedQuery(next.pubmedQuery);
+        setCustomEmbaseQuery(next.embaseQuery);
+        setCustomCochraneQuery(next.cochraneQuery);
+      },
+      onUpdatePubMedQuery
     });
-
-    setEditableBlocks(updatedBlocks);
-    const effectiveSettings = buildEffectivePipelineSettings(settings);
-    const rebuilt = buildQuerySyntax(updatedBlocks, effectiveSettings);
-    setCustomPubMedQuery(rebuilt.pubmedQuery);
-    setCustomEmbaseQuery(rebuilt.embaseQuery);
-    setCustomCochraneQuery(rebuilt.cochraneQuery);
-    if (onUpdatePubMedQuery) {
-      await onUpdatePubMedQuery(rebuilt.pubmedQuery, {
-        mappedBlocks: updatedBlocks,
-        embaseQuery: rebuilt.embaseQuery,
-        cochraneQuery: rebuilt.cochraneQuery,
-        compiledInventory: rebuilt.compiledInventory
-      });
-    }
   };
 
   const handleResetQueryFromBlocks = () => {
+    if (isStep2Busy) return;
     commitLocalBlockMutation(editableBlocks);
   };
 
   const handleRefineFromAudit = async () => {
-    if (!onPreviewAuditRefinement || isRefiningAudit) return;
+    if (!onPreviewAuditRefinement || isRefiningAudit || isStep2Busy) return;
     setStatusBanner(null);
     const preview = await onPreviewAuditRefinement();
     if (preview) {
@@ -657,7 +735,7 @@ export function useEquationMutations(
   };
 
   const handleConfirmRefinement = async () => {
-    if (!pendingRefinement || !onCommitAuditRefinement || isRefiningAudit) return;
+    if (!pendingRefinement || !onCommitAuditRefinement || isRefiningAudit || isStep2Busy) return;
     const toApply = pendingRefinement;
     setPendingRefinement(null);
     const didCommit = await onCommitAuditRefinement(toApply);
