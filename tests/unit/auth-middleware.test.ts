@@ -92,7 +92,10 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
     reviews: []
   };
 
-  const executeStatement = (sqlRaw: string, args: unknown[]) => {
+  const executeStatement = (
+    sqlRaw: string,
+    args: unknown[]
+  ): { first: unknown; results: unknown[]; changes?: number } => {
     const sql = sqlRaw.replace(/\s+/g, ' ').trim();
 
     // SELECT sessions JOIN users
@@ -235,12 +238,21 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       return { first: null, results: [] };
     }
 
-    // DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2
+    // DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2 [AND (SELECT COUNT(...) >= 1)]
     if (sql.startsWith('DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2')) {
       const uid = String(args[0]);
       const prov = String(args[1]);
+      if (sql.includes('SELECT COUNT(*) FROM user_identities WHERE user_id = ?1 AND provider != ?2')) {
+        const otherCount = state.identities.filter(
+          (i) => i.user_id === uid && i.provider !== prov
+        ).length;
+        if (otherCount < 1) {
+          return { first: null, results: [], changes: 0 };
+        }
+      }
+      const before = state.identities.length;
       state.identities = state.identities.filter((i) => !(i.user_id === uid && i.provider === prov));
-      return { first: null, results: [] };
+      return { first: null, results: [], changes: before - state.identities.length };
     }
 
     // UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3 AND email IS NULL
@@ -406,8 +418,8 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       meta: {}
     }),
     run: async () => {
-      executeStatement(sql, bound);
-      return { success: true, meta: {} };
+      const res = executeStatement(sql, bound);
+      return { success: true, meta: { changes: res.changes ?? 0 } };
     }
   });
 
@@ -417,7 +429,7 @@ function createMockD1(): { readonly db: D1Database; readonly state: MockD1State 
       const out = [];
       for (const stmt of stmts) {
         const res = executeStatement(stmt.sql, stmt.bound);
-        out.push({ results: res.results, success: true, meta: {} });
+        out.push({ results: res.results, success: true, meta: { changes: res.changes ?? 0 } });
       }
       return out;
     }
@@ -1842,22 +1854,20 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
       // Cas 1 : HTTP 500 Brevo
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url === 'https://orcid.org/oauth/token') {
-            return new Response(
-              JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0001', name: 'Dr FiveHundred' }),
-              { status: 200 }
-            );
-          }
-          if (url === 'https://api.brevo.com/v3/smtp/email') {
-            return new Response('Internal Brevo Error', { status: 500 });
-          }
-          throw new Error(`Unexpected fetch URL: ${url}`);
-        })
-      );
+      const fetch500Mock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://orcid.org/oauth/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0001', name: 'Dr FiveHundred' }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://api.brevo.com/v3/smtp/email') {
+          return new Response('Internal Brevo Error', { status: 500 });
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetch500Mock);
 
       const l1 = await loginGet({
         request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
@@ -1867,7 +1877,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const s1 = new URL(l1.headers.get('Location')!).searchParams.get('state')!;
       const c1 = extractSetCookiePair(l1.headers.get('Set-Cookie'));
-      const tasks1: Promise<unknown>[] = [];
 
       const cb1 = await callbackGet({
         request: new Request(
@@ -1876,33 +1885,32 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env,
         params: { provider: 'orcid' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => tasks1.push(p)
+        data: {}
       } as never);
 
       expect(cb1.status).toBe(302);
       expect(cb1.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
-      await expect(Promise.all(tasks1)).resolves.toBeDefined();
+      expect(
+        fetch500Mock.mock.calls.some(([url]) => String(url) === 'https://api.brevo.com/v3/smtp/email')
+      ).toBe(true);
       expect(state.users).toHaveLength(1);
       expect(consoleErrorSpy).toHaveBeenCalled();
 
       // Cas 2 : rejet réseau Brevo
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url === 'https://orcid.org/oauth/token') {
-            return new Response(
-              JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0002', name: 'Dr NetErr' }),
-              { status: 200 }
-            );
-          }
-          if (url === 'https://api.brevo.com/v3/smtp/email') {
-            throw new Error('Network unreachable');
-          }
-          throw new Error(`Unexpected fetch URL: ${url}`);
-        })
-      );
+      const fetchNetErrMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://orcid.org/oauth/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'tok', orcid: '0000-0001-5000-0002', name: 'Dr NetErr' }),
+            { status: 200 }
+          );
+        }
+        if (url === 'https://api.brevo.com/v3/smtp/email') {
+          throw new Error('Network unreachable');
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchNetErrMock);
 
       const l2 = await loginGet({
         request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid', { method: 'GET' }),
@@ -1912,7 +1920,6 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       } as never);
       const s2 = new URL(l2.headers.get('Location')!).searchParams.get('state')!;
       const c2 = extractSetCookiePair(l2.headers.get('Set-Cookie'));
-      const tasks2: Promise<unknown>[] = [];
 
       const cb2 = await callbackGet({
         request: new Request(
@@ -1921,13 +1928,14 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         ),
         env,
         params: { provider: 'orcid' },
-        data: {},
-        waitUntil: (p: Promise<unknown>) => tasks2.push(p)
+        data: {}
       } as never);
 
       expect(cb2.status).toBe(302);
       expect(cb2.headers.get('Location')).toBe('https://meshcraft.pages.dev/');
-      await expect(Promise.all(tasks2)).resolves.toBeDefined();
+      expect(
+        fetchNetErrMock.mock.calls.some(([url]) => String(url) === 'https://api.brevo.com/v3/smtp/email')
+      ).toBe(true);
       expect(state.users).toHaveLength(2);
     });
   });
@@ -2336,6 +2344,523 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       expect(jsonNet.emailSent).toBe(false);
       expect(jsonNet.user.status).toBe('approved');
       expect(state.users.find((u) => u.id === 'u-fail-net')?.status).toBe('approved');
+    });
+  });
+
+  describe('13. Lot 1 Pré-testeurs — Anti Pre-Account Takeover Microsoft, xms_edov, __Host- strict, atomic unlink & garde-fous admin', () => {
+    it('P0-1 : empêche le Pre-Account Takeover et l élévation Admin par squattage d un email Microsoft non vérifié', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db, {
+        ADMIN_EMAILS: 'root-admin@chu.fr',
+        BREVO_API_KEY: 'xkeysib-test-takeover',
+        BREVO_SENDER_EMAIL: 'noreply@meshcraft.example',
+        ADMIN_ALERT_EMAIL: 'sec@chu.fr'
+      });
+
+      const brevoHtmlPayloads: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes('login.microsoftonline.com/common/oauth2/v2.0/token')) {
+            return new Response(
+              JSON.stringify({
+                access_token: 'ms-atk-tok',
+                id_token: makeFakeJwt({
+                  sub: 'ms-attacker-sub',
+                  email: 'root-admin@chu.fr',
+                  name: 'Attacker Entra'
+                })
+              }),
+              { status: 200 }
+            );
+          }
+          if (url === 'https://api.brevo.com/v3/smtp/email') {
+            const parsed = JSON.parse(String(init?.body ?? '{}')) as { htmlContent?: string };
+            brevoHtmlPayloads.push(parsed.htmlContent ?? '');
+            return new Response(JSON.stringify({ messageId: '<ok>' }), { status: 201 });
+          }
+          if (url === 'https://oauth2.googleapis.com/token') {
+            return new Response(JSON.stringify({ access_token: 'g-victim-tok' }), { status: 200 });
+          }
+          if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+            return new Response(
+              JSON.stringify({
+                sub: 'g-victim-sub',
+                email: 'root-admin@chu.fr',
+                email_verified: true,
+                name: 'True Root Admin'
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      // 1. L'attaquant se connecte en premier via Microsoft avec email non vérifié = ADMIN_EMAILS
+      const msLogin = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/microsoft', { method: 'GET' }),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+      const msState = new URL(msLogin.headers.get('Location')!).searchParams.get('state')!;
+      const msCookie = extractSetCookiePair(msLogin.headers.get('Set-Cookie'));
+
+      const msCb = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/microsoft?code=atk&state=${encodeURIComponent(msState)}`,
+          { method: 'GET', headers: { Cookie: msCookie } }
+        ),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+
+      expect(msCb.status).toBe(302);
+      expect(state.users).toHaveLength(1);
+      const attackerUser = state.users[0];
+      expect(attackerUser.email).toBeNull();
+      expect(attackerUser.role).toBe('user');
+      expect(attackerUser.status).toBe('pending');
+      expect(state.identities[0].email).toBeNull();
+      expect(brevoHtmlPayloads).toHaveLength(1);
+      expect(brevoHtmlPayloads[0]).toContain('Aucun email vérifié');
+      expect(brevoHtmlPayloads[0]).not.toContain('root-admin@chu.fr');
+
+      // 2. La vraie administratrice se connecte ensuite via Google (email_verified=true)
+      const gLogin = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/google', { method: 'GET' }),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+      const gState = new URL(gLogin.headers.get('Location')!).searchParams.get('state')!;
+      const gCookie = extractSetCookiePair(gLogin.headers.get('Set-Cookie'));
+
+      const gCb = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/google?code=vic&state=${encodeURIComponent(gState)}`,
+          { method: 'GET', headers: { Cookie: gCookie } }
+        ),
+        env,
+        params: { provider: 'google' },
+        data: {}
+      } as never);
+
+      expect(gCb.status).toBe(302);
+      expect(state.users).toHaveLength(2);
+      const victimUser = state.users.find((u) => u.email === 'root-admin@chu.fr');
+      expect(victimUser).toBeDefined();
+      expect(victimUser!.id).not.toBe(attackerUser.id);
+      expect(victimUser!.role).toBe('admin');
+      expect(victimUser!.status).toBe('approved');
+      // L'attaquant reste isolé, pending et non-admin
+      const reloadedAttacker = state.users.find((u) => u.id === attackerUser.id)!;
+      expect(reloadedAttacker.role).toBe('user');
+      expect(reloadedAttacker.status).toBe('pending');
+      expect(state.identities.filter((i) => i.user_id === attackerUser.id)).toHaveLength(1);
+    });
+
+    it('P1-5 : accepte xms_edov="1" (chaîne Entra ID) sur idClaims.email et n attribue jamais emailVerified à preferred_username', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      // Cas A : Entra ID avec xms_edov: "1" en chaîne -> emailVerified=true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('login.microsoftonline.com/common/oauth2/v2.0/token')) {
+            return new Response(
+              JSON.stringify({
+                access_token: 'ms-tok-1',
+                id_token: makeFakeJwt({
+                  sub: 'ms-entra-1',
+                  email: 'dr.entra@chu.fr',
+                  xms_edov: '1',
+                  name: 'Dr Entra'
+                })
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      const l1 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/microsoft', { method: 'GET' }),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+      const s1 = new URL(l1.headers.get('Location')!).searchParams.get('state')!;
+      const c1 = extractSetCookiePair(l1.headers.get('Set-Cookie'));
+      const cb1 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/microsoft?code=c1&state=${encodeURIComponent(s1)}`,
+          { method: 'GET', headers: { Cookie: c1 } }
+        ),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+
+      expect(cb1.status).toBe(302);
+      expect(state.users).toHaveLength(1);
+      expect(state.users[0].email).toBe('dr.entra@chu.fr');
+
+      // Cas B : preferred_username seul (sans idClaims.email) + userInfo.email_verified=true sans userInfo.email
+      // -> preferred_username NE DOIT JAMAIS hériter de email_verified=true
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('login.microsoftonline.com/common/oauth2/v2.0/token')) {
+            return new Response(
+              JSON.stringify({
+                access_token: 'ms-tok-2',
+                id_token: makeFakeJwt({
+                  sub: 'ms-pref-only',
+                  preferred_username: 'spoofed-upn@chu.fr',
+                  name: 'UPN Only'
+                })
+              }),
+              { status: 200 }
+            );
+          }
+          if (url === 'https://graph.microsoft.com/oidc/userinfo') {
+            return new Response(JSON.stringify({ sub: 'ms-pref-only', email_verified: true }), {
+              status: 200
+            });
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      const l2 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/microsoft', { method: 'GET' }),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+      const s2 = new URL(l2.headers.get('Location')!).searchParams.get('state')!;
+      const c2 = extractSetCookiePair(l2.headers.get('Set-Cookie'));
+      const cb2 = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/microsoft?code=c2&state=${encodeURIComponent(s2)}`,
+          { method: 'GET', headers: { Cookie: c2 } }
+        ),
+        env,
+        params: { provider: 'microsoft' },
+        data: {}
+      } as never);
+
+      expect(cb2.status).toBe(302);
+      expect(state.users).toHaveLength(2);
+      expect(state.users[1].email).toBeNull();
+    });
+
+    it('P1-1 : impose strictement __Host-mc_session en HTTPS tout en préservant mc_session sur HTTP local', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+      const token = await seedUserWithSession(state, {
+        id: 'u-cookie-strict',
+        email: 'strict@chu.fr',
+        status: 'approved'
+      });
+
+      // HTTPS avec cookie non-__Host- -> refusé (authenticated: false)
+      const httpsPlainRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `mc_session=${token}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(httpsPlainRes.status).toBe(200);
+      expect((await httpsPlainRes.json()) as { authenticated: boolean }).toMatchObject({
+        authenticated: false
+      });
+
+      // HTTPS avec __Host-mc_session -> accepté
+      const httpsHostRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${token}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect((await httpsHostRes.json()) as { authenticated: boolean }).toMatchObject({
+        authenticated: true
+      });
+
+      // HTTP dev local (http://127.0.0.1:8788) avec mc_session -> accepté
+      const localHttpRes = await runThroughMiddleware(
+        new Request('http://127.0.0.1:8788/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `mc_session=${token}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect((await localHttpRes.json()) as { authenticated: boolean }).toMatchObject({
+        authenticated: true
+      });
+    });
+
+    it('P1-4 : empêche le déliement concurrent de la dernière identité OAuth (SQL atomique + meta.changes)', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+      const token = await seedUserWithSession(state, {
+        id: 'u-race-unlink',
+        email: 'race@chu.fr',
+        status: 'approved'
+      });
+      state.identities.push(
+        {
+          id: 'id-race-g',
+          user_id: 'u-race-unlink',
+          provider: 'google',
+          provider_sub: 'g-race',
+          email: 'race@chu.fr',
+          display_name: 'Dr Race',
+          created_at: new Date().toISOString()
+        },
+        {
+          id: 'id-race-o',
+          user_id: 'u-race-unlink',
+          provider: 'orcid',
+          provider_sub: '0000-0001-9999-0001',
+          email: null,
+          display_name: 'Dr Race',
+          created_at: new Date().toISOString()
+        }
+      );
+
+      // Deux DELETE simultanés (google et orcid) : exactement 1 réussit (200), l'autre échoue (400 cannot_unlink_last_identity)
+      const [resG, resO] = await Promise.all([
+        runThroughMiddleware(
+          new Request('https://meshcraft.pages.dev/api/auth/identities/google', {
+            method: 'DELETE',
+            headers: {
+              Origin: 'https://meshcraft.pages.dev',
+              Cookie: `__Host-mc_session=${token}`
+            }
+          }),
+          env,
+          (ctx) => identityDelete(ctx as never),
+          { provider: 'google' }
+        ),
+        runThroughMiddleware(
+          new Request('https://meshcraft.pages.dev/api/auth/identities/orcid', {
+            method: 'DELETE',
+            headers: {
+              Origin: 'https://meshcraft.pages.dev',
+              Cookie: `__Host-mc_session=${token}`
+            }
+          }),
+          env,
+          (ctx) => identityDelete(ctx as never),
+          { provider: 'orcid' }
+        )
+      ]);
+
+      const statuses = [resG.status, resO.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 400]);
+      const failedRes = resG.status === 400 ? resG : resO;
+      const failedJson = (await failedRes.json()) as { error: string };
+      expect(failedJson.error).toBe('cannot_unlink_last_identity');
+      expect(state.identities.filter((i) => i.user_id === 'u-race-unlink')).toHaveLength(1);
+    });
+
+    it('intent=link : rejette session_mismatch inter-utilisateurs et provider_already_linked pour un même fournisseur', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+      const tokenA = await seedUserWithSession(state, {
+        id: 'u-link-a',
+        email: 'a@chu.fr',
+        status: 'approved'
+      });
+      const tokenB = await seedUserWithSession(state, {
+        id: 'u-link-b',
+        email: 'b@chu.fr',
+        status: 'approved'
+      });
+      state.identities.push({
+        id: 'id-a-orcid-1',
+        user_id: 'u-link-a',
+        provider: 'orcid',
+        provider_sub: '0000-0001-1111-1111',
+        email: null,
+        display_name: 'Dr A',
+        created_at: new Date().toISOString()
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === 'https://orcid.org/oauth/token') {
+            return new Response(
+              JSON.stringify({
+                access_token: 'orcid-tok',
+                orcid: '0000-0001-2222-2222',
+                name: 'Dr Second Orcid'
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        })
+      );
+
+      // 1. User A initie ?intent=link, mais le callback arrive avec la session de User B -> session_mismatch
+      const loginA = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid?intent=link', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const stateA = new URL(loginA.headers.get('Location')!).searchParams.get('state')!;
+      const oauthCookieA = extractSetCookiePair(loginA.headers.get('Set-Cookie'));
+
+      const mismatchCb = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c1&state=${encodeURIComponent(stateA)}`,
+          { method: 'GET', headers: { Cookie: `__Host-mc_session=${tokenB}; ${oauthCookieA}` } }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      expect(mismatchCb.status).toBe(302);
+      expect(mismatchCb.headers.get('Location')).toBe(
+        'https://meshcraft.pages.dev/?link_error=session_mismatch&provider=orcid'
+      );
+
+      // 2. User A essaie de lier un second compte ORCID alors qu'il a déjà un ORCID lié -> provider_already_linked
+      const loginA2 = await loginGet({
+        request: new Request('https://meshcraft.pages.dev/api/auth/login/orcid?intent=link', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        }),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      const stateA2 = new URL(loginA2.headers.get('Location')!).searchParams.get('state')!;
+      const oauthCookieA2 = extractSetCookiePair(loginA2.headers.get('Set-Cookie'));
+
+      const alreadyLinkedCb = await callbackGet({
+        request: new Request(
+          `https://meshcraft.pages.dev/api/auth/callback/orcid?code=c2&state=${encodeURIComponent(stateA2)}`,
+          { method: 'GET', headers: { Cookie: `__Host-mc_session=${tokenA}; ${oauthCookieA2}` } }
+        ),
+        env,
+        params: { provider: 'orcid' },
+        data: {}
+      } as never);
+      expect(alreadyLinkedCb.status).toBe(302);
+      expect(alreadyLinkedCb.headers.get('Location')).toBe(
+        'https://meshcraft.pages.dev/?link_error=provider_already_linked&provider=orcid'
+      );
+      expect(
+        state.identities.filter((i) => i.user_id === 'u-link-a' && i.provider === 'orcid')
+      ).toHaveLength(1);
+    });
+
+    it('P1-16 + garde-fous admin : masque pendingUsersCount pour un admin révoqué/rejeté, bloque account_rejected et cannot_revoke_last_admin', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db, { ADMIN_EMAILS: 'other-root@chu.fr' });
+
+      const revokedAdminToken = await seedUserWithSession(state, {
+        id: 'u-admin-revoked',
+        email: 'revoked-admin@chu.fr',
+        role: 'admin',
+        status: 'revoked'
+      });
+      const rejectedUserToken = await seedUserWithSession(state, {
+        id: 'u-rejected',
+        email: 'rejected@chu.fr',
+        role: 'user',
+        status: 'rejected'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-pending-1',
+        email: 'p1@chu.fr',
+        status: 'pending'
+      });
+      await seedUserWithSession(state, {
+        id: 'u-sole-admin',
+        email: 'sole-admin@chu.fr',
+        role: 'admin',
+        status: 'approved'
+      });
+
+      // 1. Admin révoqué sur GET /api/auth/me -> PAS de pendingUsersCount
+      const meRevokedRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${revokedAdminToken}` }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(meRevokedRes.status).toBe(200);
+      const meRevokedJson = (await meRevokedRes.json()) as Record<string, unknown>;
+      expect('pendingUsersCount' in meRevokedJson).toBe(false);
+
+      // 2. Compte rejected sur route métier -> 403 account_rejected + header X-MeSHcraft-Auth-Error
+      const rejectedRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/reviews', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${rejectedUserToken}` }
+        }),
+        env,
+        async () => new Response('should not reach', { status: 200 })
+      );
+      expect(rejectedRes.status).toBe(403);
+      expect(rejectedRes.headers.get('X-MeSHcraft-Auth-Error')).toBe('account_rejected');
+      expect((await rejectedRes.json()) as { error: string }).toMatchObject({
+        error: 'account_rejected'
+      });
+
+      // 3. Garde-fou cannot_revoke_last_admin quand un seul admin approuvé reste en base
+      const lastAdminRes = await adminStatusPost({
+        request: new Request('https://meshcraft.pages.dev/api/admin/users/u-sole-admin/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'revoke' })
+        }),
+        env,
+        params: { id: 'u-sole-admin' },
+        data: {
+          user: {
+            id: 'u-admin-caller',
+            email: 'caller@chu.fr',
+            displayName: 'Caller',
+            role: 'admin',
+            status: 'approved',
+            statusNote: null,
+            requestNote: null,
+            locale: 'fr',
+            fastModel: null,
+            reasoningModel: null
+          }
+        }
+      } as never);
+      expect(lastAdminRes.status).toBe(400);
+      expect((await lastAdminRes.json()) as { error: string }).toMatchObject({
+        error: 'cannot_revoke_last_admin'
+      });
     });
   });
 });

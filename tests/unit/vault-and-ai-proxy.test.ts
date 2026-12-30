@@ -1365,4 +1365,334 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
       expect(saveHetopSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('4. Lot 1 Pré-testeurs — Résilience & zéro-fuite des proxys serveur (413, 429 Retry-After, 502, 503 vault, 504 timeout, Basic HeTOP)', () => {
+    it('/api/ai/chat : gère 413 payload_too_large, 429 + Retry-After redacted, 502/504 upstream et 503 vault_decrypt_failed', async () => {
+      const { db, state } = createVaultMockD1();
+      const tokenA = await seedApprovedUser(state, 'user-proxy-ai', 'proxy-ai@chu.fr');
+      const openAiSecret = 'sk-proj-ProxyLeakTestSecret998877665544';
+
+      const putRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/openai', {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ apiKey: openAiSecret })
+        })
+      );
+      expect(putRes.status).toBe(200);
+
+      // 1. 413 payload_too_large (via Content-Length > 2 Mo)
+      const res413 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json',
+            'Content-Length': String(3 * 1024 * 1024)
+          },
+          body: JSON.stringify({ model: DEFAULT_FAST_MODEL, messages: [{ role: 'user', content: 'hi' }] })
+        })
+      );
+      expect(res413.status).toBe(413);
+      expect((await res413.json()) as { error: string }).toMatchObject({ error: 'payload_too_large' });
+
+      // 2. 429 avec Retry-After et redaction stricte de la clé OpenAI dans l'erreur upstream
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: `Rate limit exceeded for key ${openAiSecret}`,
+                code: 'rate_limit_exceeded'
+              }
+            }),
+            { status: 429, headers: { 'Retry-After': '17' } }
+          )
+        )
+      );
+      const res429 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ model: DEFAULT_FAST_MODEL, messages: [{ role: 'user', content: 'hi' }] })
+        })
+      );
+      expect(res429.status).toBe(429);
+      expect(res429.headers.get('Retry-After')).toBe('17');
+      const body429Text = await res429.text();
+      expect(body429Text).not.toContain(openAiSecret);
+      expect(body429Text).toContain('[REDACTED]');
+
+      // 3. 502 sur erreur upstream 503 OpenAI
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(`Upstream overload with ${openAiSecret}`, { status: 503 }))
+      );
+      const res502 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ model: DEFAULT_FAST_MODEL, messages: [{ role: 'user', content: 'hi' }] })
+        })
+      );
+      expect(res502.status).toBe(502);
+      expect(await res502.text()).not.toContain(openAiSecret);
+
+      // 4. 504 upstream_timeout sur DOMException TimeoutError
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new DOMException('The operation timed out.', 'TimeoutError');
+        })
+      );
+      const res504 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ model: DEFAULT_FAST_MODEL, messages: [{ role: 'user', content: 'hi' }] })
+        })
+      );
+      expect(res504.status).toBe(504);
+      expect((await res504.json()) as { error: { code: string } }).toMatchObject({
+        error: { code: 'upstream_timeout' }
+      });
+
+      // 5. 503 vault_decrypt_failed si le ciphertext D1 est corrompu
+      const secretRow = state.secrets.get('user-proxy-ai::openai')!;
+      secretRow.ciphertext_b64 = bytesToBase64(new Uint8Array(32).fill(0xaa));
+      const res503 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ model: DEFAULT_FAST_MODEL, messages: [{ role: 'user', content: 'hi' }] })
+        })
+      );
+      expect(res503.status).toBe(503);
+      expect((await res503.json()) as { error: string }).toMatchObject({
+        error: 'vault_decrypt_failed'
+      });
+    });
+
+    it('/api/ncbi/* : gère 413 POST, 429 + Retry-After redacted, 502/504 upstream et 503 vault_decrypt_failed', async () => {
+      const { db, state } = createVaultMockD1();
+      const tokenA = await seedApprovedUser(state, 'user-proxy-ncbi', 'proxy-ncbi@chu.fr');
+      const ncbiSecret = 'ncbi_secret_key_778899aabbccdd';
+
+      const putRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi', {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ apiKey: ncbiSecret })
+        })
+      );
+      expect(putRes.status).toBe(200);
+
+      // 1. 413 sur POST NCBI > 2 Mo
+      const res413 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': String(3 * 1024 * 1024)
+          },
+          body: 'db=pubmed&term=test'
+        })
+      );
+      expect(res413.status).toBe(413);
+      expect((await res413.json()) as { error: string }).toMatchObject({ error: 'payload_too_large' });
+
+      // 2. 429 + Retry-After + redaction clé NCBI
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(`Too many requests for api_key=${ncbiSecret}`, {
+            status: 429,
+            headers: { 'Retry-After': '5' }
+          })
+        )
+      );
+      const res429 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=aspirin', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(res429.status).toBe(429);
+      expect(res429.headers.get('Retry-After')).toBe('5');
+      const err429Text = await res429.text();
+      expect(err429Text).not.toContain(ncbiSecret);
+      expect(err429Text).toContain('[REDACTED]');
+
+      // 3. 504 sur TimeoutError et 502 sur erreur réseau
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new DOMException('timeout', 'TimeoutError');
+        })
+      );
+      const res504 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=aspirin', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(res504.status).toBe(504);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new Error(`Socket reset for api_key=${ncbiSecret}`);
+        })
+      );
+      const res502 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=aspirin', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(res502.status).toBe(502);
+      expect(await res502.text()).not.toContain(ncbiSecret);
+
+      // 4. 503 vault_decrypt_failed sur secret NCBI altéré
+      const ncbiRow = state.secrets.get('user-proxy-ncbi::ncbi')!;
+      ncbiRow.ciphertext_b64 = bytesToBase64(new Uint8Array(32).fill(0xbb));
+      const res503 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/ncbi/esearch.fcgi?db=pubmed&term=aspirin', {
+          method: 'GET',
+          headers: { Cookie: `__Host-mc_session=${tokenA}` }
+        })
+      );
+      expect(res503.status).toBe(503);
+      expect((await res503.json()) as { error: string }).toMatchObject({
+        error: 'vault_decrypt_failed'
+      });
+    });
+
+    it('/api/hetop/* : masque mot de passe et header Basic sur erreur upstream, gère 502 réseau et 503 vault_decrypt_failed', async () => {
+      const { db, state } = createVaultMockD1();
+      const tokenA = await seedApprovedUser(state, 'user-proxy-hetop', 'proxy-hetop@chu.fr');
+      const hetopUser = 'dr.hetop@chu.fr';
+      const hetopPass = 'HetopSuperSecret!42';
+      const expectedBasic = `Basic ${Buffer.from(`${hetopUser}:${hetopPass}`, 'utf8').toString('base64')}`;
+
+      const putRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/hetop', {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ username: hetopUser, password: hetopPass })
+        })
+      );
+      expect(putRes.status).toBe(200);
+
+      // 1. Erreur upstream 401 renvoyant le mot de passe et le header Basic -> strictement masqués
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const sentAuth = new Headers(init?.headers).get('Authorization') ?? '';
+          expect(sentAuth).toBe(expectedBasic);
+          return new Response(
+            `Unauthorized with header ${sentAuth} and pass=${hetopPass}`,
+            { status: 401 }
+          );
+        })
+      );
+      const res401 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/diabete/fr/*?max=5', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        })
+      );
+      expect(res401.status).toBe(401);
+      const err401Text = await res401.text();
+      expect(err401Text).not.toContain(hetopPass);
+      expect(err401Text).not.toContain(expectedBasic);
+      expect(err401Text).toContain('[REDACTED]');
+
+      // 2. 502 si HeTOP est injoignable
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new Error('HeTOP connection reset');
+        })
+      );
+      const res502 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/diabete/fr/*?max=5', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        })
+      );
+      expect(res502.status).toBe(502);
+
+      // 3. 503 vault_decrypt_failed sur secret HeTOP altéré
+      const hetopRow = state.secrets.get('user-proxy-hetop::hetop')!;
+      hetopRow.ciphertext_b64 = bytesToBase64(new Uint8Array(32).fill(0xcc));
+      const res503 = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/hetop/searchConcepts/diabete/fr/*?max=5', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${tokenA}`
+          }
+        })
+      );
+      expect(res503.status).toBe(503);
+      expect((await res503.json()) as { error: string }).toMatchObject({
+        error: 'vault_decrypt_failed'
+      });
+    });
+  });
 });

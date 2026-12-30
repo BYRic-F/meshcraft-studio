@@ -21,7 +21,7 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
   const identities = env.DB ? await listUserIdentities(env.DB, user.id) : [];
 
   let pendingUsersCount: number | undefined;
-  if (user.role === 'admin' && env.DB) {
+  if (user.role === 'admin' && user.status === 'approved' && env.DB) {
     const countRow = await env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'`
     ).first<{ readonly cnt: number }>();

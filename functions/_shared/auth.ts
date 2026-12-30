@@ -442,9 +442,7 @@ export async function loadSessionFromRequest(
 ): Promise<{ readonly user: AuthenticatedUser; readonly sessionIdHash: string } | null> {
   const cookies = parseCookies(request.headers.get('Cookie'));
   const isHttps = isHttpsRequest(request);
-  const rawToken =
-    cookies[getSessionCookieName(isHttps)] ||
-    cookies[getSessionCookieName(!isHttps)];
+  const rawToken = cookies[getSessionCookieName(isHttps)];
 
   if (!rawToken || rawToken.length < 16) {
     return null;

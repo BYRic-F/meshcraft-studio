@@ -210,24 +210,46 @@ async function exchangeMicrosoftProfile(params: {
     return { ok: false, error: 'profile_fetch_failed' };
   }
 
+  const idEmail =
+    typeof idClaims?.email === 'string' && idClaims.email.includes('@')
+      ? normalizeEmail(idClaims.email)
+      : null;
+  const idEmailVerified = Boolean(
+    idEmail &&
+      (idClaims?.email_verified === true ||
+        idClaims?.xms_edov === true ||
+        idClaims?.xms_edov === 1 ||
+        idClaims?.xms_edov === '1')
+  );
+
+  const userInfoEmail =
+    typeof userInfo?.email === 'string' && userInfo.email.includes('@')
+      ? normalizeEmail(userInfo.email)
+      : null;
+  const userInfoEmailVerified = Boolean(
+    userInfoEmail && userInfo?.email_verified === true
+  );
+
   const preferredUsername =
     typeof idClaims?.preferred_username === 'string' && idClaims.preferred_username.includes('@')
-      ? idClaims.preferred_username
+      ? normalizeEmail(idClaims.preferred_username)
       : null;
-  const rawEmail =
-    (typeof idClaims?.email === 'string' && idClaims.email.includes('@') && idClaims.email) ||
-    (typeof userInfo?.email === 'string' && userInfo.email.includes('@') && userInfo.email) ||
-    preferredUsername ||
-    null;
 
-  const email = rawEmail ? normalizeEmail(rawEmail) : null;
-  const emailVerified = Boolean(
-    email &&
-      (idClaims?.email_verified === true ||
-        userInfo?.email_verified === true ||
-        idClaims?.xms_edov === true ||
-        idClaims?.xms_edov === 1)
-  );
+  let email: string | null = null;
+  let emailVerified = false;
+  if (idEmail && idEmailVerified) {
+    email = idEmail;
+    emailVerified = true;
+  } else if (userInfoEmail && userInfoEmailVerified) {
+    email = userInfoEmail;
+    emailVerified = true;
+  } else if (idEmail) {
+    email = idEmail;
+  } else if (userInfoEmail) {
+    email = userInfoEmail;
+  } else if (preferredUsername) {
+    email = preferredUsername;
+  }
 
   const rawName =
     (typeof idClaims?.name === 'string' && idClaims.name) ||
@@ -451,11 +473,12 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
     }
 
     const identityId = crypto.randomUUID();
+    const verifiedLinkedEmail = emailVerified ? email : null;
     await env.DB.prepare(
       `INSERT INTO user_identities (id, user_id, provider, provider_sub, email, display_name, created_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
     )
-      .bind(identityId, activeSession.user.id, provider, providerSub, email, displayName, createdAtIso)
+      .bind(identityId, activeSession.user.id, provider, providerSub, verifiedLinkedEmail, displayName, createdAtIso)
       .run();
 
     // Si le compte courant n'avait pas d'email (ex. inscrit via ORCID) et que le provider lié
@@ -568,23 +591,24 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
           .run();
       }
     } else {
-      // 3. Création atomique d'un nouvel utilisateur (`pending` par défaut, ORCID email = NULL) + identité
+      // 3. Création atomique d'un nouvel utilisateur (`pending` par défaut, email persisté uniquement si vérifié) + identité
       userId = crypto.randomUUID();
       const identityId = crypto.randomUUID();
       const initialRole = rootAdmin ? 'admin' : 'user';
       const initialStatus = rootAdmin ? 'approved' : 'pending';
       const approvedAt = rootAdmin ? now : null;
+      const verifiedUserEmail = emailVerified ? email : null;
 
       await env.DB.batch([
         env.DB.prepare(
           `INSERT INTO users (
              id, email, display_name, role, status, approved_at, locale, created_at, updated_at
            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'fr', ?7, ?7)`
-        ).bind(userId, email, displayName, initialRole, initialStatus, approvedAt, now),
+        ).bind(userId, verifiedUserEmail, displayName, initialRole, initialStatus, approvedAt, now),
         env.DB.prepare(
           `INSERT INTO user_identities (id, user_id, provider, provider_sub, email, display_name, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
-        ).bind(identityId, userId, provider, providerSub, email, displayName, createdAtIso)
+        ).bind(identityId, userId, provider, providerSub, verifiedUserEmail, displayName, createdAtIso)
       ]);
 
       if (initialStatus === 'pending') {
@@ -597,7 +621,7 @@ export const onRequestGet: PagesFunction<Env, 'provider', PagesFunctionData> = a
           {
             id: userId,
             displayName,
-            email,
+            email: verifiedUserEmail,
             createdAtIso
           },
           provider,

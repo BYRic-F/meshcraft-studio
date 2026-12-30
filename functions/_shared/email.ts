@@ -202,7 +202,9 @@ export async function sendAdminPendingUserAlert(
   const providerSafe = escapeHtml(provider);
   const emailDisplay = newUser.email
     ? escapeHtml(newUser.email)
-    : 'Aucun email (compte ORCID)';
+    : provider === 'orcid'
+      ? 'Aucun email (compte ORCID)'
+      : 'Aucun email vérifié';
   const createdAtUtc = escapeHtml(newUser.createdAtIso ?? new Date().toISOString());
   const cleanOrigin = origin.replace(/\/+$/, '');
   const linkSafe = escapeHtml(cleanOrigin);

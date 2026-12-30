@@ -190,6 +190,9 @@ describe('Durcissement Sécurité Étape 2 — URLs externes, Injection CSV & CR
       expect(connectSrc).not.toContain('eutils.ncbi.nlm.nih.gov');
       expect(content).not.toContain('generativelanguage.googleapis.com');
       expect(content).not.toContain('api.anthropic.com');
+      expect(content).toContain('Strict-Transport-Security: max-age=31536000');
+      expect(content).not.toContain('includeSubDomains');
+      expect(content).toContain('Referrer-Policy: strict-origin-when-cross-origin');
     });
 
     it('saveAiConfig, getAiConfig et clearAllCredentials ne stockent jamais de clé API côté client (zéro localStorage/sessionStorage) et valident les modèles OpenAI', () => {

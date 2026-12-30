@@ -44,13 +44,35 @@ export const onRequestDelete: PagesFunction<Env, 'provider', PagesFunctionData> 
     );
   }
 
-  await env.DB.prepare(
-    `DELETE FROM user_identities WHERE user_id = ?1 AND provider = ?2`
+  const deleteResult = await env.DB.prepare(
+    `DELETE FROM user_identities
+      WHERE user_id = ?1
+        AND provider = ?2
+        AND (SELECT COUNT(*) FROM user_identities WHERE user_id = ?1 AND provider != ?2) >= 1`
   )
     .bind(user.id, rawProvider)
     .run();
 
-  const updatedIdentities = currentIdentities.filter((item) => item.provider !== rawProvider);
+  const deletedRows = Number(deleteResult?.meta?.changes ?? 0);
+  if (deletedRows === 0) {
+    const refreshedIdentities = await listUserIdentities(env.DB, user.id);
+    const stillHasProvider = refreshedIdentities.some((item) => item.provider === rawProvider);
+    if (!stillHasProvider) {
+      return jsonResponse(
+        { error: 'identity_not_found', message: 'Ce fournisseur n’est pas lié à votre compte.' },
+        404
+      );
+    }
+    return jsonResponse(
+      {
+        error: 'cannot_unlink_last_identity',
+        message: 'Impossible de délier votre dernière méthode de connexion.'
+      },
+      400
+    );
+  }
+
+  const updatedIdentities = await listUserIdentities(env.DB, user.id);
 
   return jsonResponse({
     ok: true,
