@@ -195,6 +195,7 @@ function MeSHcraftStudioShell() {
   const {
     user,
     secretsStatus,
+    secretsLoaded,
     pendingUsersCount,
     setPendingUsersCount,
     linkCallbackNotice,
@@ -1270,7 +1271,7 @@ function MeSHcraftStudioShell() {
   };
 
   const isApprovedUser = user?.status === 'approved';
-  const serverSecretsLoaded = secretsStatus !== null;
+  const serverSecretsLoaded = secretsLoaded;
   const allRequiredSecretsValidated = areAllRequiredSecretsValidated(secretsStatus);
   const isOpenAiServerValidated = Boolean(
     secretsStatus?.openai.configured && secretsStatus?.openai.isValidated

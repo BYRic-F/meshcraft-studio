@@ -18,6 +18,19 @@ import {
   resolveInitialOnboardingState,
   writeOnboardingResumeStep
 } from '../../src/services/onboardingState';
+import {
+  getAiConfig,
+  saveAiConfig
+} from '../../src/services/aiConfigService';
+import {
+  DEFAULT_FAST_MODEL,
+  DEFAULT_REASONING_MODEL
+} from '../../src/services/openAiClient';
+import {
+  hasLoadedServerSecretsStatus,
+  resetCachedSecretsStatus,
+  subscribeSecretsStatus
+} from '../../src/services/secretsService';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -181,6 +194,94 @@ describe('Onboarding 3 étapes & Tutoriel vidéo YouTube sans cookie', () => {
       expect(content).toContain("img-src 'self' data: blob:;");
       expect(content).not.toContain('i.ytimg.com');
       expect(content).toContain("connect-src 'self';");
+    });
+  });
+
+  describe('4. Anti-régression hydratation secrets & ouverture intempestive Étape 2/3', () => {
+    it('saveAiConfig({ fastModel, reasoningModel }) sans apiKey n émet aucun événement secretsStatus et garde hasLoadedServerSecretsStatus() === false', () => {
+      resetCachedSecretsStatus();
+      expect(hasLoadedServerSecretsStatus()).toBe(false);
+
+      const emitted: unknown[] = [];
+      const unsubscribe = subscribeSecretsStatus((next) => {
+        emitted.push(next);
+      });
+
+      try {
+        const saved = saveAiConfig({
+          fastModel: DEFAULT_FAST_MODEL,
+          reasoningModel: DEFAULT_REASONING_MODEL
+        });
+        expect(saved.fastModel).toBe(DEFAULT_FAST_MODEL);
+        expect(saved.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
+        expect(emitted).toHaveLength(0);
+        expect(hasLoadedServerSecretsStatus()).toBe(false);
+
+        // Un patch partiel sur un seul modèle préserve l'autre modèle en mémoire
+        const partial = saveAiConfig({ fastModel: DEFAULT_FAST_MODEL });
+        expect(partial.reasoningModel).toBe(getAiConfig().reasoningModel);
+        expect(emitted).toHaveLength(0);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it('couvre les 4 scénarios d onboarding (3/3 + localStorage vide, < 3/3 -> 1/3 puis 2/3, maintien pendant < 3/3 -> 3/3, retour OAuth 3/3)', () => {
+      // Scénario 1 : 3/3 validés en D1 + localStorage vierge (autre PC / navigation privée) -> ne s'ouvre JAMAIS
+      expect(
+        resolveInitialOnboardingState({
+          allRequiredSecretsValidated: true,
+          videoSeen: readOnboardingVideoSeen('user-clean'),
+          resumeStep: readOnboardingResumeStep('user-clean'),
+          completed: readOnboardingCompleted('user-clean')
+        })
+      ).toEqual({ shouldOpen: false, initialStep: 1 });
+
+      // Scénario 2 : < 3/3 -> ouvre 1/3 puis 2/3 après avoir vu la vidéo
+      expect(
+        resolveInitialOnboardingState({
+          allRequiredSecretsValidated: false,
+          videoSeen: false,
+          resumeStep: null,
+          completed: false
+        })
+      ).toEqual({ shouldOpen: true, initialStep: 1 });
+
+      markOnboardingVideoSeen('user-new');
+      expect(
+        resolveInitialOnboardingState({
+          allRequiredSecretsValidated: false,
+          videoSeen: readOnboardingVideoSeen('user-new'),
+          resumeStep: null,
+          completed: false
+        })
+      ).toEqual({ shouldOpen: true, initialStep: 2 });
+
+      // Scénario 3 : retour OAuth étape 3/3 (resumeStep === 3 avec TTL valide + 3/3 validés) -> rouvre 3/3
+      const now = 1_700_000_000_000;
+      writeOnboardingResumeStep(3, 'user-oauth', now);
+      expect(
+        resolveInitialOnboardingState({
+          allRequiredSecretsValidated: true,
+          videoSeen: true,
+          resumeStep: readOnboardingResumeStep('user-oauth', now + 10_000),
+          completed: readOnboardingCompleted('user-oauth')
+        })
+      ).toEqual({ shouldOpen: true, initialStep: 3 });
+
+      // Scénario 4 (contrat statique AuthContext & App) :
+      // - AuthContext n'étale plus ...getAiConfig() dans saveAiConfig et expose secretsLoaded
+      // - App.tsx utilise secretsLoaded (jamais secretsStatus !== null) et ne ferme pas une modale déjà ouverte
+      //   lors de la transition < 3/3 -> 3/3 afin de laisser l'utilisateur passer à l'étape 3/3
+      const authCtxSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src', 'contexts', 'AuthContext.tsx'),
+        'utf8'
+      );
+      const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'App.tsx'), 'utf8');
+      expect(authCtxSrc).not.toContain('...currentAi');
+      expect(authCtxSrc).toContain('hasLoadedServerSecretsStatus()');
+      expect(appSrc).toContain('const serverSecretsLoaded = secretsLoaded;');
+      expect(appSrc).not.toContain('const serverSecretsLoaded = secretsStatus !== null;');
     });
   });
 });

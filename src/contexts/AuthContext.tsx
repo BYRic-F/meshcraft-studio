@@ -19,12 +19,13 @@ import {
   type UserIdentity,
   type UserPreferences
 } from '../services/authService';
-import { clearAllCredentials, getAiConfig, saveAiConfig } from '../services/aiConfigService';
+import { clearAllCredentials, saveAiConfig } from '../services/aiConfigService';
 import { purgeLocalReviewDatabases } from '../services/cloudReviewStorageAdapter';
 import { broadcastCrossTabEvent, subscribeCrossTabEvents } from '../services/crossTabSync';
 import { purgeLegacyUnscopedOnboardingKeys } from '../services/onboardingState';
 import {
   getSecretsStatus,
+  hasLoadedServerSecretsStatus,
   purgeLegacyClientSecrets,
   resetCachedSecretsStatus,
   subscribeSecretsStatus,
@@ -67,6 +68,7 @@ export interface AuthContextValue {
   readonly identities: readonly UserIdentity[];
   readonly preferences: UserPreferences | null;
   readonly secretsStatus: SecretsStatusMap | null;
+  readonly secretsLoaded: boolean;
   readonly pendingUsersCount: number;
   readonly availableProviders: readonly OAuthProvider[];
   readonly authLoadError: boolean;
@@ -90,6 +92,7 @@ const AuthContext = createContext<AuthContextValue>({
   identities: [],
   preferences: null,
   secretsStatus: null,
+  secretsLoaded: false,
   pendingUsersCount: 0,
   availableProviders: [],
   authLoadError: false,
@@ -113,6 +116,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [identities, setIdentities] = useState<readonly UserIdentity[]>([]);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [secretsStatus, setSecretsStatus] = useState<SecretsStatusMap | null>(null);
+  const [secretsLoaded, setSecretsLoaded] = useState<boolean>(false);
   const [pendingUsersCount, setPendingUsersCount] = useState<number>(0);
   const [availableProviders, setAvailableProviders] = useState<readonly OAuthProvider[]>([]);
   const [authLoadError, setAuthLoadError] = useState<boolean>(false);
@@ -138,6 +142,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       const next = await getSecretsStatus();
       if (isMountedRef.current) {
         setSecretsStatus(next);
+        setSecretsLoaded(true);
       }
       return next;
     } catch {
@@ -151,9 +156,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setAvailableProviders(me.availableProviders);
       if (me.authenticated && me.user) {
         const prevUserId = previousAuthUserIdRef.current;
+        const userChanged = prevUserId !== me.user.id;
         previousAuthUserIdRef.current = me.user.id;
         lastInvalidationCodeRef.current = null;
         setSessionExpiredNotice(false);
+        if (userChanged) {
+          setSecretsLoaded(false);
+          setSecretsStatus(null);
+        }
         setAuthenticated(true);
         setUser(me.user);
         setIdentities(me.identities ?? []);
@@ -164,7 +174,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         );
         const prefs = me.preferences ?? { locale: 'fr', fastModel: null, reasoningModel: null };
         setPreferences(prefs);
-        if (prevUserId !== me.user.id) {
+        if (userChanged) {
           broadcastCrossTabEvent({
             type: 'auth_changed',
             userId: me.user.id,
@@ -174,9 +184,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (me.user.status === 'approved') {
           void purgeLocalReviewDatabases(me.user.id);
           if (prefs.fastModel || prefs.reasoningModel) {
-            const currentAi = getAiConfig();
             saveAiConfig({
-              ...currentAi,
               ...(prefs.fastModel ? { fastModel: prefs.fastModel } : {}),
               ...(prefs.reasoningModel ? { reasoningModel: prefs.reasoningModel } : {})
             });
@@ -185,6 +193,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         } else {
           resetCachedSecretsStatus();
           setSecretsStatus(null);
+          setSecretsLoaded(false);
           void purgeLocalReviewDatabases();
         }
       } else {
@@ -198,6 +207,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
+        setSecretsLoaded(false);
         if (wasSessionInvalid) {
           // Préserve meshcraft_reviews_db_${userId} pour permettre la resynchronisation après reconnexion
           setSessionExpiredNotice(true);
@@ -235,6 +245,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPreferences(null);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
+        setSecretsLoaded(false);
         setAuthLoadError(true);
       } finally {
         refreshAuthInFlightRef.current = null;
@@ -253,7 +264,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     let active = true;
 
     const unsubscribeSecrets = subscribeSecretsStatus((next) => {
-      if (isMountedRef.current) {
+      if (!isMountedRef.current) return;
+      if (next === null) {
+        setSecretsStatus(null);
+        return;
+      }
+      if (hasLoadedServerSecretsStatus()) {
         setSecretsStatus(next);
       }
     });
@@ -273,6 +289,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
+        setSecretsLoaded(false);
         setAuthLoadError(true);
       })
       .finally(() => {
@@ -336,6 +353,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPreferences(null);
         setPendingUsersCount(0);
         setSecretsStatus(null);
+        setSecretsLoaded(false);
         setSessionExpiredNotice(false);
         setLinkCallbackNotice(null);
       }
@@ -388,6 +406,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         identities,
         preferences,
         secretsStatus,
+        secretsLoaded,
         pendingUsersCount,
         availableProviders,
         authLoadError,
