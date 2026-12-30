@@ -231,9 +231,13 @@ export function Step4RobSignalingDrawer({
                   <input
                     type="text"
                     value={overrideReasons[dom.id] ?? override?.reason ?? ''}
-                    onChange={(e) =>
-                      setOverrideReasons((prev) => ({ ...prev, [dom.id]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextReason = e.target.value;
+                      setOverrideReasons((prev) => ({ ...prev, [dom.id]: nextReason }));
+                      if (override) {
+                        onSetDomainOverride(recordKey, dom.id, override.judgment, nextReason);
+                      }
+                    }}
                     onBlur={() => {
                       if (override) {
                         onSetDomainOverride(

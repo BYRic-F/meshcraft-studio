@@ -8,6 +8,7 @@ import {
   Trash2,
   Plus,
   Play,
+  RotateCcw,
   CheckCircle2,
   AlertTriangle
 } from 'lucide-react';
@@ -24,6 +25,7 @@ export interface HistoryDrawerProps {
   readonly onClose: () => void;
   readonly reviews: readonly SavedReviewSnapshot[];
   readonly activeReviewId: string | null;
+  readonly hasUnsavedChangesInNamedReview?: boolean;
   readonly defaultTitle: string;
   readonly canSaveCurrent: boolean;
   readonly hasActiveSession: boolean;
@@ -43,6 +45,7 @@ export default function HistoryDrawer({
   onClose,
   reviews,
   activeReviewId,
+  hasUnsavedChangesInNamedReview = false,
   defaultTitle,
   canSaveCurrent,
   hasActiveSession,
@@ -64,6 +67,7 @@ export default function HistoryDrawer({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmNew, setConfirmNew] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmResumeId, setConfirmResumeId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -82,11 +86,16 @@ export default function HistoryDrawer({
       setDeletingId(null);
       setConfirmNew(false);
       setConfirmDeleteId(null);
+      setConfirmResumeId(null);
       setFeedback(null);
     }
   }
 
   if (!isOpen) return null;
+
+  const hasUnsavedInActiveNamedReview = Boolean(
+    activeReviewId !== null && hasUnsavedChangesInNamedReview
+  );
 
   const formatDateTime = (ts: number): string => {
     try {
@@ -102,13 +111,15 @@ export default function HistoryDrawer({
     }
   };
 
-  const handleSaveClick = async () => {
-    if (!canSaveCurrent || isSaving) return;
+  const handleSaveClick = async (): Promise<boolean> => {
+    if (!canSaveCurrent || isSaving) return false;
     setIsSaving(true);
     setFeedback(null);
     try {
       await onSaveCurrent(titleInput.trim() || defaultTitle);
+      setConfirmResumeId(null);
       setFeedback({ kind: 'success', text: t.reviewsDrawer.savedFeedback });
+      return true;
     } catch (err: unknown) {
       if (isQuotaExceededError(err)) {
         setFeedback({
@@ -123,14 +134,21 @@ export default function HistoryDrawer({
           showExportAction: Boolean(onExportCurrentJson)
         });
       }
+      return false;
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleResumeClick = async (snapshot: SavedReviewSnapshot) => {
-    if (resumingId !== null) return;
+  const handleResumeClick = async (snapshot: SavedReviewSnapshot, bypassUnsavedGuard = false) => {
+    if (resumingId !== null || isSaving) return;
+    if (!bypassUnsavedGuard && hasUnsavedInActiveNamedReview) {
+      setConfirmDeleteId(null);
+      setConfirmResumeId(snapshot.id);
+      return;
+    }
     const epoch = ++resumeEpochRef.current;
+    setConfirmResumeId(null);
     setResumingId(snapshot.id);
     setFeedback(null);
     try {
@@ -152,6 +170,14 @@ export default function HistoryDrawer({
       if (epoch === resumeEpochRef.current) {
         setResumingId(null);
       }
+    }
+  };
+
+  const handleSaveThenResumeClick = async (snapshot: SavedReviewSnapshot, isActiveCard: boolean) => {
+    const savedOk = await handleSaveClick();
+    if (!savedOk) return;
+    if (!isActiveCard) {
+      await handleResumeClick(snapshot, true);
     }
   };
 
@@ -300,6 +326,18 @@ export default function HistoryDrawer({
 
         {/* Zone d'actions en haut du tiroir */}
         <div className="p-5 border-b border-slate-200 space-y-3 bg-slate-50/40">
+          {hasUnsavedInActiveNamedReview && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold leading-snug">{t.reviewsDrawer.unsavedDraftBannerTitle}</p>
+                <p className="text-[11px] text-amber-900 leading-snug">
+                  {t.reviewsDrawer.unsavedDraftBannerDesc}
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">
               {t.reviewsDrawer.reviewTitleLabel}
@@ -424,6 +462,7 @@ export default function HistoryDrawer({
             reviews.map((item) => {
               const isActive = item.id === activeReviewId;
               const isConfirmingDelete = confirmDeleteId === item.id;
+              const isConfirmingResume = confirmResumeId === item.id;
               const statsLine = t.reviewsDrawer.statsSummary
                 .replace('{hits}', item.summary.pubmedHits.toLocaleString(locale === 'fr' ? 'fr-FR' : 'en-US'))
                 .replace('{screened}', String(item.summary.screenedCount))
@@ -482,19 +521,86 @@ export default function HistoryDrawer({
                         {t.reviewsDrawer.cancelDeleteBtn}
                       </button>
                     </div>
+                  ) : isConfirmingResume ? (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-[11px] text-amber-950">
+                      <p className="font-medium leading-snug">
+                        {isActive
+                          ? t.reviewsDrawer.confirmReloadActiveText
+                          : t.reviewsDrawer.confirmSwitchReviewText}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isSaving || Boolean(resumingId)}
+                          onClick={() => { void handleSaveThenResumeClick(item, isActive); }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                        >
+                          {t.reviewsDrawer.confirmSaveFirstBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving || Boolean(resumingId)}
+                          onClick={() => { void handleResumeClick(item, true); }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                        >
+                          {isActive
+                            ? t.reviewsDrawer.confirmReloadAnywayBtn
+                            : t.reviewsDrawer.confirmOpenWithoutSavingBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSaving || Boolean(resumingId)}
+                          onClick={() => setConfirmResumeId(null)}
+                          className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                        >
+                          {t.reviewsDrawer.cancelDeleteBtn}
+                        </button>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={Boolean(resumingId) || Boolean(deletingId)}
-                        onClick={() => { void handleResumeClick(item); }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>
-                          {resumingId === item.id ? t.reviewsDrawer.resumingBtn : t.reviewsDrawer.resumeBtn}
+                    <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+                      {isActive && hasUnsavedInActiveNamedReview ? (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={!canSaveCurrent || isSaving || Boolean(resumingId) || Boolean(deletingId)}
+                            onClick={() => { void handleSaveClick(); }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>{t.reviewsDrawer.updateCardBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSaving || Boolean(resumingId) || Boolean(deletingId)}
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              setConfirmResumeId(item.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t.reviewsDrawer.reloadSavedBtn}</span>
+                          </button>
+                        </div>
+                      ) : isActive ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          <span>{t.reviewsDrawer.openUpToDateBadge}</span>
                         </span>
-                      </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(resumingId) || Boolean(deletingId) || isSaving}
+                          onClick={() => { void handleResumeClick(item); }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>
+                            {resumingId === item.id ? t.reviewsDrawer.resumingBtn : t.reviewsDrawer.resumeBtn}
+                          </span>
+                        </button>
+                      )}
 
                       <div className="flex items-center gap-1.5">
                         <button
@@ -509,7 +615,10 @@ export default function HistoryDrawer({
 
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(item.id)}
+                          onClick={() => {
+                            setConfirmResumeId(null);
+                            setConfirmDeleteId(item.id);
+                          }}
                           className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-rose-700 cursor-pointer transition-colors"
                           title={t.reviewsDrawer.deleteBtn}
                           aria-label={t.reviewsDrawer.deleteBtn}

@@ -36,6 +36,7 @@ export interface HeaderProps {
   readonly isAiOnline?: boolean;
   readonly aiProvider?: string;
   readonly historyCount: number;
+  readonly hasUnsavedNamedReviewChanges?: boolean;
   readonly isGenerating: boolean;
   readonly user?: AuthUser | null;
   readonly adminPendingCount?: number;
@@ -62,6 +63,7 @@ export default function Header({
   hasNcbiKey,
   isAiOnline,
   historyCount,
+  hasUnsavedNamedReviewChanges = false,
   isGenerating,
   user,
   adminPendingCount = 0,
@@ -196,10 +198,17 @@ export default function Header({
             type="button"
             disabled={isGenerating}
             onClick={onOpenHistory}
+            title={hasUnsavedNamedReviewChanges ? t.header.unsavedNamedReviewTitle : undefined}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 text-xs font-medium transition-colors cursor-pointer"
           >
             <History className="w-3.5 h-3.5 text-slate-500" />
             <span className="hidden sm:inline">{t.header.historyBtn}</span>
+            {hasUnsavedNamedReviewChanges && (
+              <span
+                aria-label={t.header.unsavedNamedReviewTitle}
+                className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+              />
+            )}
             {historyCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
                 {historyCount}

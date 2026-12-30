@@ -53,7 +53,7 @@ const IDB_STORE_NAME = 'reviews';
 const MAX_PATCH_OPS_PER_REQUEST = 100;
 const MAX_PATCH_BODY_BYTES = 1_000_000; // 1 Mo UTF-8 par requête PATCH
 const ARTICLES_PAGE_LIMIT = 500;
-const DEFAULT_DRAFT_CLOUD_DEBOUNCE_MS = 8_500;
+const DEFAULT_DRAFT_CLOUD_DEBOUNCE_MS = 3_000;
 
 const textEncoder = new TextEncoder();
 
@@ -85,6 +85,7 @@ export interface CloudReviewStorageAdapter extends ReviewStorageAdapter {
   readonly cancelPendingDraftSync: () => void;
   readonly flushPendingSync: () => Promise<void>;
   readonly retryPendingSync: () => Promise<void>;
+  readonly hasPendingSync: () => boolean;
   readonly getSyncState: () => CloudSyncState;
   readonly dispose: () => void;
 }
@@ -182,6 +183,38 @@ export function clearLocalDraftSyncMeta(userId: string): void {
       // no-op
     }
   }
+}
+
+/**
+ * Met à jour `lastKnownCloudUpdatedAt` de façon strictement monotone (ne recule jamais
+ * si un horodatage serveur plus récent est déjà enregistré) tout en contrôlant `dirty`.
+ */
+function recordLocalDraftCloudWatermark(
+  userId: string,
+  serverUpdatedAt: number | null,
+  dirty: boolean,
+  fallbackUpdatedAt: number | null = null
+): void {
+  const prevMeta = readLocalDraftSyncMeta(userId);
+  const prevTs =
+    typeof prevMeta?.lastKnownCloudUpdatedAt === 'number' &&
+    Number.isFinite(prevMeta.lastKnownCloudUpdatedAt)
+      ? prevMeta.lastKnownCloudUpdatedAt
+      : null;
+  let nextTs = prevTs;
+  if (typeof serverUpdatedAt === 'number' && Number.isFinite(serverUpdatedAt)) {
+    nextTs = nextTs !== null ? Math.max(nextTs, serverUpdatedAt) : serverUpdatedAt;
+  } else if (
+    nextTs === null &&
+    typeof fallbackUpdatedAt === 'number' &&
+    Number.isFinite(fallbackUpdatedAt)
+  ) {
+    nextTs = fallbackUpdatedAt;
+  }
+  writeLocalDraftSyncMeta(userId, {
+    dirty,
+    lastKnownCloudUpdatedAt: nextTs
+  });
 }
 
 /**
@@ -494,6 +527,7 @@ interface ReviewProtocolPayload {
   readonly prosperoId?: string;
   readonly prosperoDraft?: ProsperoDraftRecord;
   readonly sourceReviewId?: string | null;
+  readonly hasUnsavedNamedReviewChanges?: boolean;
 }
 
 interface CloudReviewListItemDto {
@@ -584,7 +618,10 @@ function normalizeSnapshotClean(
       ? { prosperoId: snapshot.prosperoId.trim() }
       : {}),
     ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {}),
-    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {})
+    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {}),
+    ...(snapshot.hasUnsavedNamedReviewChanges !== undefined
+      ? { hasUnsavedNamedReviewChanges: snapshot.hasUnsavedNamedReviewChanges }
+      : {})
   };
 }
 
@@ -601,7 +638,10 @@ function extractProtocolPayload(snapshot: SavedReviewSnapshot): ReviewProtocolPa
     ...(snapshot.deduplicationStats ? { deduplicationStats: snapshot.deduplicationStats } : {}),
     ...(snapshot.prosperoId ? { prosperoId: snapshot.prosperoId } : {}),
     ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {}),
-    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {})
+    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {}),
+    ...(snapshot.hasUnsavedNamedReviewChanges !== undefined
+      ? { hasUnsavedNamedReviewChanges: snapshot.hasUnsavedNamedReviewChanges }
+      : {})
   };
 }
 
@@ -881,7 +921,13 @@ export function createCloudReviewStorageAdapter(
 
         const putBody = (await putRes.json().catch(() => null)) as { updatedAt?: unknown } | null;
         if (typeof putBody?.updatedAt === 'number' && Number.isFinite(putBody.updatedAt)) {
-          syncedServerUpdatedAt = putBody.updatedAt;
+          syncedServerUpdatedAt =
+            syncedServerUpdatedAt !== null
+              ? Math.max(syncedServerUpdatedAt, putBody.updatedAt)
+              : putBody.updatedAt;
+          if (reviewId === ACTIVE_DRAFT_ID) {
+            recordLocalDraftCloudWatermark(userId, syncedServerUpdatedAt, true);
+          }
         }
 
         remoteKnownReviewIds.add(reviewId);
@@ -916,6 +962,16 @@ export function createCloudReviewStorageAdapter(
             setSyncState({ status: 'error', reason: 'server', lastSyncedAt: syncState.lastSyncedAt });
             throw new Error(`PATCH /api/reviews/${reviewId}/articles failed (${patchRes.status})`);
           }
+          const patchBody = (await patchRes.json().catch(() => null)) as { updatedAt?: unknown } | null;
+          if (typeof patchBody?.updatedAt === 'number' && Number.isFinite(patchBody.updatedAt)) {
+            syncedServerUpdatedAt =
+              syncedServerUpdatedAt !== null
+                ? Math.max(syncedServerUpdatedAt, patchBody.updatedAt)
+                : patchBody.updatedAt;
+            if (reviewId === ACTIVE_DRAFT_ID) {
+              recordLocalDraftCloudWatermark(userId, syncedServerUpdatedAt, true);
+            }
+          }
         }
         if (isReviewStale()) return;
         tracker.commitArticles(snapshot.screenedArticles);
@@ -948,6 +1004,16 @@ export function createCloudReviewStorageAdapter(
             setSyncState({ status: 'error', reason: 'server', lastSyncedAt: syncState.lastSyncedAt });
             throw new Error(`PATCH /api/reviews/${reviewId}/rob failed (${patchRes.status})`);
           }
+          const patchBody = (await patchRes.json().catch(() => null)) as { updatedAt?: unknown } | null;
+          if (typeof patchBody?.updatedAt === 'number' && Number.isFinite(patchBody.updatedAt)) {
+            syncedServerUpdatedAt =
+              syncedServerUpdatedAt !== null
+                ? Math.max(syncedServerUpdatedAt, patchBody.updatedAt)
+                : patchBody.updatedAt;
+            if (reviewId === ACTIVE_DRAFT_ID) {
+              recordLocalDraftCloudWatermark(userId, syncedServerUpdatedAt, true);
+            }
+          }
         }
         if (isReviewStale()) return;
         tracker.commitRob(snapshot.robEvaluations);
@@ -957,12 +1023,7 @@ export function createCloudReviewStorageAdapter(
       lastUnsyncedByReview.delete(reviewId);
       const syncedAtNow = Date.now();
       if (reviewId === ACTIVE_DRAFT_ID) {
-        const prevMeta = readLocalDraftSyncMeta(userId);
-        writeLocalDraftSyncMeta(userId, {
-          dirty: false,
-          lastKnownCloudUpdatedAt:
-            syncedServerUpdatedAt ?? prevMeta?.lastKnownCloudUpdatedAt ?? syncedAtNow
-        });
+        recordLocalDraftCloudWatermark(userId, syncedServerUpdatedAt, false, syncedAtNow);
       }
       broadcastCrossTabEvent({
         type: 'review_saved',
@@ -1106,7 +1167,10 @@ export function createCloudReviewStorageAdapter(
         ...(proto.deduplicationStats ? { deduplicationStats: proto.deduplicationStats } : {}),
         ...(proto.prosperoId ? { prosperoId: proto.prosperoId } : {}),
         ...(proto.prosperoDraft ? { prosperoDraft: proto.prosperoDraft } : {}),
-        ...(proto.sourceReviewId !== undefined ? { sourceReviewId: proto.sourceReviewId } : {})
+        ...(proto.sourceReviewId !== undefined ? { sourceReviewId: proto.sourceReviewId } : {}),
+        ...(proto.hasUnsavedNamedReviewChanges !== undefined
+          ? { hasUnsavedNamedReviewChanges: proto.hasUnsavedNamedReviewChanges }
+          : {})
       },
       true
     );
@@ -1269,6 +1333,7 @@ export function createCloudReviewStorageAdapter(
     deletedReviewIds.delete(ACTIVE_DRAFT_ID);
     pendingDebouncedDraft = normalized;
     lastUnsyncedByReview.set(ACTIVE_DRAFT_ID, normalized);
+    setSyncState({ status: 'syncing', lastSyncedAt: syncState.lastSyncedAt });
     clearDraftDebounce();
     draftDebounceTimer = setTimeout(() => {
       draftDebounceTimer = null;
@@ -1284,11 +1349,16 @@ export function createCloudReviewStorageAdapter(
   const saveActiveDraftImmediate = async (
     snapshot: Omit<SavedReviewSnapshot, 'id'>
   ): Promise<SavedReviewSnapshot> => {
+    // Nettoyer synchroniquement le timer/brouillon en attente AVANT l'await IDB
+    // pour éviter tout double envoi concurrent lors d'un flush.
+    clearDraftDebounce();
+    pendingDebouncedDraft = null;
+    if (!isStale()) {
+      setSyncState({ status: 'syncing', lastSyncedAt: syncState.lastSyncedAt });
+    }
     const normalized = await saveActiveDraftLocal(snapshot);
     if (isStale()) return normalized;
     deletedReviewIds.delete(ACTIVE_DRAFT_ID);
-    clearDraftDebounce();
-    pendingDebouncedDraft = null;
     await enqueueCloudSync(normalized).catch(() => {});
     return normalized;
   };
@@ -1433,6 +1503,14 @@ export function createCloudReviewStorageAdapter(
     }
   };
 
+  const hasPendingSync = (): boolean =>
+    !isStale() &&
+    (draftDebounceTimer !== null ||
+      pendingDebouncedDraft !== null ||
+      inFlightByReview.size > 0 ||
+      queuedSnapshotByReview.size > 0 ||
+      lastUnsyncedByReview.size > 0);
+
   return {
     userId,
     listReviews,
@@ -1446,6 +1524,7 @@ export function createCloudReviewStorageAdapter(
     clearActiveDraft,
     flushPendingSync,
     retryPendingSync,
+    hasPendingSync,
     getSyncState: () => syncState,
     dispose
   };

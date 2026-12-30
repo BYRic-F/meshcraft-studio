@@ -1372,5 +1372,229 @@ describe('Lot 2 — Persistance Cloud D1 en delta, Isolation & Purge IndexedDB s
       expect(loaded?.title).toBe('Version Cloud Vérité');
       adapter2.dispose();
     });
+
+    it('P0-1 : PATCH /rob sans PUT avance lastKnownCloudUpdatedAt de façon monotone et préserve IDB sur F5 avant fin de debounce', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-rob-wm', 'rob-wm@chu.fr');
+      clearLocalDraftSyncMeta('user-rob-wm');
+      const calls = stubCloudFetch(db, token);
+
+      const adapter1 = createCloudReviewStorageAdapter({
+        userId: 'user-rob-wm',
+        draftCloudDebounceMs: 3_000
+      });
+
+      const baseSnap = makeSnapshot('tmp', 1, {
+        title: 'Revue RoB Watermark',
+        robEvaluations: {
+          'pmid:100001': {
+            recordId: 'pmid:100001',
+            pmid: '100001',
+            d1: 'low',
+            d2: 'low',
+            d3: 'low',
+            d4: 'low',
+            d5: 'low',
+            overall: 'low',
+            justification: 'Initial'
+          }
+        }
+      });
+      await adapter1.saveActiveDraftImmediate(baseSnap);
+      const t1 = state.reviews.get(`user-rob-wm::${ACTIVE_DRAFT_ID}`)!.updated_at;
+      expect(readLocalDraftSyncMeta('user-rob-wm')).toEqual({
+        dirty: false,
+        lastKnownCloudUpdatedAt: t1
+      });
+
+      // Modifier le RoB existant sans changer robAssessedCount -> PATCH /rob sans PUT
+      calls.length = 0;
+      await new Promise((r) => setTimeout(r, 5));
+      const editedSnap1 = makeSnapshot('tmp', 1, {
+        title: 'Revue RoB Watermark',
+        robEvaluations: {
+          'pmid:100001': {
+            recordId: 'pmid:100001',
+            pmid: '100001',
+            d1: 'high',
+            d2: 'low',
+            d3: 'low',
+            d4: 'low',
+            d5: 'low',
+            overall: 'high',
+            justification: 'Édité 1'
+          }
+        }
+      });
+      await adapter1.saveActiveDraftImmediate(editedSnap1);
+
+      expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+      expect(calls.some((c) => c.method === 'PATCH' && c.path.endsWith('/rob'))).toBe(true);
+      const t2 = state.reviews.get(`user-rob-wm::${ACTIVE_DRAFT_ID}`)!.updated_at;
+      expect(t2).toBeGreaterThanOrEqual(t1);
+      expect(readLocalDraftSyncMeta('user-rob-wm')?.lastKnownCloudUpdatedAt).toBe(t2);
+      expect(readLocalDraftSyncMeta('user-rob-wm')?.dirty).toBe(false);
+
+      // 2e édition en attente de debounce (non envoyée en D1) puis F5 immédiat
+      const editedSnap2 = makeSnapshot('tmp', 1, {
+        title: 'Revue RoB Watermark',
+        robEvaluations: {
+          'pmid:100001': {
+            recordId: 'pmid:100001',
+            pmid: '100001',
+            d1: 'moderate',
+            d2: 'low',
+            d3: 'low',
+            d4: 'low',
+            d5: 'low',
+            overall: 'moderate',
+            justification: 'Édité 2 local avant F5'
+          }
+        }
+      });
+      await adapter1.saveActiveDraft(editedSnap2);
+      adapter1.dispose();
+
+      // Rechargement post-F5 : le brouillon local IDB DOIT être préféré à D1
+      const adapter2 = createCloudReviewStorageAdapter({ userId: 'user-rob-wm' });
+      const loaded = await adapter2.loadActiveDraft();
+      expect(loaded?.robEvaluations['pmid:100001']?.d1).toBe('moderate');
+      expect(loaded?.robEvaluations['pmid:100001']?.justification).toBe('Édité 2 local avant F5');
+      adapter2.dispose();
+    });
+
+    it('P0-1 : PUT réussi suivi d un échec réseau sur PATCH /rob conserve le brouillon local IDB au reload', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-put-fail', 'put-fail@chu.fr');
+      clearLocalDraftSyncMeta('user-put-fail');
+      stubCloudFetch(db, token);
+
+      const adapter1 = createCloudReviewStorageAdapter({ userId: 'user-put-fail' });
+      await adapter1.saveActiveDraftImmediate(
+        makeSnapshot('tmp', 1, { title: 'Revue Initiale', robEvaluations: {} })
+      );
+
+      // Injecter une panne réseau uniquement sur PATCH /rob après succès du PUT
+      const origFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = (init?.method || 'GET').toUpperCase();
+          if (method === 'PATCH' && urlStr.includes('/rob')) {
+            throw new TypeError('Failed to fetch');
+          }
+          return origFetch(input, init);
+        })
+      );
+
+      await new Promise((r) => setTimeout(r, 5));
+      await adapter1.saveActiveDraftImmediate(
+        makeSnapshot('tmp', 1, {
+          title: 'Revue Initiale',
+          robEvaluations: {
+            'pmid:100001': {
+              recordId: 'pmid:100001',
+              pmid: '100001',
+              d1: 'high',
+              d2: 'moderate',
+              d3: 'low',
+              d4: 'low',
+              d5: 'low',
+              overall: 'high',
+              justification: 'Sauvé en IDB malgré échec PATCH /rob'
+            }
+          }
+        })
+      );
+
+      const cloudUpdatedAtAfterPut = state.reviews.get(`user-put-fail::${ACTIVE_DRAFT_ID}`)!.updated_at;
+      const metaAfterPartial = readLocalDraftSyncMeta('user-put-fail');
+      expect(metaAfterPartial?.dirty).toBe(true);
+      expect(metaAfterPartial?.lastKnownCloudUpdatedAt).toBe(cloudUpdatedAtAfterPut);
+      expect(state.robs.size).toBe(0);
+      adapter1.dispose();
+
+      // Reconnexion réseau + F5 : le brouillon local IDB doit survivre et synchroniser le RoB en D1
+      stubCloudFetch(db, token);
+      const adapter2 = createCloudReviewStorageAdapter({ userId: 'user-put-fail' });
+      const loaded = await adapter2.loadActiveDraft();
+      expect(loaded?.robEvaluations['pmid:100001']?.d1).toBe('high');
+      expect(loaded?.robEvaluations['pmid:100001']?.justification).toBe(
+        'Sauvé en IDB malgré échec PATCH /rob'
+      );
+      await adapter2.flushPendingSync();
+      expect(state.robs.size).toBe(1);
+      adapter2.dispose();
+    });
+
+    it('P1-1 : expose syncState=syncing et hasPendingSync()=true dès l armement du debounce puis synced après flush', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-pending', 'pending@chu.fr');
+      clearLocalDraftSyncMeta('user-pending');
+      stubCloudFetch(db, token);
+
+      const observedStates: CloudSyncState[] = [];
+      const adapter = createCloudReviewStorageAdapter({
+        userId: 'user-pending',
+        draftCloudDebounceMs: 3_000,
+        onSyncStateChange: (s) => observedStates.push(s)
+      });
+
+      expect(adapter.hasPendingSync()).toBe(false);
+      await adapter.saveActiveDraft(makeSnapshot('tmp', 1, { title: 'Brouillon en debounce' }));
+
+      expect(adapter.getSyncState().status).toBe('syncing');
+      expect(observedStates[observedStates.length - 1]?.status).toBe('syncing');
+      expect(adapter.hasPendingSync()).toBe(true);
+
+      await adapter.flushPendingSync();
+      expect(adapter.getSyncState().status).toBe('synced');
+      expect(adapter.hasPendingSync()).toBe(false);
+      adapter.dispose();
+    });
+
+    it('P0-2 / P1-4 : préserve hasUnsavedNamedReviewChanges (true puis false) au round-trip D1/IDB', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-unsaved-flag', 'unsaved@chu.fr');
+      clearLocalDraftSyncMeta('user-unsaved-flag');
+      stubCloudFetch(db, token);
+
+      const adapter1 = createCloudReviewStorageAdapter({ userId: 'user-unsaved-flag' });
+      await adapter1.saveActiveDraftImmediate(
+        makeSnapshot('tmp', 1, {
+          title: 'Revue nommée divergente',
+          sourceReviewId: 'rev-42',
+          hasUnsavedNamedReviewChanges: true
+        })
+      );
+      adapter1.dispose();
+
+      // Rechargement vierge (simule autre appareil ou post-F5)
+      await purgeLocalReviewDatabases();
+      clearLocalDraftSyncMeta('user-unsaved-flag');
+      const adapter2 = createCloudReviewStorageAdapter({ userId: 'user-unsaved-flag' });
+      const loadedDirty = await adapter2.loadActiveDraft();
+      expect(loadedDirty?.sourceReviewId).toBe('rev-42');
+      expect(loadedDirty?.hasUnsavedNamedReviewChanges).toBe(true);
+
+      // Réalignement post-« Mettre à jour »
+      await adapter2.saveActiveDraftImmediate(
+        makeSnapshot('tmp', 1, {
+          title: 'Revue nommée à jour',
+          sourceReviewId: 'rev-42',
+          hasUnsavedNamedReviewChanges: false
+        })
+      );
+      adapter2.dispose();
+
+      await purgeLocalReviewDatabases();
+      clearLocalDraftSyncMeta('user-unsaved-flag');
+      const adapter3 = createCloudReviewStorageAdapter({ userId: 'user-unsaved-flag' });
+      const loadedClean = await adapter3.loadActiveDraft();
+      expect(loadedClean?.sourceReviewId).toBe('rev-42');
+      expect(loadedClean?.hasUnsavedNamedReviewChanges).toBe(false);
+      adapter3.dispose();
+    });
   });
 });

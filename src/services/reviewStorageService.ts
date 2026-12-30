@@ -122,6 +122,7 @@ export interface SavedReviewSnapshot {
   readonly prosperoId?: string;
   readonly prosperoDraft?: ProsperoDraftRecord;
   readonly sourceReviewId?: string | null;
+  readonly hasUnsavedNamedReviewChanges?: boolean;
 }
 
 export class StorageQuotaExceededError extends Error {
@@ -516,7 +517,10 @@ function normalizeSnapshotForStorage(
       ? { prosperoId: snapshot.prosperoId.trim() }
       : {}),
     ...(snapshot.prosperoDraft ? { prosperoDraft: snapshot.prosperoDraft } : {}),
-    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {})
+    ...(snapshot.sourceReviewId !== undefined ? { sourceReviewId: snapshot.sourceReviewId } : {}),
+    ...(snapshot.hasUnsavedNamedReviewChanges !== undefined
+      ? { hasUnsavedNamedReviewChanges: snapshot.hasUnsavedNamedReviewChanges }
+      : {})
   };
 
   return stripSensitiveKeys(cleanSnapshot) as SavedReviewSnapshot;

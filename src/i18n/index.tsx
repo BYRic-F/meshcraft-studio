@@ -8,6 +8,7 @@ export interface TranslationDictionary {
   readonly appSubtitle: string;
   readonly header: {
     readonly historyBtn: string;
+    readonly unsavedNamedReviewTitle: string;
     readonly settingsBtn: string;
     readonly languageMenuItem: string;
     readonly videoTutorialMenuItem: string;
@@ -616,6 +617,16 @@ export interface TranslationDictionary {
     readonly loadReviewErrorFeedback: string;
     readonly exportReviewErrorFeedback: string;
     readonly exportCurrentJsonBtn: string;
+    readonly unsavedDraftBannerTitle: string;
+    readonly unsavedDraftBannerDesc: string;
+    readonly openUpToDateBadge: string;
+    readonly updateCardBtn: string;
+    readonly reloadSavedBtn: string;
+    readonly confirmReloadActiveText: string;
+    readonly confirmSwitchReviewText: string;
+    readonly confirmSaveFirstBtn: string;
+    readonly confirmReloadAnywayBtn: string;
+    readonly confirmOpenWithoutSavingBtn: string;
   };
   readonly prerequisitesModal: {
     readonly title: string;
@@ -864,6 +875,7 @@ export const frDictionary: TranslationDictionary = {
   appSubtitle: 'Assistant de revue systématique',
   header: {
     historyBtn: 'Mes revues',
+    unsavedNamedReviewTitle: 'Modifications non enregistrées dans la revue en cours',
     settingsBtn: 'Paramètres & API',
     languageMenuItem: 'Langue',
     videoTutorialMenuItem: 'Tutoriel vidéo',
@@ -1498,7 +1510,17 @@ export const frDictionary: TranslationDictionary = {
     newReviewErrorFeedback: 'Impossible de réinitialiser le brouillon local.',
     loadReviewErrorFeedback: 'Impossible de charger cette revue depuis le serveur ou le cache local. Vérifiez votre connexion et réessayez.',
     exportReviewErrorFeedback: 'Impossible de récupérer le contenu complet de cette revue pour l\'export .json. Vérifiez votre connexion et réessayez.',
-    exportCurrentJsonBtn: 'Exporter la revue en cours (.json)'
+    exportCurrentJsonBtn: 'Exporter la revue en cours (.json)',
+    unsavedDraftBannerTitle: 'Modifications présentes dans le brouillon',
+    unsavedDraftBannerDesc: 'Votre travail récent est synchronisé dans le brouillon actif, mais pas encore enregistré dans cette revue nommée.',
+    openUpToDateBadge: 'Ouverte · À jour',
+    updateCardBtn: 'Mettre à jour',
+    reloadSavedBtn: 'Recharger la sauvegarde',
+    confirmReloadActiveText: 'Abandonner les modifications non enregistrées du brouillon et recharger la dernière sauvegarde de cette revue ?',
+    confirmSwitchReviewText: 'Le brouillon contient des modifications non enregistrées dans la revue active. Charger une autre revue les remplacera.',
+    confirmSaveFirstBtn: 'Mettre à jour d\'abord',
+    confirmReloadAnywayBtn: 'Recharger quand même',
+    confirmOpenWithoutSavingBtn: 'Ouvrir sans enregistrer'
   },
   prerequisitesModal: {
     title: 'Configuration initiale · MeSHcraft Studio',
@@ -1747,6 +1769,7 @@ export const enDictionary: TranslationDictionary = {
   appSubtitle: 'Systematic review assistant',
   header: {
     historyBtn: 'My reviews',
+    unsavedNamedReviewTitle: 'Unsaved changes in the active saved review',
     settingsBtn: 'Settings & API',
     languageMenuItem: 'Language',
     videoTutorialMenuItem: 'Video tutorial',
@@ -2381,7 +2404,17 @@ export const enDictionary: TranslationDictionary = {
     newReviewErrorFeedback: 'Unable to reset the local active draft.',
     loadReviewErrorFeedback: 'Unable to load this review from the server or local cache. Check your connection and try again.',
     exportReviewErrorFeedback: 'Unable to retrieve the full review content for .json export. Check your connection and try again.',
-    exportCurrentJsonBtn: 'Export current review (.json)'
+    exportCurrentJsonBtn: 'Export current review (.json)',
+    unsavedDraftBannerTitle: 'Unsaved changes in active draft',
+    unsavedDraftBannerDesc: 'Your recent work is synced in the active draft, but not yet saved into this named review.',
+    openUpToDateBadge: 'Open · Up to date',
+    updateCardBtn: 'Update',
+    reloadSavedBtn: 'Reload saved',
+    confirmReloadActiveText: 'Discard unsaved draft changes and reload the last saved version of this review?',
+    confirmSwitchReviewText: 'The active draft has unsaved changes for the current review. Loading another review will replace them.',
+    confirmSaveFirstBtn: 'Update first',
+    confirmReloadAnywayBtn: 'Reload anyway',
+    confirmOpenWithoutSavingBtn: 'Open without saving'
   },
   prerequisitesModal: {
     title: 'Initial setup · MeSHcraft Studio',

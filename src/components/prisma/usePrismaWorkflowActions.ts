@@ -97,6 +97,7 @@ export interface UsePrismaWorkflowActionsParams {
   readonly isActive: boolean;
   readonly reviewSessionId: number;
   readonly onScreeningActiveChange?: (active: boolean) => void;
+  readonly onRobActivityChange?: (active: boolean) => void;
   readonly settings?: PipelineSettings;
   readonly mappedBlocks?: readonly MappedBlock[];
   readonly rawClinicalQuestion: string;
@@ -201,6 +202,7 @@ export function usePrismaWorkflowActions(
     isActive,
     reviewSessionId,
     onScreeningActiveChange,
+    onRobActivityChange,
     settings,
     mappedBlocks,
     rawClinicalQuestion,
@@ -299,6 +301,10 @@ export function usePrismaWorkflowActions(
   useEffect(() => {
     onScreeningActiveChange?.(isScreening);
   }, [isScreening, onScreeningActiveChange]);
+
+  useEffect(() => {
+    onRobActivityChange?.(isEvaluatingRob || isAnalyzingPdfs);
+  }, [isEvaluatingRob, isAnalyzingPdfs, onRobActivityChange]);
 
   useEffect(() => {
     if (!hydratedForQuery) {

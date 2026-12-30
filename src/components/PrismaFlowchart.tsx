@@ -127,6 +127,7 @@ export interface PrismaFlowchartProps {
   readonly rawClinicalQuestion?: string;
   readonly reviewSessionId?: number;
   readonly onScreeningActiveChange?: (active: boolean) => void;
+  readonly onRobActivityChange?: (active: boolean) => void;
 }
 
 const PrismaFlowchart = React.memo(function PrismaFlowchart({
@@ -158,7 +159,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   mappedBlocks,
   rawClinicalQuestion = '',
   reviewSessionId = 0,
-  onScreeningActiveChange
+  onScreeningActiveChange,
+  onRobActivityChange
 }: PrismaFlowchartProps) {
   const { locale, t } = useTranslation();
 
@@ -347,6 +349,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     isActive,
     reviewSessionId,
     onScreeningActiveChange,
+    onRobActivityChange,
     settings,
     mappedBlocks,
     rawClinicalQuestion,
