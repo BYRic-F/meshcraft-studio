@@ -1210,7 +1210,46 @@ describe('Lot 3 — Coffre AES-256-GCM, Routes /api/secrets/*, Proxy /api/ai/cha
       expect(validatedStatus.hetop.isValidated).toBe(true);
       expect(validatedStatus.hetop.validatedAt).toBeTruthy();
 
-      // 4. Échec d'un test stocké (401 OpenAI) -> remet validated_at à NULL
+      // 4a. Panne transitoire (429 / 503 / timeout) sur clés stockées déjà validées -> NE DOIT PAS effacer validated_at
+      upstreamSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Rate limited' } }), { status: 429 })
+      );
+      const rateLimitOpenAiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/openai/test', {
+          method: 'POST',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${token}` }
+        })
+      );
+      expect(rateLimitOpenAiRes.status).toBe(200);
+      expect(((await rateLimitOpenAiRes.json()) as { ok: boolean; code: string }).code).toBe('rate_limited');
+      expect(state.secrets.get('user-val::openai')?.validated_at).toBeTruthy();
+
+      upstreamSpy.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+      const unavailableNcbiRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/ncbi/test', {
+          method: 'POST',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${token}` }
+        })
+      );
+      expect(unavailableNcbiRes.status).toBe(200);
+      expect(((await unavailableNcbiRes.json()) as { ok: boolean; code: string }).code).toBe('upstream_error');
+      expect(state.secrets.get('user-val::ncbi')?.validated_at).toBeTruthy();
+
+      upstreamSpy.mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'));
+      const timeoutHetopRes = await dispatchVaultRequest(
+        db,
+        new Request('https://meshcraft.pages.dev/api/secrets/hetop/test', {
+          method: 'POST',
+          headers: { Origin: 'https://meshcraft.pages.dev', Cookie: `__Host-mc_session=${token}` }
+        })
+      );
+      expect(timeoutHetopRes.status).toBe(200);
+      expect(((await timeoutHetopRes.json()) as { ok: boolean; code: string }).code).toBe('upstream_error');
+      expect(state.secrets.get('user-val::hetop')?.validated_at).toBeTruthy();
+
+      // 4b. Échec d'un test stocké (401 OpenAI) -> remet validated_at à NULL
       upstreamSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 401 }));
       const failOpenAiRes = await dispatchVaultRequest(
         db,

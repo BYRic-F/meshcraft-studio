@@ -682,7 +682,7 @@ export async function testOpenAiConnection(
       ok: true,
       latencyMs,
       httpStatus: result.httpStatus ?? 200,
-      message: `Connecté · ${validatedModel} (${latencyMs} ms)`
+      message: `Clé reconnue · ${validatedModel} (${latencyMs} ms) — solde prépayé vérifié au 1er appel IA`
     };
   }
 

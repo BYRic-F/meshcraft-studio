@@ -46,7 +46,8 @@ import {
   type Rob2ArticleEvaluation,
   type Rob2EvaluationContext,
   type StudyDesignType,
-  inferStudyDesignFromText
+  inferStudyDesignFromText,
+  isFatalAuthErrorMessage
 } from './rob2';
 import {
   Rob2JsonParseError,
@@ -689,6 +690,7 @@ export interface FullTextPdfBatchResult {
   readonly failedRobCount: number;
   readonly failedMatrixCount: number;
   readonly aborted: boolean;
+  readonly fatalError?: string;
 }
 
 export async function runFullTextPdfAnalysisBatch(
@@ -735,10 +737,14 @@ export async function runFullTextPdfAnalysisBatch(
   let failedMatrixCount = 0;
   let aborted = false;
   let cacheWarmed = false;
+  let fatalErrorMessage: string | null = null;
 
   const processOne = async (item: FullTextPdfBatchItem): Promise<void> => {
     if (abortSignal?.aborted) {
       aborted = true;
+      return;
+    }
+    if (fatalErrorMessage !== null) {
       return;
     }
 
@@ -796,7 +802,9 @@ export async function runFullTextPdfAnalysisBatch(
       existingEval?.pdfMeta?.sha256 === item.pdfMeta.sha256;
     const hasExistingFullTextRob =
       sameSha256 &&
-      (existingSourceType === incomingSourceType || existingSourceType === 'fulltext_pdf');
+      (existingSourceType === incomingSourceType || existingSourceType === 'fulltext_pdf') &&
+      Boolean(existingEval?.signalingQuestions && existingEval.signalingQuestions.length > 0) &&
+      existingEval.overall !== 'na';
     const hasExistingMatrix =
       sameSha256 && Boolean(existingEval?.extractedData);
 
@@ -825,7 +833,6 @@ export async function runFullTextPdfAnalysisBatch(
     if (sameSha256 && (hasExistingFullTextRob || hasExistingMatrix)) {
       recordPdfSha256CacheHit(1);
     }
-    cacheWarmed = true;
 
     const robPromise: Promise<Rob2ArticleEvaluation | null> = needsRob && tool
       ? aiEvaluateFullTextRoB(
@@ -862,24 +869,40 @@ export async function runFullTextPdfAnalysisBatch(
       if (robSettled.value) {
         robEval = robSettled.value;
       }
-    } else if (!isExternalAbortError(robSettled.reason, abortSignal)) {
-      robError = mapErrorToUserMessage(robSettled.reason);
-      failedRobCount += 1;
-    } else {
+    } else if (isExternalAbortError(robSettled.reason, abortSignal)) {
       aborted = true;
       return;
+    } else if (isFatalAuthErrorMessage(robSettled.reason)) {
+      fatalErrorMessage = mapErrorToUserMessage(robSettled.reason);
+      failedRobCount += 1;
+      return;
+    } else {
+      robError = mapErrorToUserMessage(robSettled.reason);
+      failedRobCount += 1;
     }
 
     let extractedData: StudyExtractedMatrixData | undefined;
     let matrixError: string | undefined;
     if (matrixSettled.status === 'fulfilled') {
       extractedData = matrixSettled.value;
-    } else if (!isExternalAbortError(matrixSettled.reason, abortSignal)) {
-      matrixError = mapErrorToUserMessage(matrixSettled.reason);
-      failedMatrixCount += 1;
-    } else {
+    } else if (isExternalAbortError(matrixSettled.reason, abortSignal)) {
       aborted = true;
       return;
+    } else if (isFatalAuthErrorMessage(matrixSettled.reason)) {
+      fatalErrorMessage = mapErrorToUserMessage(matrixSettled.reason);
+      failedMatrixCount += 1;
+      return;
+    } else {
+      matrixError = mapErrorToUserMessage(matrixSettled.reason);
+      failedMatrixCount += 1;
+    }
+
+    if (fatalErrorMessage !== null) {
+      return;
+    }
+
+    if (robEval !== undefined || extractedData !== undefined) {
+      cacheWarmed = true;
     }
 
     let finalEvaluation: Rob2ArticleEvaluation | undefined;
@@ -890,26 +913,38 @@ export async function runFullTextPdfAnalysisBatch(
       };
       finalEvaluation = mergeRobEvaluationWithPrecedence(item.existingEvaluation, candidate);
     } else if (extractedData) {
-      // Hors grille RoB (ex. review) ou RoB en échec mais extraction matrice réussie :
-      // on conserve les données extraites + pdfMeta sans écraser un RoB existant.
-      const base: Rob2ArticleEvaluation = item.existingEvaluation ?? {
-        recordId,
-        pmid: item.article.pmid?.trim() || '',
-        d1: 'na',
-        d2: 'na',
-        d3: 'na',
-        d4: 'na',
-        d5: 'na',
-        overall: 'na',
-        studyDesign: design,
-        sourceType: incomingSourceType
-      };
-      finalEvaluation = {
-        ...base,
-        recordId,
-        extractedData,
-        pdfMeta: item.pdfMeta
-      };
+      if (tool === null) {
+        // Hors grille RoB (ex. review / other) : conserver données extraites + pdfMeta
+        const base: Rob2ArticleEvaluation = item.existingEvaluation ?? {
+          recordId,
+          pmid: item.article.pmid?.trim() || '',
+          d1: 'na',
+          d2: 'na',
+          d3: 'na',
+          d4: 'na',
+          d5: 'na',
+          overall: 'na',
+          studyDesign: design,
+          sourceType: incomingSourceType
+        };
+        finalEvaluation = {
+          ...base,
+          recordId,
+          extractedData,
+          pdfMeta: item.pdfMeta
+        };
+      } else if (item.existingEvaluation) {
+        // Échec partiel RoB sur une étude déjà évaluée (ex. résumé) : conserver son RoB existant
+        // et son sourceType sans écraser en `overall: 'na'` ni empoisonner le cache SHA-256.
+        finalEvaluation = {
+          ...item.existingEvaluation,
+          recordId,
+          extractedData,
+          pdfMeta: item.pdfMeta
+        };
+      }
+      // Sinon (tool !== null, robError, aucune évaluation existante) : ne pas créer
+      // d'entrée `overall: 'na'` qui éjecterait l'étude de la grille RoB 2 / ROBINS-I.
     }
 
     if (finalEvaluation) {
@@ -932,8 +967,10 @@ export async function runFullTextPdfAnalysisBatch(
   // Warm-up cache 30 min sur la première unité effectuant un appel IA avant de lancer la concurrence
   if (totalCount >= 2 && concurrency > 1) {
     while (nextIndex < totalCount && !cacheWarmed) {
-      if (abortSignal?.aborted) {
-        aborted = true;
+      if (abortSignal?.aborted || fatalErrorMessage !== null) {
+        if (abortSignal?.aborted) {
+          aborted = true;
+        }
         return {
           outcomes,
           evaluations,
@@ -941,13 +978,16 @@ export async function runFullTextPdfAnalysisBatch(
           skippedFromCacheCount,
           failedRobCount,
           failedMatrixCount,
-          aborted
+          aborted,
+          ...(fatalErrorMessage ? { fatalError: fatalErrorMessage } : {})
         };
       }
       const warmIdx = nextIndex++;
       await processOne(items[warmIdx]);
-      if (abortSignal?.aborted) {
-        aborted = true;
+      if (abortSignal?.aborted || fatalErrorMessage !== null) {
+        if (abortSignal?.aborted) {
+          aborted = true;
+        }
         return {
           outcomes,
           evaluations,
@@ -955,7 +995,8 @@ export async function runFullTextPdfAnalysisBatch(
           skippedFromCacheCount,
           failedRobCount,
           failedMatrixCount,
-          aborted
+          aborted,
+          ...(fatalErrorMessage ? { fatalError: fatalErrorMessage } : {})
         };
       }
     }
@@ -964,8 +1005,10 @@ export async function runFullTextPdfAnalysisBatch(
   const remainingCount = totalCount - nextIndex;
   const workers = Array.from({ length: Math.min(concurrency, Math.max(0, remainingCount)) }, async () => {
     while (nextIndex < totalCount) {
-      if (abortSignal?.aborted) {
-        aborted = true;
+      if (abortSignal?.aborted || fatalErrorMessage !== null) {
+        if (abortSignal?.aborted) {
+          aborted = true;
+        }
         return;
       }
       const idx = nextIndex++;
@@ -982,6 +1025,7 @@ export async function runFullTextPdfAnalysisBatch(
     skippedFromCacheCount,
     failedRobCount,
     failedMatrixCount,
-    aborted
+    aborted,
+    ...(fatalErrorMessage ? { fatalError: fatalErrorMessage } : {})
   };
 }

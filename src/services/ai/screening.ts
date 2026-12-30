@@ -13,6 +13,7 @@ import { getAiConfig } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
+  OpenAiFatalRequestError,
   OpenAiParseError,
   callOpenAiStructured
 } from '../openAiClient';
@@ -765,7 +766,10 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       throw createAbortError();
     }
     if (err instanceof OpenAiAuthError) {
-      throw new Error(mapErrorToUserMessage(err));
+      throw new OpenAiAuthError(mapErrorToUserMessage(err));
+    }
+    if (err instanceof OpenAiFatalRequestError) {
+      throw new OpenAiFatalRequestError(mapErrorToUserMessage(err), err.status);
     }
     if (err instanceof OpenAiParseError) {
       if (abortSignal?.aborted) throw createAbortError();

@@ -105,6 +105,16 @@ export function mapErrorToUserMessage(err: unknown, locale?: 'fr' | 'en'): strin
     }
   }
 
+  if (
+    lower.includes('session expir') ||
+    lower.includes('session_invalid') ||
+    lower.includes('accès non autorisé') ||
+    lower.includes('unauthorized access')
+  ) {
+    return isEn
+      ? 'Session expired or unauthorized access. Please sign in again.'
+      : 'Session expirée ou accès non autorisé. Veuillez vous reconnecter.';
+  }
   if (lower.includes('503') || lower.includes('529') || lower.includes('overloaded') || lower.includes('high demand') || lower.includes('unavailable')) {
     return isEn
       ? 'The OpenAI server is experiencing high demand. Automatic fallback to the backup model was triggered; please retry in a few seconds.'
@@ -145,7 +155,7 @@ export function mapErrorToUserMessage(err: unknown, locale?: 'fr' | 'en'): strin
 
   const cleaned = raw.replace(/^Error:\s*/i, '').trim();
   const isAlreadyLocalizedClinicalMessage =
-    /^(?:Erreur (?:lors de l'interrogation )?PubMed|Espace de stockage local saturé|Le modèle IA a renvoyé|La réponse (?:du modèle IA|de l'audit IA|OpenAI)|Aucune clé API|Identifiants HeTOP|Impossible de joindre|Connexion réussie|Le format|Aucun article)/i.test(
+    /^(?:Erreur (?:lors de l'interrogation )?PubMed|Espace de stockage local saturé|Le modèle IA a renvoyé|La réponse (?:du modèle IA|de l'audit IA|OpenAI)|Aucune clé API|Identifiants HeTOP|Impossible de joindre|Connexion réussie|Le format|Aucun article|Limite de requêtes ou de crédit|OpenAI request rate or credit limit|Session expirée|Session expired|Clé API OpenAI manquante|Missing or invalid OpenAI API key)/i.test(
       cleaned
     );
   if (isAlreadyLocalizedClinicalMessage) {

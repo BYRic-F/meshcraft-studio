@@ -258,7 +258,18 @@ export function usePrismaWorkflowActions(
   const cancelRobRef = useRef<boolean>(false);
   const robAbortRef = useRef<AbortController | null>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
+  const screeningBusyRef = useRef<boolean>(false);
+  const robOrPdfBusyRef = useRef<boolean>(false);
+  const onScreeningActiveChangeRef = useRef(onScreeningActiveChange);
+  const onRobActivityChangeRef = useRef(onRobActivityChange);
   const hydratedForQueryRef = useRef<string>(hydratedForQuery || '');
+
+  useEffect(() => {
+    onScreeningActiveChangeRef.current = onScreeningActiveChange;
+  }, [onScreeningActiveChange]);
+  useEffect(() => {
+    onRobActivityChangeRef.current = onRobActivityChange;
+  }, [onRobActivityChange]);
 
   useEffect(() => {
     importBatchesRef.current = importBatches;
@@ -290,11 +301,16 @@ export function usePrismaWorkflowActions(
 
   useEffect(() => {
     return () => {
+      sessionIdRef.current += 1;
+      screeningBusyRef.current = false;
+      robOrPdfBusyRef.current = false;
       cancelScreeningRef.current = true;
       screeningAbortRef.current?.abort();
       cancelRobRef.current = true;
       robAbortRef.current?.abort();
       pdfAbortRef.current?.abort();
+      onScreeningActiveChangeRef.current?.(false);
+      onRobActivityChangeRef.current?.(false);
     };
   }, []);
 
@@ -618,8 +634,17 @@ export function usePrismaWorkflowActions(
   };
 
   const runScreeningOnTargetSlice = async (targetSlice: readonly ScreenedArticle[]) => {
-    if (isScreening || isLoadingCorpus || isImportingRis || targetSlice.length === 0) return;
+    if (
+      screeningBusyRef.current ||
+      isScreening ||
+      isLoadingCorpus ||
+      isImportingRis ||
+      targetSlice.length === 0
+    ) {
+      return;
+    }
 
+    screeningBusyRef.current = true;
     const activeSession = sessionIdRef.current;
     setConfirmAllScreening(false);
     setIsScreening(true);
@@ -708,6 +733,7 @@ export function usePrismaWorkflowActions(
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
+      screeningBusyRef.current = false;
       if (screeningAbortRef.current === controller) {
         screeningAbortRef.current = null;
       }
@@ -803,10 +829,11 @@ export function usePrismaWorkflowActions(
   };
 
   const handleRunBatchRob2 = async (limit?: number) => {
-    if (isEvaluatingRob) return;
+    if (robOrPdfBusyRef.current || isEvaluatingRob || isAnalyzingPdfs) return;
     const toEvaluate = selectUnassessedRobBatch(step4ScopedArticles, robEvaluations, limit);
     if (toEvaluate.length === 0) return;
 
+    robOrPdfBusyRef.current = true;
     const activeSession = sessionIdRef.current;
     setConfirmAllRob(false);
     setIsEvaluatingRob(true);
@@ -890,6 +917,7 @@ export function usePrismaWorkflowActions(
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
+      robOrPdfBusyRef.current = false;
       if (robAbortRef.current === controller) {
         robAbortRef.current = null;
       }
@@ -1050,7 +1078,7 @@ export function usePrismaWorkflowActions(
   };
 
   const handleAnalyzeMatchedPdfs = async (options?: { readonly forceReanalyze?: boolean }) => {
-    if (isAnalyzingPdfs || isExtractingPdfs) return;
+    if (robOrPdfBusyRef.current || isAnalyzingPdfs || isExtractingPdfs || isEvaluatingRob) return;
     const articleById = new Map<string, ScreenedArticle>();
     for (const art of step4ScopedArticles) {
       articleById.set(getArticleKey(art), art);
@@ -1083,6 +1111,7 @@ export function usePrismaWorkflowActions(
 
     if (batchItems.length === 0) return;
 
+    robOrPdfBusyRef.current = true;
     const activeSession = sessionIdRef.current;
     setIsAnalyzingPdfs(true);
     setFeedbackBanner(null);
@@ -1113,8 +1142,10 @@ export function usePrismaWorkflowActions(
           },
           onStudyComplete: (outcome) => {
             if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
-            if (outcome.evaluation) {
+            if (outcome.evaluation && !outcome.robError && !outcome.matrixError) {
               completedRecordIds.add(outcome.recordId);
+            }
+            if (outcome.evaluation) {
               const nextEval = outcome.evaluation;
               setRobEvaluations(prev => {
                 const existing = prev[outcome.recordId];
@@ -1142,7 +1173,12 @@ export function usePrismaWorkflowActions(
         );
       }
 
-      if (result.aborted || controller.signal.aborted) {
+      if (result.fatalError) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: result.fatalError
+        });
+      } else if (result.aborted || controller.signal.aborted) {
         setFeedbackBanner({
           kind: 'info',
           text: t.step4.pdfAnalysisStoppedFeedback.replace('{n}', String(completedRecordIds.size))
@@ -1166,6 +1202,7 @@ export function usePrismaWorkflowActions(
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
+      robOrPdfBusyRef.current = false;
       if (pdfAbortRef.current === controller) {
         pdfAbortRef.current = null;
       }
@@ -1177,8 +1214,17 @@ export function usePrismaWorkflowActions(
   };
 
   const handleAnalyzePmcOpenAccess = async (options?: { readonly forceReanalyze?: boolean }) => {
-    if (isAnalyzingPdfs || isExtractingPdfs || step4ScopedArticles.length === 0) return;
+    if (
+      robOrPdfBusyRef.current ||
+      isAnalyzingPdfs ||
+      isExtractingPdfs ||
+      isEvaluatingRob ||
+      step4ScopedArticles.length === 0
+    ) {
+      return;
+    }
 
+    robOrPdfBusyRef.current = true;
     const activeSession = sessionIdRef.current;
     const forceReanalyze = Boolean(options?.forceReanalyze);
     setIsAnalyzingPdfs(true);
@@ -1254,6 +1300,7 @@ export function usePrismaWorkflowActions(
       let networkErrorCount = 0;
       let downloadedCount = 0;
       let nextDlIdx = 0;
+      let fatalPmcReason: string | null = null;
 
       setPdfAnalysisProgress({
         current: 0,
@@ -1263,10 +1310,28 @@ export function usePrismaWorkflowActions(
 
       const downloadWorker = async () => {
         while (nextDlIdx < pmcCandidates.length) {
-          if (controller.signal.aborted || sessionIdRef.current !== activeSession) return;
+          if (
+            controller.signal.aborted ||
+            sessionIdRef.current !== activeSession ||
+            fatalPmcReason !== null
+          ) {
+            return;
+          }
           const current = pmcCandidates[nextDlIdx++];
           const res = await fetchAndExtractPmcXml(current.pmcid, controller.signal);
-          if (controller.signal.aborted || sessionIdRef.current !== activeSession) return;
+          if (
+            controller.signal.aborted ||
+            sessionIdRef.current !== activeSession ||
+            fatalPmcReason !== null
+          ) {
+            return;
+          }
+
+          if (res.status === 'fatal_auth' || res.status === 'missing_key') {
+            fatalPmcReason = res.reason;
+            controller.abort();
+            return;
+          }
 
           downloadedCount += 1;
           setPdfAnalysisProgress({
@@ -1299,7 +1364,15 @@ export function usePrismaWorkflowActions(
       const dlWorkerCount = Math.min(PMC_DOWNLOAD_CONCURRENCY, pmcCandidates.length);
       await Promise.all(Array.from({ length: dlWorkerCount }, () => downloadWorker()));
 
-      if (sessionIdRef.current !== activeSession || controller.signal.aborted) return;
+      if (sessionIdRef.current !== activeSession) return;
+      if (fatalPmcReason !== null) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: fatalPmcReason
+        });
+        return;
+      }
+      if (controller.signal.aborted) return;
 
       if (readyItems.length === 0) {
         setFeedbackBanner(
@@ -1355,23 +1428,31 @@ export function usePrismaWorkflowActions(
       });
 
       if (sessionIdRef.current !== activeSession) return;
-      setFeedbackBanner(
-        buildPmcAnalysisOutcomeBanner({
-          readyCount: readyItems.length,
-          completedCount: result.completedCount,
-          unavailableCount,
-          networkErrorCount,
-          failedRobCount: result.failedRobCount,
-          failedMatrixCount: result.failedMatrixCount,
-          aborted: result.aborted || controller.signal.aborted,
-          labels: t.step4
-        })
-      );
+      if (result.fatalError) {
+        setFeedbackBanner({
+          kind: 'error',
+          text: result.fatalError
+        });
+      } else {
+        setFeedbackBanner(
+          buildPmcAnalysisOutcomeBanner({
+            readyCount: readyItems.length,
+            completedCount: result.completedCount,
+            unavailableCount,
+            networkErrorCount,
+            failedRobCount: result.failedRobCount,
+            failedMatrixCount: result.failedMatrixCount,
+            aborted: result.aborted || controller.signal.aborted,
+            labels: t.step4
+          })
+        );
+      }
     } catch (err: unknown) {
       if (sessionIdRef.current === activeSession && !(err instanceof DOMException && err.name === 'AbortError')) {
         setFeedbackBanner({ kind: 'error', text: mapErrorToUserMessage(err) });
       }
     } finally {
+      robOrPdfBusyRef.current = false;
       if (pdfAbortRef.current === controller) {
         pdfAbortRef.current = null;
       }

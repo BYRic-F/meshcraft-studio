@@ -14,6 +14,7 @@ import { getAiConfig } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
+  OpenAiFatalRequestError,
   OpenAiParseError,
   callOpenAiStructured
 } from '../openAiClient';
@@ -509,7 +510,10 @@ ${buildUntrustedRecordsBlock(untrustedPayload)}`;
       throw createAbortError();
     }
     if (err instanceof OpenAiAuthError) {
-      throw new Error(mapErrorToUserMessage(err));
+      throw new OpenAiAuthError(mapErrorToUserMessage(err));
+    }
+    if (err instanceof OpenAiFatalRequestError) {
+      throw new OpenAiFatalRequestError(mapErrorToUserMessage(err), err.status);
     }
     if (err instanceof OpenAiParseError) {
       if (!err.rawText || !err.rawText.trim()) {
@@ -658,10 +662,18 @@ export interface Rob2IsolatedEvaluationOutcome {
 
 export function isFatalAuthErrorMessage(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return (
+  const isFatalQuotaOrAuthClass =
     err instanceof OpenAiAuthError ||
+    (err instanceof OpenAiFatalRequestError &&
+      (err.status === 401 || err.status === 403 || err.status === 422 || err.status === 429));
+  return (
+    isFatalQuotaOrAuthClass ||
     msg.includes('clé api') ||
     msg.includes('api key') ||
+    msg.includes('session expir') ||
+    msg.includes('session_invalid') ||
+    msg.includes('accès non autorisé') ||
+    msg.includes('unauthorized access') ||
     msg.includes('401') ||
     msg.includes('403') ||
     msg.includes('model_not_found') ||
@@ -675,6 +687,10 @@ export function isFatalAuthErrorMessage(err: unknown): boolean {
     msg.includes('exceeded your current quota') ||
     msg.includes('quota openai') ||
     msg.includes('crédit openai') ||
+    msg.includes('crédit atteinte') ||
+    msg.includes('credit limit') ||
+    msg.includes('solde prépayé') ||
+    msg.includes('prepaid balance') ||
     msg.includes('billing')
   );
 }
@@ -838,7 +854,8 @@ export async function runRoB2BatchEvaluationIsolated(
 
   const evaluateChunkWithIsolation = async (
     chunk: Rob2BatchArticleInput[],
-    allowMissingRetry = true
+    allowMissingRetry = true,
+    allowBisection = true
   ): Promise<void> => {
     if (abortSignal?.aborted) {
       aborted = true;
@@ -896,10 +913,10 @@ export async function runRoB2BatchEvaluationIsolated(
         fatalError = err;
         throw err;
       }
-      if (err instanceof Rob2JsonParseError && chunk.length > 2) {
+      if (err instanceof Rob2JsonParseError && allowBisection && chunk.length > 2) {
         const mid = Math.ceil(chunk.length / 2);
-        await evaluateChunkWithIsolation(chunk.slice(0, mid), allowMissingRetry);
-        await evaluateChunkWithIsolation(chunk.slice(mid), allowMissingRetry);
+        await evaluateChunkWithIsolation(chunk.slice(0, mid), allowMissingRetry, false);
+        await evaluateChunkWithIsolation(chunk.slice(mid), allowMissingRetry, false);
         return;
       }
       failedBatches += 1;

@@ -413,21 +413,42 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     [wizardMode, articles, robEvaluations, step4IncludeMaybe, locale]
   );
 
-  const includedDesignCounts = useMemo(
-    () => computeIncludedDesignCounts(readingMatrixRows),
-    [readingMatrixRows]
-  );
-
   const robPageSlice = paginateItems(step4ScopedArticles, step4Page, PAGE_SIZE);
   const matrixPageSlice = paginateItems(readingMatrixRows, step4Page, PAGE_SIZE);
   const exclusionSummary = computeExclusionReasonSummary(metrics.exclusionBreakdown);
 
   const readingMatrixMarkdown = useMemo(
     () =>
-      wizardMode === 'step4' && (step4Tab === 'matrix' || step4Tab === 'report')
+      wizardMode === 'step4' && step4Tab === 'matrix'
         ? exportReadingMatrixMarkdown(readingMatrixRows, locale)
         : '',
     [wizardMode, step4Tab, readingMatrixRows, locale]
+  );
+
+  // Périmètre strictement `included` pour le Chapitre Méthodes PRISMA 2020 et sa matrice annexée
+  // (évite toute désynchronisation quand `step4IncludeMaybe` est activé dans les onglets RoB/Matrice).
+  const reportMatrixRows = useMemo(
+    () =>
+      wizardMode === 'step4' && step4Tab === 'report'
+        ? buildReadingMatrixRows(articles, robEvaluations, {
+            includeMaybe: false,
+            locale
+          })
+        : [],
+    [wizardMode, step4Tab, articles, robEvaluations, locale]
+  );
+
+  const reportIncludedDesignCounts = useMemo(
+    () => computeIncludedDesignCounts(reportMatrixRows),
+    [reportMatrixRows]
+  );
+
+  const reportMatrixMarkdown = useMemo(
+    () =>
+      wizardMode === 'step4' && step4Tab === 'report'
+        ? exportReadingMatrixMarkdown(reportMatrixRows, locale)
+        : '',
+    [wizardMode, step4Tab, reportMatrixRows, locale]
   );
 
   const methodsReportText = useMemo(() => {
@@ -443,7 +464,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       embaseQuery,
       cochraneQuery,
       locale,
-      includedDesignCounts,
+      includedDesignCounts: reportIncludedDesignCounts,
       prosperoId,
       settings,
       mappedBlocks,
@@ -461,7 +482,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     embaseQuery,
     cochraneQuery,
     locale,
-    includedDesignCounts,
+    reportIncludedDesignCounts,
     prosperoId,
     settings,
     mappedBlocks,
@@ -473,9 +494,9 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     return (
       methodsReportText +
       `\n\n${t.step4.reportMatrixMarkdownHeading}\n\n` +
-      readingMatrixMarkdown
+      reportMatrixMarkdown
     );
-  }, [wizardMode, step4Tab, methodsReportText, readingMatrixMarkdown, t.step4.reportMatrixMarkdownHeading]);
+  }, [wizardMode, step4Tab, methodsReportText, reportMatrixMarkdown, t.step4.reportMatrixMarkdownHeading]);
 
   // ============================================================================
   // RENDU CONDITIONNEL (TOUS LES HOOKS SONT EXÉCUTÉS AU-DESSUS INCONDITIONNELLEMENT)
@@ -711,7 +732,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
         <Step4ReportTab
           methodsReportText={methodsReportText}
           fullReportText={fullReportText}
-          readingMatrixRows={readingMatrixRows}
+          readingMatrixRows={reportMatrixRows}
           copiedFlag={copiedFlag}
           handleCopyText={actions.handleCopyText}
           onOpenMatrixTab={tab => {

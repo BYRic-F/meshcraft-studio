@@ -157,17 +157,16 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
             ok: true,
             latencyMs,
             httpStatus: upstreamRes.status,
-            message: `Connecté à OpenAI (${latencyMs} ms)`
+            message: `Clé OpenAI reconnue (${latencyMs} ms) — solde prépayé vérifié au premier appel IA`
           },
           200
         );
       }
 
-      if (usingStoredSecret) {
-        await markUserSecretValidated(db, user.id, 'openai', false);
-      }
-
       if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+        if (usingStoredSecret) {
+          await markUserSecretValidated(db, user.id, 'openai', false);
+        }
         return jsonResponse(
           {
             ok: false,
@@ -204,9 +203,6 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         200
       );
     } catch (err: unknown) {
-      if (usingStoredSecret) {
-        await markUserSecretValidated(db, user.id, 'openai', false);
-      }
       const latencyMs = Math.max(1, Date.now() - startMs);
       const raw = redactSecretFromText(
         err instanceof Error ? err.message : String(err),
@@ -309,11 +305,10 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         );
       }
 
-      if (usingStoredSecret) {
-        await markUserSecretValidated(db, user.id, 'ncbi', false);
-      }
-
       if (upstreamRes.status === 400 || upstreamRes.status === 401 || upstreamRes.status === 403) {
+        if (usingStoredSecret) {
+          await markUserSecretValidated(db, user.id, 'ncbi', false);
+        }
         return jsonResponse(
           {
             ok: false,
@@ -350,9 +345,6 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
         200
       );
     } catch (err: unknown) {
-      if (usingStoredSecret) {
-        await markUserSecretValidated(db, user.id, 'ncbi', false);
-      }
       const latencyMs = Math.max(1, Date.now() - startMs);
       const raw = redactSecretFromText(
         err instanceof Error ? err.message : String(err),
@@ -467,11 +459,10 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       );
     }
 
-    if (usingStoredSecret) {
-      await markUserSecretValidated(db, user.id, 'hetop', false);
-    }
-
     if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+      if (usingStoredSecret) {
+        await markUserSecretValidated(db, user.id, 'hetop', false);
+      }
       return jsonResponse(
         {
           ok: false,
@@ -508,9 +499,6 @@ export const onRequestPost: PagesFunction<Env, 'provider', PagesFunctionData> = 
       200
     );
   } catch (err: unknown) {
-    if (usingStoredSecret) {
-      await markUserSecretValidated(db, user.id, 'hetop', false);
-    }
     const latencyMs = Math.max(1, Date.now() - startMs);
     const raw = redactSecretFromText(
       err instanceof Error ? err.message : String(err),

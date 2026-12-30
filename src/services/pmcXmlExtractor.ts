@@ -58,10 +58,24 @@ export interface PmcNetworkErrorResult {
   readonly reason: string;
 }
 
+export interface PmcFatalAuthResult {
+  readonly status: 'fatal_auth';
+  readonly pmcid: string;
+  readonly reason: string;
+}
+
+export interface PmcMissingKeyResult {
+  readonly status: 'missing_key';
+  readonly pmcid: string;
+  readonly reason: string;
+}
+
 export type PmcXmlExtractionResult =
   | PmcExtractedDocument
   | PmcUnavailableResult
-  | PmcNetworkErrorResult;
+  | PmcNetworkErrorResult
+  | PmcFatalAuthResult
+  | PmcMissingKeyResult;
 
 // ============================================================================
 // 1. ADAPTATEUR XML UNIFIÉ (DOMParser NAVIGATEUR + PARSEUR PUR TS NODE/VITEST)
@@ -925,9 +939,9 @@ export async function fetchAndExtractPmcXml(
 
       if (inspectResponseForAuthInvalidation(res)) {
         return {
-          status: 'network_error',
+          status: 'fatal_auth',
           pmcid,
-          reason: 'Session expirée ou non autorisée.'
+          reason: 'Session expirée ou accès non autorisé. Veuillez vous reconnecter.'
         };
       }
 
@@ -938,9 +952,9 @@ export async function fetchAndExtractPmcXml(
 
       if (res.status === 422) {
         return {
-          status: 'network_error',
+          status: 'missing_key',
           pmcid,
-          reason: 'Clé API NCBI PubMed non configurée pour votre compte.'
+          reason: 'Clé API NCBI PubMed non configurée. Ouvrez les Paramètres pour enregistrer votre clé NCBI.'
         };
       }
 

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Info,
+  LogOut,
   Stethoscope
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -36,7 +37,7 @@ export default function OnboardingModal({
   onComplete
 }: OnboardingModalProps) {
   const { t } = useTranslation();
-  const { user, clearLinkCallbackNotice } = useAuth();
+  const { user, logout, clearLinkCallbackNotice } = useAuth();
   const userId = user?.id ?? null;
   const [isStep2Validating, setIsStep2Validating] = useState<boolean>(false);
 
@@ -185,6 +186,15 @@ export default function OnboardingModal({
                 );
               })}
             </nav>
+
+            <button
+              type="button"
+              onClick={() => { void logout(); }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-600 hover:text-rose-700 text-xs font-medium transition-colors cursor-pointer shrink-0 self-start md:self-center"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{t.auth.signOutBtn}</span>
+            </button>
           </div>
         </div>
 

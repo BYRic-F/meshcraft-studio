@@ -73,7 +73,11 @@ import {
 } from './services/localAiService';
 import type { CompiledAxisInventory, StructuredAxis } from './types/structuredQuery';
 import type { ScreenedArticle } from './services/agentScreener';
-import type { CorpusDeduplicationStats, SourceImportBatch } from './services/studyRecordTypes';
+import {
+  getArticleKey,
+  type CorpusDeduplicationStats,
+  type SourceImportBatch
+} from './services/studyRecordTypes';
 import type { ProsperoDraftRecord, ProsperoReviewProgress } from './services/prosperoService';
 import {
   SavedReviewSnapshot,
@@ -1475,6 +1479,8 @@ function MeSHcraftStudioShell() {
       setIsUpdatingQuery(false);
       setIsRunningAiAudit(false);
       setIsAiAuditStale(false);
+      setIsScreeningActive(false);
+      setIsRobOrPdfActive(false);
       let restoredUnsaved = false;
       if (!isNamedReview && snapshot.sourceReviewId) {
         if (typeof snapshot.hasUnsavedNamedReviewChanges === 'boolean') {
@@ -2047,6 +2053,8 @@ function MeSHcraftStudioShell() {
     setIsUpdatingQuery(false);
     setIsRunningAiAudit(false);
     setIsAiAuditStale(false);
+    setIsScreeningActive(false);
+    setIsRobOrPdfActive(false);
     pendingBaselineCaptureRef.current = true;
     setBaselineSyncNonce((n) => n + 1);
     hasUnsavedReviewChangesRef.current = false;
@@ -2100,15 +2108,22 @@ function MeSHcraftStudioShell() {
 
   const reviewProgress: ProsperoReviewProgress = useMemo(() => {
     let totalScreened = 0;
+    let robEvaluatedCount = 0;
     for (const art of screenedArticles) {
       if (art.status === 'included' || art.status === 'maybe' || art.status === 'excluded') {
         totalScreened += 1;
+      }
+      if (art.status === 'included') {
+        const key = getArticleKey(art);
+        if (robEvaluations[key] || (art.pmid && robEvaluations[art.pmid])) {
+          robEvaluatedCount += 1;
+        }
       }
     }
     return {
       corpusLoadedCount: screenedArticles.length,
       totalScreened,
-      robEvaluatedCount: Object.keys(robEvaluations).length
+      robEvaluatedCount
     };
   }, [screenedArticles, robEvaluations]);
 

@@ -20,9 +20,12 @@ import {
   type UserPreferences
 } from '../services/authService';
 import { clearAllCredentials, saveAiConfig } from '../services/aiConfigService';
+import { clearAiScreeningCache } from '../services/ai/screening';
 import { purgeLocalReviewDatabases } from '../services/cloudReviewStorageAdapter';
 import { broadcastCrossTabEvent, subscribeCrossTabEvents } from '../services/crossTabSync';
+import { clearMeshResolutionCaches } from '../services/meshDatabase';
 import { purgeLegacyUnscopedOnboardingKeys } from '../services/onboardingState';
+import { resetSessionOpenAiUsage } from '../services/openAiClient';
 import {
   getSecretsStatus,
   hasLoadedServerSecretsStatus,
@@ -31,6 +34,13 @@ import {
   subscribeSecretsStatus,
   type SecretsStatusMap
 } from '../services/secretsService';
+
+function resetAllInMemoryUserCaches(): void {
+  clearAllCredentials();
+  clearMeshResolutionCaches();
+  clearAiScreeningCache();
+  resetSessionOpenAiUsage();
+}
 
 export interface LinkCallbackNotice {
   readonly ok: boolean;
@@ -161,6 +171,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         lastInvalidationCodeRef.current = null;
         setSessionExpiredNotice(false);
         if (userChanged) {
+          resetAllInMemoryUserCaches();
           setSecretsLoaded(false);
           setSecretsStatus(null);
         }
@@ -205,6 +216,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setIdentities([]);
         setPreferences(null);
         setPendingUsersCount(0);
+        resetAllInMemoryUserCaches();
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         setSecretsLoaded(false);
@@ -243,6 +255,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setUser(null);
         setIdentities([]);
         setPreferences(null);
+        resetAllInMemoryUserCaches();
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         setSecretsLoaded(false);
@@ -287,6 +300,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setIdentities([]);
         setPreferences(null);
         setPendingUsersCount(0);
+        resetAllInMemoryUserCaches();
         resetCachedSecretsStatus();
         setSecretsStatus(null);
         setSecretsLoaded(false);
@@ -331,6 +345,24 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const logout = useCallback(async () => {
     lastInvalidationCodeRef.current = 'logout';
     previousAuthUserIdRef.current = null;
+    // Démonter immédiatement l'arbre authentifié (adapter.dispose()) avant logoutSession()
+    // afin qu'aucune requête en vol ne reçoive 401 et ne ré-écrive IDB après la purge.
+    if (isMountedRef.current) {
+      setAuthenticated(false);
+      setUser(null);
+      setIdentities([]);
+      setPreferences(null);
+      setPendingUsersCount(0);
+      setSecretsStatus(null);
+      setSecretsLoaded(false);
+      setSessionExpiredNotice(false);
+      setLinkCallbackNotice(null);
+    }
+    broadcastCrossTabEvent({
+      type: 'auth_changed',
+      userId: null,
+      reason: 'logout'
+    });
     try {
       await logoutSession();
     } catch {
@@ -338,25 +370,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     } finally {
       purgeLegacyClientSecrets();
       purgeLegacyUnscopedOnboardingKeys();
-      clearAllCredentials();
+      resetAllInMemoryUserCaches();
       resetCachedSecretsStatus();
       await purgeLocalReviewDatabases();
-      broadcastCrossTabEvent({
-        type: 'auth_changed',
-        userId: null,
-        reason: 'logout'
-      });
-      if (isMountedRef.current) {
-        setAuthenticated(false);
-        setUser(null);
-        setIdentities([]);
-        setPreferences(null);
-        setPendingUsersCount(0);
-        setSecretsStatus(null);
-        setSecretsLoaded(false);
-        setSessionExpiredNotice(false);
-        setLinkCallbackNotice(null);
-      }
     }
   }, []);
 

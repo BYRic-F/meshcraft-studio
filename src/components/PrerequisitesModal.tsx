@@ -484,6 +484,10 @@ export default function PrerequisitesModal({
 
             {aiStatus ? (
               <PrerequisiteFeedbackBox ok={aiStatus.online} message={aiStatus.message} />
+            ) : isOpenAiValidated ? (
+              <p className="text-[11px] text-emerald-700">
+                {t.prerequisitesModal.openaiCreditNote}
+              </p>
             ) : (
               <p className="text-[11px] text-slate-500">
                 {isOpenAiConfiguredOnServer || apiKey.trim().length >= 10

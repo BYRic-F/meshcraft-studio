@@ -460,6 +460,7 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
         studyDesign: 'rct',
         tool: 'rob2',
         sourceType: 'fulltext_pdf',
+        signalingQuestions: makeRob2FullTextPayload().signalingQuestions,
         extractedData: makeMatrixPayload(),
         pdfMeta
       };
@@ -514,6 +515,7 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
         studyDesign: 'rct',
         tool: 'rob2',
         sourceType: 'fulltext_pdf',
+        signalingQuestions: makeRob2FullTextPayload().signalingQuestions,
         pdfMeta
       };
 
@@ -597,6 +599,7 @@ describe('Lot FinOps v4 — Cache PDF, warm-up lot 0, dédup SHA-256, nettoyage 
         studyDesign: 'rct',
         tool: 'rob2',
         sourceType: 'fulltext_pdf',
+        signalingQuestions: makeRob2FullTextPayload().signalingQuestions,
         extractedData: makeMatrixPayload(),
         pdfMeta
       };

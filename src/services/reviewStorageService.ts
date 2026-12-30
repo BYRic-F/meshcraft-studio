@@ -150,6 +150,7 @@ export function isQuotaExceededError(err: unknown): boolean {
 }
 
 const SENSITIVE_KEY_PATTERN = /(api[_-]?key|password|passwd|secret|token|authorization|hetop_?pass|hetop_?user|credentials)/i;
+const CANONICAL_RECORD_KEY_RE = /^(?:pmid|doi|cochrane|embase|registry|fp):/i;
 
 const memoryStore = new Map<string, SavedReviewSnapshot>();
 
@@ -175,15 +176,22 @@ function openReviewsDb(): Promise<IDBDatabase> {
   });
 }
 
-function stripSensitiveKeys(value: unknown): unknown {
+function stripSensitiveKeys(value: unknown, parentKey?: string): unknown {
   if (Array.isArray(value)) {
     return value.map(item => stripSensitiveKeys(item));
   }
+  const isRobDictionary = parentKey === 'robEvaluations';
   if (value instanceof Map) {
     const clean: Record<string, unknown> = {};
     for (const [key, val] of value.entries()) {
       const keyStr = String(key);
-      if (SENSITIVE_KEY_PATTERN.test(keyStr)) continue;
+      if (
+        !isRobDictionary &&
+        !CANONICAL_RECORD_KEY_RE.test(keyStr) &&
+        SENSITIVE_KEY_PATTERN.test(keyStr)
+      ) {
+        continue;
+      }
       clean[keyStr] = stripSensitiveKeys(val);
     }
     return clean;
@@ -191,8 +199,14 @@ function stripSensitiveKeys(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const clean: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(key)) continue;
-      clean[key] = stripSensitiveKeys(val);
+      if (
+        !isRobDictionary &&
+        !CANONICAL_RECORD_KEY_RE.test(key) &&
+        SENSITIVE_KEY_PATTERN.test(key)
+      ) {
+        continue;
+      }
+      clean[key] = stripSensitiveKeys(val, key);
     }
     return clean;
   }
@@ -260,6 +274,7 @@ export function computeReviewSummary(
   const loadedArticlesCount = screenedArticles.length;
   let screenedCount = 0;
   let includedCount = 0;
+  const includedArticleKeys = new Set<string>();
 
   for (const art of screenedArticles) {
     if (art.status === 'included' || art.status === 'maybe' || art.status === 'excluded') {
@@ -267,10 +282,27 @@ export function computeReviewSummary(
     }
     if (art.status === 'included') {
       includedCount += 1;
+      if (typeof art.id === 'string' && art.id.trim()) {
+        includedArticleKeys.add(art.id.trim());
+      }
+      const normPmid = normalizePmid(art.identifiers?.pmid ?? art.pmid);
+      if (normPmid) {
+        includedArticleKeys.add(normPmid);
+        includedArticleKeys.add(`pmid:${normPmid}`);
+      }
     }
   }
 
-  const robAssessedCount = Object.keys(robEvaluations || {}).length;
+  let robAssessedCount = 0;
+  for (const [key, evaluation] of Object.entries(robEvaluations || {})) {
+    if (!evaluation) continue;
+    if (
+      includedArticleKeys.has(key) ||
+      (evaluation.recordId && includedArticleKeys.has(evaluation.recordId))
+    ) {
+      robAssessedCount += 1;
+    }
+  }
 
   return {
     pubmedHits,

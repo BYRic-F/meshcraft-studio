@@ -667,6 +667,7 @@ export interface TranslationDictionary {
     readonly statusPendingValidationBadge: string;
     readonly statusMissingBadge: string;
     readonly statusTestingBadge: string;
+    readonly openaiCreditNote: string;
     readonly validateBtn: string;
     readonly validatingBtn: string;
     readonly validationFailedSummary: string;
@@ -1561,6 +1562,7 @@ export const frDictionary: TranslationDictionary = {
     statusPendingValidationBadge: 'À valider',
     statusMissingBadge: 'Manquante',
     statusTestingBadge: 'Test en cours…',
+    openaiCreditNote: 'Clé reconnue · solde prépayé vérifié au premier appel IA',
     validateBtn: 'Valider',
     validatingBtn: 'Validation des 3 clés…',
     validationFailedSummary: 'Validation bloquée — corrigez les accès en erreur : {providers}.',
@@ -2455,6 +2457,7 @@ export const enDictionary: TranslationDictionary = {
     statusPendingValidationBadge: 'Needs validation',
     statusMissingBadge: 'Missing',
     statusTestingBadge: 'Testing…',
+    openaiCreditNote: 'Key recognized · prepaid balance verified on first AI call',
     validateBtn: 'Validate',
     validatingBtn: 'Validating all 3 keys…',
     validationFailedSummary: 'Validation blocked — fix the failing credentials: {providers}.',
