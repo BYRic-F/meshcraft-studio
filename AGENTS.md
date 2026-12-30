@@ -23,12 +23,13 @@
 | `src/components/EquationOutput.tsx` (~1.1k L) | Step 2 root orchestrator (`QuerySyncPayload`, `EquationOutputProps`), 3-DB editor, unified CTA bar, benchmark PMIDs & PROSPERO accordion (`src/components/equation/*`). |
 | `src/components/equation/` (`equationHelpers`, `useEquationMutations`, `PharmaExpansionDrawer`, `MeshAxesColumn`, `RefinementPreviewPanel`, `PressAuditPanel`) | Modular Step 2 layer (acyclic DAG): pure PRESS/editorial helpers, BDPM/mutation hook, BDPM/ATC drawer, MeSH/qualifier axis cards, AST refinement diff preview, 5-bucket PRESS audit panel. |
 | `src/components/PrismaFlowchart.tsx` (~665 L) | Steps 3–4 root `React.memo` orchestrator (`PrismaFlowchartProps`), session state & unconditional hook lifecycle (`src/components/prisma/*`). |
-| `src/components/prisma/` (`prismaHelpers`, `usePrismaWorkflowActions`, `Step3ScreeningView`, `Step4Rob2Tab`, `Step4SynthesisViews`) | Modular Steps 3–4 layer (acyclic DAG): pure PRISMA/RoB/report helpers, corpus/screening/RoB 2 async hook, Step 3 screening view, Step 4 RoB 2 grid & PRISMA/Matrix/Report tabs. |
-| `src/config/models.json` | Single source of truth: allowed OpenAI models, capabilities, legacy aliases, and per-role configs (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `prospero_draft`). |
+| `src/components/prisma/` (`prismaHelpers`, `usePrismaWorkflowActions`, `Step3ScreeningView`, `Step4Rob2Tab`, `Step4PdfDropzone`, `Step4RobSignalingDrawer`, `Step4SynthesisViews`) | Modular Steps 3–4 layer (acyclic DAG): pure PRISMA/RoB/report/badge helpers, corpus/screening/RoB/PMC/PDF async hook, Step 3 screening view, Step 4 RoB 2/ROBINS-I grid, PDF/PMC dropzone, SQ drawer & PRISMA/Matrix/Report tabs. |
+| `src/components/OnboardingModal.tsx`, `VideoTutorialModal.tsx`, `VideoTutorialContent.tsx`, `LinkedAccountsPanel.tsx` | 3-step onboarding wizard (Discovery → API Keys → Linked OAuth), standalone YouTube no-cookie tutorial modal (local SVG facade, 7 chapter jumps), shared OAuth linked-accounts panel. |
+| `src/config/models.json` | Single source of truth: allowed OpenAI models, capabilities, legacy aliases, and per-role configs (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `rob_fulltext`, `extract_study_data`, `prospero_draft`). |
 | `src/services/modelRegistry.ts` | Static loader for `models.json`, `getRoleModelConfig`, `buildRoleModelCascade`, FinOps `batchSafe` guard. |
 | `src/services/openAiClient.ts` | `/api/ai/chat` client, `strict: true` JSON Schema transport, `reasoning_effort` normalization, retry/backoff, timeout fail-fast cascade. |
 | `src/services/localAiService.ts` (~60 L) | Pure re-export facade preserving all public AI exports (`openAiClient`, `aiConfigService`, `src/services/ai/*`). |
-| `src/services/ai/` (`shared`, `picoQualification`, `pico`, `audit`, `patch`, `screening`, `rob2`) | Modular LLM layer (acyclic DAG): shared utils/JSON/compression, PICO qualification & extraction, PRESS audit + schemas, AST patch, screening cache/batch, RoB 2 batch. |
+| `src/services/ai/` (`shared`, `picoQualification`, `pico`, `audit`, `patch`, `screening`, `rob2`, `robFullText`) | Modular LLM layer (acyclic DAG): shared utils/JSON/compression, PICO qualification & extraction, PRESS audit + schemas, AST patch, screening cache/batch, RoB 2 batch & full-text RoB/matrix extraction. |
 | `src/services/multiAgentWorkflow.ts` (~55 L) | Pure re-export facade preserving all public workflow exports (`src/services/workflow/*` + legacy re-exports). |
 | `src/services/workflow/` (`shared`, `queryCompiler`, `blockMutations`, `editorialGuards`, `pipeline`) | Modular workflow layer (acyclic DAG): core types/fingerprints/dates, 3-DB compiler & collision dedup, pure `MappedBlock` mutations, pharma/editorial guards & BDPM reconciliation, multi-agent pipeline orchestration. |
 | `src/services/rustEngineService.ts` (~45 L) | Pure TypeScript re-export facade preserving all 62 public engine exports (`src/services/engine/*`). |
@@ -36,14 +37,17 @@
 | `src/services/queryPatchEngine.ts` | Atomic AST patch transaction (`add_group`, `add_synonyms`, `remove_synonyms`, `update_broader_root`, `set_axis_operator`, `remove_group`, `deactivate_axis`), rollback & diff preview. |
 | `src/services/meshDatabase.ts` | HeTOP + NCBI Entrez MeSH/SCR resolution, Tree Numbers & subheadings. |
 | `src/services/pharmaExpansionService.ts` | Lazy `src/data/bdpm-mesh-inn-index.json` lookup, bilingual `searchPharmaClassesSync`, `resolveVerifiedPharmaHints`. |
+| `src/services/robDecisionEngine.ts`, `pdfTextExtractor.ts`, `pmcXmlExtractor.ts` | Deterministic RoB 2 (22 SQ) & adapted ROBINS-I (7 domains, 17 SQ) decision trees, lazy `pdfjs-dist` browser PDF extractor, and PMC JATS XML OA full-text extractor. |
+| `src/services/matrixExcelExport.ts`, `step4VisualExports.ts` | Lazy `write-excel-file` formatted `.xlsx` matrix exporter, PRISMA 2020 & RoB Traffic Light / Summary Bar SVG/PNG HD exporters. |
+| `src/services/onboardingState.ts` | Persisted 3-step onboarding state machine (OAuth redirect TTL resume) & YouTube no-cookie chapter URLs. |
 | `src/services/prismaReport.ts` | PRISMA 2020 counts, Markdown/DOCX methods report, `buildPharmaExpansionMethodologyNote`. |
 | `src/services/prosperoService.ts` | Deterministic PROSPERO 2025/2026 fields, `extractValidatedDescriptorsFromBlocks`, draft & PDF export. |
 | `src/services/reviewStorageService.ts` | IndexedDB persistence, `__active_draft__`, `stripSensitiveKeys`, JSON import/export. |
 | `src/services/cloudReviewStorageAdapter.ts` | Cloudflare D1 review sync adapter (`/api/reviews/*`). |
-| `src/i18n/index.tsx` (~2.1k L) | Typed FR/EN dictionaries (`frDictionary`, `enDictionary`, `useTranslation`). |
+| `src/i18n/index.tsx` (~2.6k L) | Typed FR/EN dictionaries (`frDictionary`, `enDictionary`, `useTranslation`). |
 | `functions/api/ai/chat.ts` | Zero-egress OpenAI proxy (90s upstream timeout, `models.json` allowlist, secret redaction). |
 | `functions/api/_middleware.ts` | Session cookie auth (`status === 'approved'`) & CSRF `Origin` check. |
-| `public/_headers` | Strict CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
+| `public/_headers` | Strict CSP (`connect-src 'self'`, `frame-src https://www.youtube-nocookie.com`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`. |
 | `scripts/pharma/build_bdpm_mesh_index.py` | CI builder for `src/data/bdpm-mesh-inn-index.json` (never hand-edit the JSON snapshot). |
 
 ---
