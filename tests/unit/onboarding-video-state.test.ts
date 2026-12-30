@@ -6,7 +6,6 @@ import {
   VIDEO_TUTORIAL_CHAPTERS,
   buildYouTubeNoCookieEmbedUrl,
   clearOnboardingResumeStep,
-  getChapterIndexForWizardStep,
   markOnboardingCompleted,
   markOnboardingVideoSeen,
   readOnboardingCompleted,
@@ -114,16 +113,15 @@ describe('Onboarding 3 étapes & Tutoriel vidéo YouTube sans cookie', () => {
   });
 
   describe('2. Chapitres vidéo & URL YouTube sans cookie', () => {
-    it('mappe exactement les 7 chapitres et contextualise wizardStep 1–4', () => {
+    it('expose les 7 raccourcis de chapitres et construit une URL youtube-nocookie.com', () => {
       expect(VIDEO_TUTORIAL_CHAPTERS).toHaveLength(7);
       expect(VIDEO_TUTORIAL_CHAPTERS.map((c) => c.startSeconds)).toEqual([
         0, 34, 92, 213, 329, 454, 468
       ]);
-      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(1)].startSeconds).toBe(34);
-      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(2)].startSeconds).toBe(92);
-      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(3)].startSeconds).toBe(213);
-      expect(VIDEO_TUTORIAL_CHAPTERS[getChapterIndexForWizardStep(4)].startSeconds).toBe(329);
 
+      expect(buildYouTubeNoCookieEmbedUrl(0)).toBe(
+        'https://www.youtube-nocookie.com/embed/o72DAvBTWrk?start=0&autoplay=1&rel=0'
+      );
       expect(buildYouTubeNoCookieEmbedUrl(92)).toBe(
         'https://www.youtube-nocookie.com/embed/o72DAvBTWrk?start=92&autoplay=1&rel=0'
       );

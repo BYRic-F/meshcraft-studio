@@ -810,11 +810,9 @@ export interface TranslationDictionary {
     readonly iframeTitle: string;
     readonly playAriaLabel: string;
     readonly facadeTitle: string;
-    readonly facadeChapterPreview: string;
+    readonly facadeStartHint: string;
     readonly privacyFacadeNote: string;
-    readonly activeChapterCaption: string;
     readonly chaptersHeading: string;
-    readonly currentStepBadge: string;
     readonly closeBtn: string;
     readonly chapters: {
       readonly presentation: string;
@@ -1684,11 +1682,9 @@ export const frDictionary: TranslationDictionary = {
     iframeTitle: 'Démonstration vidéo de MeSHcraft Studio (YouTube sans cookie)',
     playAriaLabel: 'Lancer le tutoriel vidéo MeSHcraft Studio',
     facadeTitle: 'Démonstration complète de MeSHcraft Studio',
-    facadeChapterPreview: 'Chapitre sélectionné : {timecode} · {chapter}',
+    facadeStartHint: '00:00 · Présentation',
     privacyFacadeNote: 'Cliquer sur Lecture charge le lecteur YouTube sans cookie (youtube-nocookie.com).',
-    activeChapterCaption: 'Chapitre sélectionné : {timecode} — {chapter}',
     chaptersHeading: 'Chapitres de la vidéo',
-    currentStepBadge: 'Étape active',
     closeBtn: 'Fermer',
     chapters: {
       presentation: 'Présentation',
@@ -2558,11 +2554,9 @@ export const enDictionary: TranslationDictionary = {
     iframeTitle: 'MeSHcraft Studio video walkthrough (privacy-enhanced YouTube)',
     playAriaLabel: 'Play the MeSHcraft Studio video tutorial',
     facadeTitle: 'MeSHcraft Studio full walkthrough',
-    facadeChapterPreview: 'Selected chapter: {timecode} · {chapter}',
+    facadeStartHint: '00:00 · Overview',
     privacyFacadeNote: 'Clicking Play loads the privacy-enhanced YouTube player (youtube-nocookie.com).',
-    activeChapterCaption: 'Selected chapter: {timecode} — {chapter}',
     chaptersHeading: 'Video chapters',
-    currentStepBadge: 'Current step',
     closeBtn: 'Close',
     chapters: {
       presentation: 'Overview',

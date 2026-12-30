@@ -23,24 +23,17 @@ export interface VideoChapterSpec {
   readonly key: VideoChapterKey;
   readonly startSeconds: number;
   readonly timecode: string;
-  readonly wizardStep?: 1 | 2 | 3 | 4;
 }
 
 export const VIDEO_TUTORIAL_CHAPTERS: readonly VideoChapterSpec[] = [
   { key: 'presentation', startSeconds: 0, timecode: '00:00' },
-  { key: 'step1', startSeconds: 34, timecode: '00:34', wizardStep: 1 },
-  { key: 'step2', startSeconds: 92, timecode: '01:32', wizardStep: 2 },
-  { key: 'step3', startSeconds: 213, timecode: '03:33', wizardStep: 3 },
-  { key: 'step4', startSeconds: 329, timecode: '05:29', wizardStep: 4 },
+  { key: 'step1', startSeconds: 34, timecode: '00:34' },
+  { key: 'step2', startSeconds: 92, timecode: '01:32' },
+  { key: 'step3', startSeconds: 213, timecode: '03:33' },
+  { key: 'step4', startSeconds: 329, timecode: '05:29' },
   { key: 'reviews', startSeconds: 454, timecode: '07:34' },
   { key: 'account', startSeconds: 468, timecode: '07:48' }
 ];
-
-export function getChapterIndexForWizardStep(wizardStep?: 1 | 2 | 3 | 4): number {
-  if (!wizardStep) return 0;
-  const idx = VIDEO_TUTORIAL_CHAPTERS.findIndex((c) => c.wizardStep === wizardStep);
-  return idx >= 0 ? idx : 0;
-}
 
 export function buildYouTubeNoCookieEmbedUrl(startSeconds: number): string {
   const safeStart = Math.max(0, Math.floor(Number.isFinite(startSeconds) ? startSeconds : 0));

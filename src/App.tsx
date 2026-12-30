@@ -2038,7 +2038,6 @@ function MeSHcraftStudioShell() {
         <VideoTutorialModal
           isOpen={isVideoTutorialOpen}
           onClose={() => setIsVideoTutorialOpen(false)}
-          wizardStep={wizardStep}
         />
       )}
 

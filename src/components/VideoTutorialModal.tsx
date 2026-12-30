@@ -7,13 +7,11 @@ import VideoTutorialContent from './VideoTutorialContent';
 export interface VideoTutorialModalProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
-  readonly wizardStep?: 1 | 2 | 3 | 4;
 }
 
 export default function VideoTutorialModal({
   isOpen,
-  onClose,
-  wizardStep
+  onClose
 }: VideoTutorialModalProps) {
   const { locale, t } = useTranslation();
 
@@ -79,9 +77,9 @@ export default function VideoTutorialModal({
           </button>
         </div>
 
-        {/* Corps : lecteur vidéo + sommaire 7 chapitres */}
+        {/* Corps : lecteur vidéo + raccourcis 7 chapitres */}
         <div className="p-6 overflow-y-auto flex-1">
-          <VideoTutorialContent contextualWizardStep={wizardStep} />
+          <VideoTutorialContent />
         </div>
 
         {/* Pied de modale */}
