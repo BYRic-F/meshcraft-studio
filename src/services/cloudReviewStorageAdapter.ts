@@ -39,6 +39,7 @@ import {
   AUTH_ERROR_HEADER,
   inspectResponseForAuthInvalidation
 } from './authService';
+import { broadcastCrossTabEvent } from './crossTabSync';
 import type { CanonicalStudyRecord, CorpusDeduplicationStats, SourceImportBatch } from './studyRecordTypes';
 import type { PicoInputs, PipelineSettings } from './multiAgentWorkflow';
 import type { Rob2ArticleEvaluation } from './localAiService';
@@ -81,6 +82,7 @@ export interface CloudReviewStorageAdapter extends ReviewStorageAdapter {
   readonly saveActiveDraftImmediate: (
     snapshot: Omit<SavedReviewSnapshot, 'id'>
   ) => Promise<SavedReviewSnapshot>;
+  readonly cancelPendingDraftSync: () => void;
   readonly flushPendingSync: () => Promise<void>;
   readonly retryPendingSync: () => Promise<void>;
   readonly getSyncState: () => CloudSyncState;
@@ -107,6 +109,99 @@ export class CloudPayloadTooLargeError extends Error {
 const openHandlesByDbName = new Map<string, Set<IDBDatabase>>();
 const knownScopedDbNames = new Set<string>();
 const memoryFallbackByDbName = new Map<string, Map<string, SavedReviewSnapshot>>();
+
+export interface LocalDraftSyncMeta {
+  readonly dirty: boolean;
+  readonly lastKnownCloudUpdatedAt: number | null;
+}
+
+const DRAFT_SYNC_META_STORAGE_PREFIX = 'meshcraft_draft_sync_meta_v1:';
+const memoryDraftSyncMetaByUser = new Map<string, LocalDraftSyncMeta>();
+
+function safeMetaLocalStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      return (globalThis as unknown as { localStorage?: Storage }).localStorage ?? null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function readLocalDraftSyncMeta(userId: string): LocalDraftSyncMeta | null {
+  const storage = safeMetaLocalStorage();
+  if (storage) {
+    try {
+      const raw = storage.getItem(`${DRAFT_SYNC_META_STORAGE_PREFIX}${userId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LocalDraftSyncMeta>;
+        if (typeof parsed.dirty === 'boolean') {
+          const lastCloud =
+            typeof parsed.lastKnownCloudUpdatedAt === 'number' &&
+            Number.isFinite(parsed.lastKnownCloudUpdatedAt)
+              ? parsed.lastKnownCloudUpdatedAt
+              : null;
+          const meta: LocalDraftSyncMeta = {
+            dirty: parsed.dirty,
+            lastKnownCloudUpdatedAt: lastCloud
+          };
+          memoryDraftSyncMetaByUser.set(userId, meta);
+          return meta;
+        }
+      }
+    } catch {
+      // Fallback mémoire ci-dessous
+    }
+  }
+  return memoryDraftSyncMetaByUser.get(userId) ?? null;
+}
+
+export function writeLocalDraftSyncMeta(userId: string, meta: LocalDraftSyncMeta): void {
+  memoryDraftSyncMetaByUser.set(userId, meta);
+  const storage = safeMetaLocalStorage();
+  if (storage) {
+    try {
+      storage.setItem(`${DRAFT_SYNC_META_STORAGE_PREFIX}${userId}`, JSON.stringify(meta));
+    } catch {
+      // Quota / navigation privée : fallback mémoire déjà mis à jour
+    }
+  }
+}
+
+export function clearLocalDraftSyncMeta(userId: string): void {
+  memoryDraftSyncMetaByUser.delete(userId);
+  const storage = safeMetaLocalStorage();
+  if (storage) {
+    try {
+      storage.removeItem(`${DRAFT_SYNC_META_STORAGE_PREFIX}${userId}`);
+    } catch {
+      // no-op
+    }
+  }
+}
+
+/**
+ * Décision pure de résolution brouillon local vs cloud sans comparaison d'horloges client/serveur.
+ * Préfère `localDraft` uniquement lorsque des modifications locales non synchronisées (`dirty === true`)
+ * reposent sur une version serveur connue qui n'a pas été dépassée par un autre appareil.
+ */
+export function shouldPreferLocalDraftOverCloud(params: {
+  readonly meta: LocalDraftSyncMeta | null;
+  readonly cloudUpdatedAt: number;
+}): boolean {
+  const { meta, cloudUpdatedAt } = params;
+  if (!meta || !meta.dirty) {
+    return false;
+  }
+  if (meta.lastKnownCloudUpdatedAt === null) {
+    return true;
+  }
+  return cloudUpdatedAt <= meta.lastKnownCloudUpdatedAt;
+}
 
 function hasIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined' && indexedDB !== null;
@@ -608,6 +703,7 @@ export function createCloudReviewStorageAdapter(
   let syncState: CloudSyncState = { status: 'synced' };
 
   const trackersByReview = new Map<string, ReviewSyncTracker>();
+  const seededTrackerReviewIds = new Set<string>();
   const protocolDigestsByReview = new Map<string, string>();
   const remoteKnownReviewIds = new Set<string>();
   const deletedReviewIds = new Set<string>();
@@ -644,6 +740,13 @@ export function createCloudReviewStorageAdapter(
     }
   };
 
+  const cancelPendingDraftSync = (): void => {
+    clearDraftDebounce();
+    pendingDebouncedDraft = null;
+    queuedSnapshotByReview.delete(ACTIVE_DRAFT_ID);
+    lastUnsyncedByReview.delete(ACTIVE_DRAFT_ID);
+  };
+
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
@@ -656,6 +759,7 @@ export function createCloudReviewStorageAdapter(
       tracker.reset();
     }
     trackersByReview.clear();
+    seededTrackerReviewIds.clear();
     protocolDigestsByReview.clear();
     remoteKnownReviewIds.clear();
     closeAllHandlesForDb(dbName);
@@ -663,7 +767,12 @@ export function createCloudReviewStorageAdapter(
 
   const handleAuthInvalidation = async (errorCode: string): Promise<never> => {
     dispose();
-    await purgeLocalReviewDatabases();
+    // Sur `session_invalid` (401), conserver `meshcraft_reviews_db_${userId}` pour ne pas perdre
+    // le travail local non synchronisé avant reconnexion. Purger uniquement sur révocation/rejet.
+    if (errorCode !== 'session_invalid') {
+      clearLocalDraftSyncMeta(userId);
+      await purgeLocalReviewDatabases();
+    }
     onAuthError?.(errorCode);
     throw new CloudAuthInvalidatedError(errorCode);
   };
@@ -704,6 +813,18 @@ export function createCloudReviewStorageAdapter(
 
     if (isReviewStale()) return;
 
+    // P0-5 : si la revue existe déjà en D1 (ex. connue après F5 via listReviews/loadActiveDraft)
+    // mais que son tracker n'a pas encore été ensemencé dans cette session, hydrater le tracker
+    // depuis D1 avant le calcul du delta pour garantir la suppression des articles/RoB retirés.
+    if (remoteKnownReviewIds.has(reviewId) && !seededTrackerReviewIds.has(reviewId)) {
+      const seededFromCloud = await fetchFullReviewFromCloud(reviewId, { persistToIdb: false });
+      if (isReviewStale()) return;
+      if (!seededFromCloud) {
+        remoteKnownReviewIds.delete(reviewId);
+        seededTrackerReviewIds.add(reviewId);
+      }
+    }
+
     const tracker = getOrCreateTracker(reviewId);
     const protocolDigest = computeProtocolDigest(snapshot);
     const articleDelta = tracker.computeArticleDelta(snapshot.screenedArticles);
@@ -714,6 +835,13 @@ export function createCloudReviewStorageAdapter(
 
     if (!needsProtocolPut && !articleDelta.hasChanges && !robDelta.hasChanges) {
       lastUnsyncedByReview.delete(reviewId);
+      if (reviewId === ACTIVE_DRAFT_ID) {
+        const existingMeta = readLocalDraftSyncMeta(userId);
+        writeLocalDraftSyncMeta(userId, {
+          dirty: false,
+          lastKnownCloudUpdatedAt: existingMeta?.lastKnownCloudUpdatedAt ?? snapshot.updatedAt
+        });
+      }
       setSyncState({ status: 'synced', lastSyncedAt: syncState.lastSyncedAt ?? Date.now() });
       return;
     }
@@ -721,6 +849,8 @@ export function createCloudReviewStorageAdapter(
     setSyncState({ status: 'syncing', lastSyncedAt: syncState.lastSyncedAt });
 
     try {
+      let syncedServerUpdatedAt: number | null = null;
+
       // 1. PUT protocole/résumé OBLIGATOIREMENT en premier
       if (needsProtocolPut) {
         const putRes = await apiFetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
@@ -749,7 +879,13 @@ export function createCloudReviewStorageAdapter(
           throw new Error(`PUT /api/reviews/${reviewId} failed (${putRes.status})`);
         }
 
+        const putBody = (await putRes.json().catch(() => null)) as { updatedAt?: unknown } | null;
+        if (typeof putBody?.updatedAt === 'number' && Number.isFinite(putBody.updatedAt)) {
+          syncedServerUpdatedAt = putBody.updatedAt;
+        }
+
         remoteKnownReviewIds.add(reviewId);
+        seededTrackerReviewIds.add(reviewId);
         protocolDigestsByReview.set(reviewId, protocolDigest);
       }
 
@@ -819,7 +955,22 @@ export function createCloudReviewStorageAdapter(
 
       if (isReviewStale()) return;
       lastUnsyncedByReview.delete(reviewId);
-      setSyncState({ status: 'synced', lastSyncedAt: Date.now() });
+      const syncedAtNow = Date.now();
+      if (reviewId === ACTIVE_DRAFT_ID) {
+        const prevMeta = readLocalDraftSyncMeta(userId);
+        writeLocalDraftSyncMeta(userId, {
+          dirty: false,
+          lastKnownCloudUpdatedAt:
+            syncedServerUpdatedAt ?? prevMeta?.lastKnownCloudUpdatedAt ?? syncedAtNow
+        });
+      }
+      broadcastCrossTabEvent({
+        type: 'review_saved',
+        userId,
+        reviewId,
+        updatedAt: syncedServerUpdatedAt ?? syncedAtNow
+      });
+      setSyncState({ status: 'synced', lastSyncedAt: syncedAtNow });
     } catch (err: unknown) {
       if (err instanceof CloudAuthInvalidatedError) {
         throw err;
@@ -877,7 +1028,10 @@ export function createCloudReviewStorageAdapter(
     return runner;
   };
 
-  const fetchFullReviewFromCloud = async (id: string): Promise<SavedReviewSnapshot | null> => {
+  const fetchFullReviewFromCloud = async (
+    id: string,
+    opts?: { readonly persistToIdb?: boolean }
+  ): Promise<SavedReviewSnapshot | null> => {
     const detailRes = await apiFetch(
       `/api/reviews/${encodeURIComponent(id)}?includeRob=1`,
       { method: 'GET', headers: { Accept: 'application/json' } }
@@ -961,10 +1115,16 @@ export function createCloudReviewStorageAdapter(
 
     // Hydrate le tracker avec l'état exact présent en D1 (évite toute réécriture inutile)
     remoteKnownReviewIds.add(id);
+    seededTrackerReviewIds.add(id);
+    if (snapshot.sourceReviewId && snapshot.sourceReviewId !== ACTIVE_DRAFT_ID) {
+      remoteKnownReviewIds.add(snapshot.sourceReviewId);
+    }
     protocolDigestsByReview.set(id, computeProtocolDigest(snapshot));
     getOrCreateTracker(id).seed(snapshot.screenedArticles, snapshot.robEvaluations);
 
-    await idbPutRecord(dbName, snapshot);
+    if (opts?.persistToIdb !== false) {
+      await idbPutRecord(dbName, snapshot);
+    }
     return snapshot;
   };
 
@@ -1062,6 +1222,7 @@ export function createCloudReviewStorageAdapter(
 
     await idbDeleteRecord(dbName, id);
     trackersByReview.delete(id);
+    seededTrackerReviewIds.delete(id);
     protocolDigestsByReview.delete(id);
     remoteKnownReviewIds.delete(id);
 
@@ -1092,6 +1253,11 @@ export function createCloudReviewStorageAdapter(
     const normalized = normalizeSnapshotClean({ ...snapshot, id: ACTIVE_DRAFT_ID }, false);
     if (isStale()) return normalized;
     await idbPutRecord(dbName, normalized);
+    const prevMeta = readLocalDraftSyncMeta(userId);
+    writeLocalDraftSyncMeta(userId, {
+      dirty: true,
+      lastKnownCloudUpdatedAt: prevMeta?.lastKnownCloudUpdatedAt ?? null
+    });
     return normalized;
   };
 
@@ -1148,10 +1314,20 @@ export function createCloudReviewStorageAdapter(
 
     if (isStale()) return null;
 
+    if (localDraft?.sourceReviewId && localDraft.sourceReviewId !== ACTIVE_DRAFT_ID) {
+      remoteKnownReviewIds.add(localDraft.sourceReviewId);
+    }
+
     if (localDraft && cloudDraft) {
-      if (localDraft.updatedAt > cloudDraft.updatedAt) {
-        // Brouillon local plus récent (ex. coupure réseau suivie de F5) :
-        // tracker déjà initialisé depuis cloudDraft -> on conserve localDraft et on le marque sale
+      const localMeta = readLocalDraftSyncMeta(userId);
+      if (
+        shouldPreferLocalDraftOverCloud({
+          meta: localMeta,
+          cloudUpdatedAt: cloudDraft.updatedAt
+        })
+      ) {
+        // Brouillon local marqué `dirty` (modifications locales non synchronisées reposant
+        // sur la même version serveur ou plus récente) : tracker déjà initialisé depuis cloudDraft.
         await idbPutRecord(dbName, localDraft);
         lastUnsyncedByReview.set(ACTIVE_DRAFT_ID, localDraft);
         if (cloudReachable) {
@@ -1159,10 +1335,18 @@ export function createCloudReviewStorageAdapter(
         }
         return localDraft;
       }
+      writeLocalDraftSyncMeta(userId, {
+        dirty: false,
+        lastKnownCloudUpdatedAt: cloudDraft.updatedAt
+      });
       return cloudDraft;
     }
 
     if (cloudDraft) {
+      writeLocalDraftSyncMeta(userId, {
+        dirty: false,
+        lastKnownCloudUpdatedAt: cloudDraft.updatedAt
+      });
       return cloudDraft;
     }
 
@@ -1187,7 +1371,9 @@ export function createCloudReviewStorageAdapter(
     lastUnsyncedByReview.delete(ACTIVE_DRAFT_ID);
 
     await idbDeleteRecord(dbName, ACTIVE_DRAFT_ID);
+    clearLocalDraftSyncMeta(userId);
     trackersByReview.delete(ACTIVE_DRAFT_ID);
+    seededTrackerReviewIds.delete(ACTIVE_DRAFT_ID);
     protocolDigestsByReview.delete(ACTIVE_DRAFT_ID);
     remoteKnownReviewIds.delete(ACTIVE_DRAFT_ID);
 
@@ -1255,6 +1441,7 @@ export function createCloudReviewStorageAdapter(
     deleteReview,
     saveActiveDraft,
     saveActiveDraftImmediate,
+    cancelPendingDraftSync,
     loadActiveDraft,
     clearActiveDraft,
     flushPendingSync,
@@ -1262,4 +1449,26 @@ export function createCloudReviewStorageAdapter(
     getSyncState: () => syncState,
     dispose
   };
+}
+
+/**
+ * Persiste directement un brouillon local dans `meshcraft_reviews_db_${userId}` (marqué `dirty: true`),
+ * utilisable même après `adapter.dispose()` lors d'une expiration de session (`session_invalid`)
+ * afin de préserver intégralement le travail non synchronisé avant démontage.
+ */
+export async function persistLocalDraftSnapshot(
+  userId: string,
+  snapshot: Omit<SavedReviewSnapshot, 'id'>
+): Promise<void> {
+  const cleanUserId = (userId || '').trim();
+  if (!cleanUserId) return;
+  const dbName = getScopedDbName(cleanUserId);
+  knownScopedDbNames.add(dbName);
+  const normalized = normalizeSnapshotClean({ ...snapshot, id: ACTIVE_DRAFT_ID }, false);
+  await idbPutRecord(dbName, normalized);
+  const prevMeta = readLocalDraftSyncMeta(cleanUserId);
+  writeLocalDraftSyncMeta(cleanUserId, {
+    dirty: true,
+    lastKnownCloudUpdatedAt: prevMeta?.lastKnownCloudUpdatedAt ?? null
+  });
 }

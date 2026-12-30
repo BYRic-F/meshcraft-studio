@@ -199,21 +199,55 @@ function stripSensitiveKeys(value: unknown): unknown {
 }
 
 export function sanitizeSearchSettings(settings: PipelineSettings): PipelineSettings {
+  const raw = settings as unknown as Record<string, unknown>;
   return {
-    ...(settings.approach ? { approach: settings.approach } : {}),
+    ...(typeof raw.approach === 'string' ? { approach: settings.approach } : {}),
     strategy: normalizeSearchStrategy(settings.strategy),
-    qualifiers: settings.qualifiers ? [...settings.qualifiers] : undefined,
-    filters: settings.filters ? [...settings.filters] : undefined,
-    activePico: settings.activePico ? { ...settings.activePico } : undefined,
+    qualifiers: Array.isArray(raw.qualifiers)
+      ? raw.qualifiers.filter((q): q is string => typeof q === 'string')
+      : undefined,
+    filters: Array.isArray(raw.filters)
+      ? raw.filters.filter((f): f is string => typeof f === 'string')
+      : undefined,
+    activePico: isPlainObject(raw.activePico)
+      ? ({ ...settings.activePico } as PipelineSettings['activePico'])
+      : undefined,
     screeningMode: settings.screeningMode,
-    useTruncation: settings.useTruncation,
-    noExplode: settings.noExplode,
-    ...(settings.excludeEmbaseConferenceAbstracts !== undefined
-      ? { excludeEmbaseConferenceAbstracts: Boolean(settings.excludeEmbaseConferenceAbstracts) }
+    useTruncation: typeof raw.useTruncation === 'boolean' ? raw.useTruncation : undefined,
+    noExplode: typeof raw.noExplode === 'boolean' ? raw.noExplode : undefined,
+    ...(raw.excludeEmbaseConferenceAbstracts !== undefined
+      ? { excludeEmbaseConferenceAbstracts: Boolean(raw.excludeEmbaseConferenceAbstracts) }
       : {}),
-    dateRange: settings.dateRange ? { ...settings.dateRange } : undefined,
-    qualifications: settings.qualifications ? { ...settings.qualifications } : undefined
+    dateRange: isPlainObject(raw.dateRange)
+      ? ({ ...settings.dateRange } as PipelineSettings['dateRange'])
+      : undefined,
+    qualifications: isPlainObject(raw.qualifications)
+      ? ({ ...settings.qualifications } as PipelineSettings['qualifications'])
+      : undefined
   };
+}
+
+/**
+ * Résout un identifiant unique à l'import JSON : si `importedId` existe déjà parmi `existingIds`,
+ * génère un nouvel identifiant sans jamais écraser silencieusement la revue existante.
+ */
+export function resolveImportedReviewId(
+  importedId: string,
+  existingIds: readonly string[],
+  nowMs: number = Date.now()
+): { readonly id: string; readonly wasRenamed: boolean } {
+  const cleanId = (importedId || '').trim();
+  const existingSet = new Set(existingIds);
+  if (cleanId && cleanId !== ACTIVE_DRAFT_ID && !existingSet.has(cleanId)) {
+    return { id: cleanId, wasRenamed: false };
+  }
+  let candidate = `rev-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+  let suffix = 1;
+  while (existingSet.has(candidate)) {
+    candidate = `rev-${nowMs}-${suffix}`;
+    suffix += 1;
+  }
+  return { id: candidate, wasRenamed: Boolean(cleanId && existingSet.has(cleanId)) };
 }
 
 export function computeReviewSummary(
@@ -777,6 +811,60 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
     return { ok: false, error: 'Champ robEvaluations manquant ou invalide.' };
   }
 
+  const validPicoTypes = new Set<string>(['P', 'I', 'C', 'O', 'NOT']);
+  const isStringArray = (val: unknown): val is string[] =>
+    Array.isArray(val) && val.every((item) => typeof item === 'string');
+
+  const isValidMappedBlock = (block: unknown): boolean => {
+    if (!isPlainObject(block)) return false;
+    if (typeof block.picoType !== 'string' || !validPicoTypes.has(block.picoType)) return false;
+    if (
+      typeof block.originalText !== 'string' ||
+      typeof block.descriptor !== 'string' ||
+      typeof block.meshId !== 'string'
+    ) {
+      return false;
+    }
+    if (block.descriptors !== undefined) {
+      if (!Array.isArray(block.descriptors)) return false;
+      for (const desc of block.descriptors) {
+        if (
+          !isPlainObject(desc) ||
+          typeof desc.descriptor !== 'string' ||
+          typeof desc.meshId !== 'string'
+        ) {
+          return false;
+        }
+      }
+    }
+    if (block.entryTerms !== undefined && !isStringArray(block.entryTerms)) return false;
+    if (block.truncationTerms !== undefined && !isStringArray(block.truncationTerms)) return false;
+    if (block.structuredAxis !== undefined && block.structuredAxis !== null) {
+      const axis = block.structuredAxis;
+      if (
+        !isPlainObject(axis) ||
+        typeof axis.picoType !== 'string' ||
+        !validPicoTypes.has(axis.picoType) ||
+        !Array.isArray(axis.groups)
+      ) {
+        return false;
+      }
+      for (const group of axis.groups) {
+        if (
+          !isPlainObject(group) ||
+          typeof group.id !== 'string' ||
+          typeof group.conceptEn !== 'string' ||
+          !isStringArray(group.meshDescriptors) ||
+          !isStringArray(group.freeTermsEn) ||
+          !isStringArray(group.scrTerms)
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
   let resultData: SavedReviewResultData | null = null;
   if (parsed.resultData !== null && parsed.resultData !== undefined) {
     if (
@@ -785,6 +873,43 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
       !Array.isArray(parsed.resultData.mappedBlocks)
     ) {
       return { ok: false, error: 'Champ resultData invalide dans le fichier de revue.' };
+    }
+    if (
+      parsed.resultData.embaseQuery !== undefined &&
+      typeof parsed.resultData.embaseQuery !== 'string'
+    ) {
+      return { ok: false, error: 'Champ resultData.embaseQuery invalide dans le fichier de revue.' };
+    }
+    if (
+      parsed.resultData.cochraneQuery !== undefined &&
+      typeof parsed.resultData.cochraneQuery !== 'string'
+    ) {
+      return { ok: false, error: 'Champ resultData.cochraneQuery invalide dans le fichier de revue.' };
+    }
+    for (const block of parsed.resultData.mappedBlocks) {
+      if (!isValidMappedBlock(block)) {
+        return {
+          ok: false,
+          error: 'Un bloc de resultData.mappedBlocks est invalide ou corrompu dans le fichier de revue.'
+        };
+      }
+    }
+    if (
+      'critiqueReport' in parsed.resultData &&
+      parsed.resultData.critiqueReport !== undefined &&
+      parsed.resultData.critiqueReport !== null
+    ) {
+      const rawCritique = parsed.resultData.critiqueReport;
+      if (
+        !isPlainObject(rawCritique) ||
+        (rawCritique.observations !== undefined && !Array.isArray(rawCritique.observations)) ||
+        (rawCritique.recommendations !== undefined && !Array.isArray(rawCritique.recommendations))
+      ) {
+        return {
+          ok: false,
+          error: 'Champ resultData.critiqueReport invalide ou corrompu dans le fichier de revue.'
+        };
+      }
     }
     if ('liveResult' in parsed.resultData && parsed.resultData.liveResult !== undefined && parsed.resultData.liveResult !== null) {
       const rawLive = parsed.resultData.liveResult;
@@ -804,6 +929,24 @@ export function parseAndValidateReviewJson(rawJson: string): ParseReviewJsonResu
       }
     }
     resultData = stripSensitiveKeys(parsed.resultData) as SavedReviewResultData;
+  }
+
+  if (parsed.searchSettings !== undefined && parsed.searchSettings !== null) {
+    if (!isPlainObject(parsed.searchSettings)) {
+      return { ok: false, error: 'Champ searchSettings invalide dans le fichier de revue.' };
+    }
+    if (
+      parsed.searchSettings.filters !== undefined &&
+      !isStringArray(parsed.searchSettings.filters)
+    ) {
+      return { ok: false, error: 'Champ searchSettings.filters invalide dans le fichier de revue.' };
+    }
+    if (
+      parsed.searchSettings.qualifiers !== undefined &&
+      !isStringArray(parsed.searchSettings.qualifiers)
+    ) {
+      return { ok: false, error: 'Champ searchSettings.qualifiers invalide dans le fichier de revue.' };
+    }
   }
 
   const rawSettings = isPlainObject(parsed.searchSettings)

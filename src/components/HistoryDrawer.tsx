@@ -30,7 +30,9 @@ export interface HistoryDrawerProps {
   readonly onSaveCurrent: (customTitle: string) => Promise<void>;
   readonly onResumeReview: (snapshot: SavedReviewSnapshot) => void | Promise<void>;
   readonly onDeleteReview: (id: string) => Promise<void>;
-  readonly onImportReviewJson: (rawJson: string) => Promise<{ ok: boolean; error?: string }>;
+  readonly onImportReviewJson: (
+    rawJson: string
+  ) => Promise<{ ok: boolean; error?: string; renamedOnCollision?: boolean }>;
   readonly onNewReview: () => Promise<void>;
   readonly onExportCurrentJson?: () => void;
   readonly onExportReviewJson?: (snapshot: SavedReviewSnapshot) => void | Promise<void>;
@@ -57,6 +59,8 @@ export default function HistoryDrawer({
   const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isResetting, setIsResetting] = useState<boolean>(false);
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmNew, setConfirmNew] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -66,12 +70,15 @@ export default function HistoryDrawer({
     showExportAction?: boolean;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const resumeEpochRef = useRef<number>(0);
 
   if (isOpen !== prevIsOpen) {
     setPrevIsOpen(isOpen);
     if (isOpen) {
       setTitleInput(defaultTitle);
       setIsResetting(false);
+      setResumingId(null);
+      setExportingId(null);
       setDeletingId(null);
       setConfirmNew(false);
       setConfirmDeleteId(null);
@@ -121,24 +128,66 @@ export default function HistoryDrawer({
     }
   };
 
-  const handleExportJson = async (snapshot: SavedReviewSnapshot) => {
-    if (onExportReviewJson) {
-      await onExportReviewJson(snapshot);
-      return;
+  const handleResumeClick = async (snapshot: SavedReviewSnapshot) => {
+    if (resumingId !== null) return;
+    const epoch = ++resumeEpochRef.current;
+    setResumingId(snapshot.id);
+    setFeedback(null);
+    try {
+      await Promise.resolve(onResumeReview(snapshot));
+      if (epoch === resumeEpochRef.current) {
+        onClose();
+      }
+    } catch (err: unknown) {
+      if (epoch === resumeEpochRef.current) {
+        setFeedback({
+          kind: 'error',
+          text:
+            err instanceof Error && err.message
+              ? err.message
+              : t.reviewsDrawer.loadReviewErrorFeedback
+        });
+      }
+    } finally {
+      if (epoch === resumeEpochRef.current) {
+        setResumingId(null);
+      }
     }
-    const json = serializeReviewToJson(snapshot);
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const safeSlug = snapshot.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/gi, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 48) || 'revue_meshcraft';
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeSlug}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  };
+
+  const handleExportJson = async (snapshot: SavedReviewSnapshot) => {
+    if (exportingId !== null) return;
+    setExportingId(snapshot.id);
+    setFeedback(null);
+    try {
+      if (onExportReviewJson) {
+        await onExportReviewJson(snapshot);
+        return;
+      }
+      const json = serializeReviewToJson(snapshot);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const safeSlug = snapshot.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/gi, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || 'revue_meshcraft';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeSlug}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : t.reviewsDrawer.exportReviewErrorFeedback
+      });
+    } finally {
+      setExportingId(null);
+    }
   };
 
   const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -161,10 +210,18 @@ export default function HistoryDrawer({
       const rawText = await file.text();
       const res = await onImportReviewJson(rawText);
       if (res.ok) {
-        setFeedback({ kind: 'success', text: t.reviewsDrawer.importSuccessFeedback });
-        setTimeout(() => onClose(), 600);
+        setFeedback({
+          kind: 'success',
+          text: res.renamedOnCollision
+            ? t.reviewsDrawer.importRenamedFeedback
+            : t.reviewsDrawer.importSuccessFeedback
+        });
+        setTimeout(() => onClose(), res.renamedOnCollision ? 1400 : 600);
       } else {
-        setFeedback({ kind: 'error', text: res.error || 'Fichier JSON invalide.' });
+        setFeedback({
+          kind: 'error',
+          text: res.error || t.reviewsDrawer.importInvalidErrorFeedback
+        });
       }
     } catch (err: unknown) {
       if (isQuotaExceededError(err)) {
@@ -174,7 +231,7 @@ export default function HistoryDrawer({
           showExportAction: Boolean(onExportCurrentJson)
         });
       } else {
-        setFeedback({ kind: 'error', text: 'Impossible de lire le fichier sélectionné.' });
+        setFeedback({ kind: 'error', text: t.reviewsDrawer.importReadErrorFeedback });
       }
     } finally {
       e.target.value = '';
@@ -429,20 +486,22 @@ export default function HistoryDrawer({
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          void Promise.resolve(onResumeReview(item)).then(() => onClose());
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                        disabled={Boolean(resumingId) || Boolean(deletingId)}
+                        onClick={() => { void handleResumeClick(item); }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
                       >
                         <Play className="w-3 h-3" />
-                        <span>{t.reviewsDrawer.resumeBtn}</span>
+                        <span>
+                          {resumingId === item.id ? t.reviewsDrawer.resumingBtn : t.reviewsDrawer.resumeBtn}
+                        </span>
                       </button>
 
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={Boolean(exportingId) || Boolean(resumingId)}
                           onClick={() => { void handleExportJson(item); }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
                         >
                           <Download className="w-3 h-3 text-slate-500" />
                           <span>{t.reviewsDrawer.exportJsonBtn}</span>

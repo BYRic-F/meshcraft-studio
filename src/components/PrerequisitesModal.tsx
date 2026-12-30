@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Stethoscope,
   Key,
@@ -40,6 +40,7 @@ interface PrerequisitesModalProps {
   readonly embedded?: boolean;
   readonly onBack?: () => void;
   readonly onNextStep?: () => void;
+  readonly onValidatingChange?: (validating: boolean) => void;
 }
 
 function PrerequisiteFeedbackBox({
@@ -72,7 +73,8 @@ export default function PrerequisitesModal({
   onSuccess,
   embedded = false,
   onBack,
-  onNextStep
+  onNextStep,
+  onValidatingChange
 }: PrerequisitesModalProps) {
   const { t } = useTranslation();
   const { secretsStatus, refreshSecretsStatus } = useAuth();
@@ -83,6 +85,11 @@ export default function PrerequisitesModal({
 
   const [ncbiKey, setNcbiKeyState] = useState<string>('');
   const [ncbiStatus, setNcbiStatus] = useState<NcbiConnectionTestResult | null>(null);
+
+  const isValidatingRef = useRef<boolean>(false);
+  const aiTestEpochRef = useRef<number>(0);
+  const ncbiTestEpochRef = useRef<number>(0);
+  const hetopTestEpochRef = useRef<number>(0);
   const [isTestingNcbi, setIsTestingNcbi] = useState<boolean>(false);
 
   const [hetopUser, setHetopUser] = useState<string>('');
@@ -132,6 +139,8 @@ export default function PrerequisitesModal({
   }, [isOpen, refreshSecretsStatus]);
 
   const handleTestAiConnection = async () => {
+    if (isValidatingRef.current || isTestingAi) return;
+    const epoch = ++aiTestEpochRef.current;
     setIsTestingAi(true);
     try {
       const trimmed = apiKey.trim();
@@ -140,42 +149,55 @@ export default function PrerequisitesModal({
         provider: 'openai',
         apiKey: trimmed
       });
+      if (epoch !== aiTestEpochRef.current) return;
       setAiStatus(res);
       if (!trimmed) {
         void refreshSecretsStatus();
       }
     } finally {
-      setIsTestingAi(false);
+      if (epoch === aiTestEpochRef.current) {
+        setIsTestingAi(false);
+      }
     }
   };
 
   const handleTestNcbiConnection = async () => {
+    if (isValidatingRef.current || isTestingNcbi) return;
+    const epoch = ++ncbiTestEpochRef.current;
     setIsTestingNcbi(true);
     try {
       const trimmed = ncbiKey.trim();
       const res = trimmed ? await testNcbiConnection(trimmed) : await testNcbiConnection();
+      if (epoch !== ncbiTestEpochRef.current) return;
       setNcbiStatus(res);
       if (!trimmed) {
         void refreshSecretsStatus();
       }
     } finally {
-      setIsTestingNcbi(false);
+      if (epoch === ncbiTestEpochRef.current) {
+        setIsTestingNcbi(false);
+      }
     }
   };
 
   const handleTestHetop = async () => {
+    if (isValidatingRef.current || isTestingHetop) return;
+    const epoch = ++hetopTestEpochRef.current;
     setIsTestingHetop(true);
     try {
       const hasDraft = Boolean(hetopUser.trim() && hetopPass.trim());
       const res = hasDraft
         ? await testHetopConnection(hetopUser.trim(), hetopPass.trim())
         : await testHetopConnection();
+      if (epoch !== hetopTestEpochRef.current) return;
       setHetopStatus({ ok: res.success, message: res.message });
       if (!hasDraft) {
         void refreshSecretsStatus();
       }
     } finally {
-      setIsTestingHetop(false);
+      if (epoch === hetopTestEpochRef.current) {
+        setIsTestingHetop(false);
+      }
     }
   };
 
@@ -196,11 +218,18 @@ export default function PrerequisitesModal({
       ? false
       : isHetopConfiguredOnServer;
 
+  const isAnyProviderTesting = isTestingAi || isTestingNcbi || isTestingHetop;
   const canValidate = hasOpenAiReady && hasNcbiReady && hasHetopReady;
 
   const handleValidateAndEnter = async () => {
-    if (!canValidate || isValidating) return;
+    if (!canValidate || isValidatingRef.current || isValidating || isAnyProviderTesting) return;
+    isValidatingRef.current = true;
+    // Invalide tout test individuel antérieur encore en vol
+    aiTestEpochRef.current += 1;
+    ncbiTestEpochRef.current += 1;
+    hetopTestEpochRef.current += 1;
     setIsValidating(true);
+    onValidatingChange?.(true);
     setSaveError(null);
     setFailedProviders([]);
 
@@ -281,7 +310,9 @@ export default function PrerequisitesModal({
       setSaveError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde sécurisée.');
       await refreshSecretsStatus().catch(() => {});
     } finally {
+      isValidatingRef.current = false;
       setIsValidating(false);
+      onValidatingChange?.(false);
     }
   };
 
@@ -746,7 +777,7 @@ export default function PrerequisitesModal({
             {!allThreeValidatedNow ? (
               <button
                 type="button"
-                disabled={!canValidate || isValidating}
+                disabled={!canValidate || isValidating || isAnyProviderTesting}
                 onClick={() => void handleValidateAndEnter()}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
@@ -814,7 +845,7 @@ export default function PrerequisitesModal({
 
           <button
             type="button"
-            disabled={!canValidate || isValidating}
+            disabled={!canValidate || isValidating || isAnyProviderTesting}
             onClick={() => void handleValidateAndEnter()}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
           >

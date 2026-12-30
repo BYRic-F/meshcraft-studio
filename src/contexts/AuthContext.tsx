@@ -21,6 +21,8 @@ import {
 } from '../services/authService';
 import { clearAllCredentials, getAiConfig, saveAiConfig } from '../services/aiConfigService';
 import { purgeLocalReviewDatabases } from '../services/cloudReviewStorageAdapter';
+import { broadcastCrossTabEvent, subscribeCrossTabEvents } from '../services/crossTabSync';
+import { purgeLegacyUnscopedOnboardingKeys } from '../services/onboardingState';
 import {
   getSecretsStatus,
   purgeLegacyClientSecrets,
@@ -68,6 +70,8 @@ export interface AuthContextValue {
   readonly pendingUsersCount: number;
   readonly availableProviders: readonly OAuthProvider[];
   readonly authLoadError: boolean;
+  readonly sessionExpiredNotice: boolean;
+  readonly clearSessionExpiredNotice: () => void;
   readonly linkCallbackNotice: LinkCallbackNotice | null;
   readonly clearLinkCallbackNotice: () => void;
   readonly refreshAuth: () => Promise<void>;
@@ -89,6 +93,8 @@ const AuthContext = createContext<AuthContextValue>({
   pendingUsersCount: 0,
   availableProviders: [],
   authLoadError: false,
+  sessionExpiredNotice: false,
+  clearSessionExpiredNotice: () => {},
   linkCallbackNotice: null,
   clearLinkCallbackNotice: () => {},
   refreshAuth: async () => {},
@@ -110,13 +116,21 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [pendingUsersCount, setPendingUsersCount] = useState<number>(0);
   const [availableProviders, setAvailableProviders] = useState<readonly OAuthProvider[]>([]);
   const [authLoadError, setAuthLoadError] = useState<boolean>(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<boolean>(false);
   const [linkCallbackNotice, setLinkCallbackNotice] = useState<LinkCallbackNotice | null>(() =>
     readAndCleanLinkCallbackFromUrl()
   );
   const isMountedRef = useRef<boolean>(true);
+  const refreshAuthInFlightRef = useRef<Promise<void> | null>(null);
+  const lastInvalidationCodeRef = useRef<string | null>(null);
+  const previousAuthUserIdRef = useRef<string | null>(null);
 
   const clearLinkCallbackNotice = useCallback(() => {
     setLinkCallbackNotice(null);
+  }, []);
+
+  const clearSessionExpiredNotice = useCallback(() => {
+    setSessionExpiredNotice(false);
   }, []);
 
   const refreshSecretsStatus = useCallback(async (): Promise<SecretsStatusMap | null> => {
@@ -136,6 +150,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       purgeLegacyClientSecrets();
       setAvailableProviders(me.availableProviders);
       if (me.authenticated && me.user) {
+        const prevUserId = previousAuthUserIdRef.current;
+        previousAuthUserIdRef.current = me.user.id;
+        lastInvalidationCodeRef.current = null;
+        setSessionExpiredNotice(false);
         setAuthenticated(true);
         setUser(me.user);
         setIdentities(me.identities ?? []);
@@ -146,6 +164,13 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         );
         const prefs = me.preferences ?? { locale: 'fr', fastModel: null, reasoningModel: null };
         setPreferences(prefs);
+        if (prevUserId !== me.user.id) {
+          broadcastCrossTabEvent({
+            type: 'auth_changed',
+            userId: me.user.id,
+            reason: 'login'
+          });
+        }
         if (me.user.status === 'approved') {
           void purgeLocalReviewDatabases(me.user.id);
           if (prefs.fastModel || prefs.reasoningModel) {
@@ -163,6 +188,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           void purgeLocalReviewDatabases();
         }
       } else {
+        const wasSessionInvalid = lastInvalidationCodeRef.current === 'session_invalid';
+        const hadAuthenticatedUser = previousAuthUserIdRef.current !== null;
+        previousAuthUserIdRef.current = null;
         setAuthenticated(false);
         setUser(null);
         setIdentities([]);
@@ -170,33 +198,53 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPendingUsersCount(0);
         resetCachedSecretsStatus();
         setSecretsStatus(null);
-        void purgeLocalReviewDatabases();
+        if (wasSessionInvalid) {
+          // Préserve meshcraft_reviews_db_${userId} pour permettre la resynchronisation après reconnexion
+          setSessionExpiredNotice(true);
+        } else {
+          if (hadAuthenticatedUser && lastInvalidationCodeRef.current !== 'logout') {
+            setSessionExpiredNotice(true);
+          } else {
+            setSessionExpiredNotice(false);
+          }
+          if (!hadAuthenticatedUser || lastInvalidationCodeRef.current === 'logout' || lastInvalidationCodeRef.current === 'account_revoked' || lastInvalidationCodeRef.current === 'account_rejected') {
+            void purgeLocalReviewDatabases();
+          }
+        }
       }
     },
     [refreshSecretsStatus]
   );
 
   const refreshAuth = useCallback(async () => {
-    setLoading(true);
-    setAuthLoadError(false);
-    try {
-      const me = await fetchAuthMe();
-      if (!isMountedRef.current) return;
-      await applyAuthMePayload(me);
-    } catch {
-      if (!isMountedRef.current) return;
-      setAuthenticated(false);
-      setUser(null);
-      setIdentities([]);
-      setPreferences(null);
-      resetCachedSecretsStatus();
-      setSecretsStatus(null);
-      setAuthLoadError(true);
-    } finally {
-      if (isMountedRef.current) {
-        setLoading(false);
-      }
+    if (refreshAuthInFlightRef.current) {
+      return refreshAuthInFlightRef.current;
     }
+    const run = (async () => {
+      setLoading(true);
+      setAuthLoadError(false);
+      try {
+        const me = await fetchAuthMe();
+        if (!isMountedRef.current) return;
+        await applyAuthMePayload(me);
+      } catch {
+        if (!isMountedRef.current) return;
+        setAuthenticated(false);
+        setUser(null);
+        setIdentities([]);
+        setPreferences(null);
+        resetCachedSecretsStatus();
+        setSecretsStatus(null);
+        setAuthLoadError(true);
+      } finally {
+        refreshAuthInFlightRef.current = null;
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
+      }
+    })();
+    refreshAuthInFlightRef.current = run;
+    return run;
   }, [applyAuthMePayload]);
 
   useEffect(() => {
@@ -233,27 +281,54 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
       });
 
-    const unsubscribeAuth = registerAuthInvalidationListener(() => {
+    const unsubscribeAuth = registerAuthInvalidationListener((errorCode) => {
+      lastInvalidationCodeRef.current = errorCode;
+      if (errorCode === 'session_invalid' && isMountedRef.current) {
+        setSessionExpiredNotice(true);
+      }
       void refreshAuth();
     });
+
+    const unsubscribeCrossTab = subscribeCrossTabEvents((event) => {
+      if (event.type !== 'auth_changed') return;
+      if (event.reason === 'logout') {
+        lastInvalidationCodeRef.current = 'logout';
+        void refreshAuth();
+        return;
+      }
+      if (event.reason === 'login' && event.userId !== previousAuthUserIdRef.current) {
+        lastInvalidationCodeRef.current = null;
+        void refreshAuth();
+      }
+    });
+
     return () => {
       active = false;
       isMountedRef.current = false;
       unsubscribeAuth();
+      unsubscribeCrossTab();
       unsubscribeSecrets();
     };
   }, [applyAuthMePayload, refreshAuth]);
 
   const logout = useCallback(async () => {
+    lastInvalidationCodeRef.current = 'logout';
+    previousAuthUserIdRef.current = null;
     try {
       await logoutSession();
     } catch {
       // Déconnexion locale même en cas d'erreur réseau transitoire
     } finally {
       purgeLegacyClientSecrets();
+      purgeLegacyUnscopedOnboardingKeys();
       clearAllCredentials();
       resetCachedSecretsStatus();
       await purgeLocalReviewDatabases();
+      broadcastCrossTabEvent({
+        type: 'auth_changed',
+        userId: null,
+        reason: 'logout'
+      });
       if (isMountedRef.current) {
         setAuthenticated(false);
         setUser(null);
@@ -261,6 +336,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setPreferences(null);
         setPendingUsersCount(0);
         setSecretsStatus(null);
+        setSessionExpiredNotice(false);
         setLinkCallbackNotice(null);
       }
     }
@@ -315,6 +391,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         pendingUsersCount,
         availableProviders,
         authLoadError,
+        sessionExpiredNotice,
+        clearSessionExpiredNotice,
         linkCallbackNotice,
         clearLinkCallbackNotice,
         refreshAuth,

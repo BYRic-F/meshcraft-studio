@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -53,6 +53,7 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
     preferences,
     availableProviders,
     authLoadError,
+    sessionExpiredNotice,
     refreshAuth,
     updatePendingNote,
     logout
@@ -200,6 +201,12 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
                     <RefreshCw className={`w-3.5 h-3.5 ${isRechecking ? 'animate-spin' : ''}`} />
                     <span>{t.auth.retryBtn}</span>
                   </button>
+                </div>
+              )}
+
+              {sessionExpiredNotice && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
+                  {t.auth.sessionExpiredBanner}
                 </div>
               )}
 
@@ -450,5 +457,6 @@ export default function AuthGate({ children }: { readonly children: ReactNode })
   }
 
   // 5. Utilisateur authentifié et approuvé -> déverrouillage complet du studio
-  return <>{children}</>;
+  // `key={user.id}` garantit le démontage/remontage complet de l'état React lors d'une bascule de compte.
+  return <Fragment key={user.id}>{children}</Fragment>;
 }

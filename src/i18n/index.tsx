@@ -585,6 +585,9 @@ export interface TranslationDictionary {
     readonly savedFeedback: string;
     readonly importJsonBtn: string;
     readonly importSuccessFeedback: string;
+    readonly importRenamedFeedback: string;
+    readonly importInvalidErrorFeedback: string;
+    readonly importReadErrorFeedback: string;
     readonly importFileTooLargeError: string;
     readonly newReviewBtn: string;
     readonly confirmNewReviewText: string;
@@ -597,6 +600,7 @@ export interface TranslationDictionary {
     readonly stepBadge: string;
     readonly statsSummary: string;
     readonly resumeBtn: string;
+    readonly resumingBtn: string;
     readonly exportJsonBtn: string;
     readonly deleteBtn: string;
     readonly confirmDeleteBtn: string;
@@ -605,6 +609,8 @@ export interface TranslationDictionary {
     readonly saveErrorFeedback: string;
     readonly deleteErrorFeedback: string;
     readonly newReviewErrorFeedback: string;
+    readonly loadReviewErrorFeedback: string;
+    readonly exportReviewErrorFeedback: string;
     readonly exportCurrentJsonBtn: string;
   };
   readonly prerequisitesModal: {
@@ -719,6 +725,7 @@ export interface TranslationDictionary {
     readonly continueWithOrcid: string;
     readonly noProvidersConfigured: string;
     readonly loadErrorMessage: string;
+    readonly sessionExpiredBanner: string;
     readonly retryBtn: string;
     readonly errorProviderConflict: string;
     readonly errorUnverifiedEmail: string;
@@ -1457,6 +1464,9 @@ export const frDictionary: TranslationDictionary = {
     savedFeedback: 'Revue sauvegardée localement.',
     importJsonBtn: 'Importer (.json)',
     importSuccessFeedback: 'Revue importée et restaurée avec succès.',
+    importRenamedFeedback: 'Une revue avec cet identifiant existait déjà : la revue importée a été enregistrée comme nouvelle copie sans écraser l\'originale.',
+    importInvalidErrorFeedback: 'Fichier JSON invalide ou corrompu.',
+    importReadErrorFeedback: 'Impossible de lire le fichier sélectionné.',
     importFileTooLargeError: 'Le fichier « {file} » ({size} Mo) dépasse la limite maximale autorisée de {max} Mo.',
     newReviewBtn: 'Nouvelle revue',
     confirmNewReviewText: 'Réinitialiser la session en cours pour démarrer une nouvelle revue ?',
@@ -1469,6 +1479,7 @@ export const frDictionary: TranslationDictionary = {
     stepBadge: 'Étape {step}/4',
     statsSummary: '{hits} notices · {screened} triées · {rob} biais',
     resumeBtn: 'Reprendre',
+    resumingBtn: 'Chargement…',
     exportJsonBtn: 'Exporter (.json)',
     deleteBtn: 'Supprimer',
     confirmDeleteBtn: 'Confirmer',
@@ -1477,6 +1488,8 @@ export const frDictionary: TranslationDictionary = {
     saveErrorFeedback: 'Impossible de sauvegarder la revue localement. Exportez-la en .json par sécurité.',
     deleteErrorFeedback: 'Impossible de supprimer cette revue pour le moment.',
     newReviewErrorFeedback: 'Impossible de réinitialiser le brouillon local.',
+    loadReviewErrorFeedback: 'Impossible de charger cette revue depuis le serveur ou le cache local. Vérifiez votre connexion et réessayez.',
+    exportReviewErrorFeedback: 'Impossible de récupérer le contenu complet de cette revue pour l\'export .json. Vérifiez votre connexion et réessayez.',
     exportCurrentJsonBtn: 'Exporter la revue en cours (.json)'
   },
   prerequisitesModal: {
@@ -1591,6 +1604,7 @@ export const frDictionary: TranslationDictionary = {
     continueWithOrcid: 'Continuer avec ORCID',
     noProvidersConfigured: 'Aucun fournisseur OAuth n\'est configuré sur cet environnement. Vérifiez GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET ou ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Impossible de contacter le serveur d\'authentification. Vérifiez votre connexion et réessayez.',
+    sessionExpiredBanner: 'Session expirée — reconnectez-vous pour synchroniser vos modifications locales.',
     retryBtn: 'Réessayer',
     errorProviderConflict: 'Un compte existe déjà pour cette adresse email via un autre fournisseur ({provider}). Connectez-vous avec celui-ci.',
     errorUnverifiedEmail: 'Votre adresse email doit être vérifiée chez le fournisseur d\'identité pour accéder à la plateforme.',
@@ -2329,6 +2343,9 @@ export const enDictionary: TranslationDictionary = {
     savedFeedback: 'Review saved locally.',
     importJsonBtn: 'Import (.json)',
     importSuccessFeedback: 'Review imported and restored successfully.',
+    importRenamedFeedback: 'A review with this identifier already existed: the imported review was saved as a new copy without overwriting the original.',
+    importInvalidErrorFeedback: 'Invalid or corrupted JSON review file.',
+    importReadErrorFeedback: 'Unable to read the selected file.',
     importFileTooLargeError: 'File "{file}" ({size} MB) exceeds the maximum allowed size of {max} MB.',
     newReviewBtn: 'New review',
     confirmNewReviewText: 'Reset the current session to start a new review?',
@@ -2341,6 +2358,7 @@ export const enDictionary: TranslationDictionary = {
     stepBadge: 'Step {step}/4',
     statsSummary: '{hits} records · {screened} screened · {rob} bias',
     resumeBtn: 'Resume',
+    resumingBtn: 'Loading…',
     exportJsonBtn: 'Export (.json)',
     deleteBtn: 'Delete',
     confirmDeleteBtn: 'Confirm',
@@ -2349,6 +2367,8 @@ export const enDictionary: TranslationDictionary = {
     saveErrorFeedback: 'Unable to save this review locally. Please export it as .json as a backup.',
     deleteErrorFeedback: 'Unable to delete this review right now.',
     newReviewErrorFeedback: 'Unable to reset the local active draft.',
+    loadReviewErrorFeedback: 'Unable to load this review from the server or local cache. Check your connection and try again.',
+    exportReviewErrorFeedback: 'Unable to retrieve the full review content for .json export. Check your connection and try again.',
     exportCurrentJsonBtn: 'Export current review (.json)'
   },
   prerequisitesModal: {
@@ -2463,6 +2483,7 @@ export const enDictionary: TranslationDictionary = {
     continueWithOrcid: 'Continue with ORCID',
     noProvidersConfigured: 'No OAuth provider is configured on this environment. Check GOOGLE_CLIENT_ID/SECRET, MICROSOFT_CLIENT_ID/SECRET, or ORCID_CLIENT_ID/SECRET.',
     loadErrorMessage: 'Unable to reach the authentication server. Check your connection and try again.',
+    sessionExpiredBanner: 'Session expired — sign in again to sync your local changes.',
     retryBtn: 'Retry',
     errorProviderConflict: 'An account already exists for this email via another provider ({provider}). Please sign in with that provider.',
     errorUnverifiedEmail: 'Your email address must be verified by your identity provider before accessing this workspace.',

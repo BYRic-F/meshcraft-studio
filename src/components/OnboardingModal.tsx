@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,6 +38,7 @@ export default function OnboardingModal({
   const { t } = useTranslation();
   const { user, clearLinkCallbackNotice } = useAuth();
   const userId = user?.id ?? null;
+  const [isStep2Validating, setIsStep2Validating] = useState<boolean>(false);
 
   // Accessibilité clavier : Escape uniquement permis à l'étape 3/3 (lorsque les clés API sont déjà validées)
   useEffect(() => {
@@ -137,9 +138,10 @@ export default function OnboardingModal({
                   (s.num === 1 && step > 1) ||
                   (s.num === 2 && allRequiredSecretsValidated && step > 2);
                 const canJump =
-                  s.num === 1 ||
-                  s.num === 2 ||
-                  (s.num === 3 && allRequiredSecretsValidated);
+                  !isStep2Validating &&
+                  (s.num === 1 ||
+                    s.num === 2 ||
+                    (s.num === 3 && allRequiredSecretsValidated));
 
                 return (
                   <div key={s.num} className="flex items-center">
@@ -219,8 +221,11 @@ export default function OnboardingModal({
             isOpen={true}
             embedded={true}
             onSuccess={onKeysValidated}
-            onBack={() => onStepChange(1)}
+            onBack={() => {
+              if (!isStep2Validating) onStepChange(1);
+            }}
             onNextStep={handleGoFromStep2To3}
+            onValidatingChange={setIsStep2Validating}
           />
         )}
 

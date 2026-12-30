@@ -63,10 +63,7 @@ export function readOnboardingVideoSeen(userId?: string | null): boolean {
   const storage = safeGetStorage();
   if (!storage) return false;
   try {
-    return (
-      storage.getItem(scopedStorageKey(ONBOARDING_VIDEO_SEEN_KEY, userId)) === '1' ||
-      storage.getItem(ONBOARDING_VIDEO_SEEN_KEY) === '1'
-    );
+    return storage.getItem(scopedStorageKey(ONBOARDING_VIDEO_SEEN_KEY, userId)) === '1';
   } catch {
     return false;
   }
@@ -86,10 +83,7 @@ export function readOnboardingCompleted(userId?: string | null): boolean {
   const storage = safeGetStorage();
   if (!storage) return false;
   try {
-    return (
-      storage.getItem(scopedStorageKey(ONBOARDING_COMPLETED_KEY, userId)) === '1' ||
-      storage.getItem(ONBOARDING_COMPLETED_KEY) === '1'
-    );
+    return storage.getItem(scopedStorageKey(ONBOARDING_COMPLETED_KEY, userId)) === '1';
   } catch {
     return false;
   }
@@ -119,31 +113,28 @@ export function readOnboardingResumeStep(
 ): OnboardingStep | null {
   const storage = safeGetStorage();
   if (!storage) return null;
-  const keys = [
-    scopedStorageKey(ONBOARDING_RESUME_STEP_KEY, userId),
-    ONBOARDING_RESUME_STEP_KEY
-  ];
-  for (const key of keys) {
+  const key = scopedStorageKey(ONBOARDING_RESUME_STEP_KEY, userId);
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredResumePayload>;
+    if (
+      (parsed.step === 1 || parsed.step === 2 || parsed.step === 3) &&
+      typeof parsed.expiresAt === 'number' &&
+      Number.isFinite(parsed.expiresAt)
+    ) {
+      if (parsed.expiresAt > nowMs) {
+        return parsed.step;
+      }
+      storage.removeItem(key);
+      return null;
+    }
+    storage.removeItem(key);
+  } catch {
     try {
-      const raw = storage.getItem(key);
-      if (!raw) continue;
-      if (raw === '3') return 3;
-      const parsed = JSON.parse(raw) as Partial<StoredResumePayload>;
-      if (
-        (parsed.step === 1 || parsed.step === 2 || parsed.step === 3) &&
-        typeof parsed.expiresAt === 'number'
-      ) {
-        if (parsed.expiresAt > nowMs) {
-          return parsed.step;
-        }
-        storage.removeItem(key);
-      }
+      storage.removeItem(key);
     } catch {
-      try {
-        storage.removeItem(key);
-      } catch {
-        // no-op
-      }
+      // no-op
     }
   }
   return null;
@@ -165,6 +156,9 @@ export function writeOnboardingResumeStep(
       scopedStorageKey(ONBOARDING_RESUME_STEP_KEY, userId),
       JSON.stringify(payload)
     );
+    // Réinitialise le drapeau `completed` pour permettre la reprise de l'étape 3/3 après redirection OAuth
+    storage.removeItem(scopedStorageKey(ONBOARDING_COMPLETED_KEY, userId));
+    storage.removeItem(ONBOARDING_COMPLETED_KEY);
   } catch {
     // no-op
   }
@@ -176,6 +170,22 @@ export function clearOnboardingResumeStep(userId?: string | null): void {
   try {
     storage.removeItem(scopedStorageKey(ONBOARDING_RESUME_STEP_KEY, userId));
     storage.removeItem(ONBOARDING_RESUME_STEP_KEY);
+  } catch {
+    // no-op
+  }
+}
+
+/**
+ * Purge les anciennes clés d'onboarding non scopées (`meshcraft_onboarding_*_v1`) au logout
+ * pour garantir une isolation stricte entre comptes sur un même navigateur.
+ */
+export function purgeLegacyUnscopedOnboardingKeys(): void {
+  const storage = safeGetStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(ONBOARDING_VIDEO_SEEN_KEY);
+    storage.removeItem(ONBOARDING_RESUME_STEP_KEY);
+    storage.removeItem(ONBOARDING_COMPLETED_KEY);
   } catch {
     // no-op
   }

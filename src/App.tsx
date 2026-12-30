@@ -80,6 +80,7 @@ import {
   StorageQuotaExceededError,
   isQuotaExceededError,
   parseAndValidateReviewJson,
+  resolveImportedReviewId,
   serializeReviewToJson,
   buildDefaultReviewTitle,
   hasMeaningfulDraftContent,
@@ -88,10 +89,13 @@ import {
 } from './services/reviewStorageService';
 import {
   createCloudReviewStorageAdapter,
+  persistLocalDraftSnapshot,
   purgeLocalReviewDatabases,
   type CloudReviewStorageAdapter,
   type CloudSyncState
 } from './services/cloudReviewStorageAdapter';
+import { subscribeCrossTabEvents } from './services/crossTabSync';
+import { registerAuthInvalidationListener } from './services/authService';
 import {
   queryPubMedRust as queryPubMedLive,
   evaluatePressIndexDeterministic,
@@ -1448,22 +1452,40 @@ function MeSHcraftStudioShell() {
     }
   }, []);
 
+  const buildLatestDraftForExpiryRef = useRef<(() => Omit<SavedReviewSnapshot, 'id'> | null) | null>(null);
+  const externalTabUpdatedRef = useRef<boolean>(false);
+  const resumeReviewEpochRef = useRef<number>(0);
+
   // Cycle de vie de l'adaptateur Cloud D1 + cache IndexedDB scopé (strictement réservé aux comptes approuvés)
   useEffect(() => {
     if (!user || user.status !== 'approved') {
       cloudAdapterRef.current?.dispose();
       cloudAdapterRef.current = null;
       isDraftHydratedRef.current = false;
+      externalTabUpdatedRef.current = false;
       return;
     }
 
     let active = true;
+    externalTabUpdatedRef.current = false;
+    const currentUserId = user.id;
+
+    const flushDraftBeforeSessionExpiry = () => {
+      const latestDraft = buildLatestDraftForExpiryRef.current?.() ?? null;
+      if (latestDraft) {
+        void persistLocalDraftSnapshot(currentUserId, latestDraft).catch(() => {});
+      }
+    };
+
     const adapter = createCloudReviewStorageAdapter({
-      userId: user.id,
+      userId: currentUserId,
       onSyncStateChange: (nextState) => {
         if (active) setCloudSyncState(nextState);
       },
-      onAuthError: () => {
+      onAuthError: (errorCode) => {
+        if (errorCode === 'session_invalid') {
+          flushDraftBeforeSessionExpiry();
+        }
         if (active) {
           void refreshAuth();
         }
@@ -1471,9 +1493,43 @@ function MeSHcraftStudioShell() {
     });
     cloudAdapterRef.current = adapter;
 
+    const unsubscribeAuthInvalidation = registerAuthInvalidationListener((errorCode) => {
+      if (errorCode === 'session_invalid') {
+        flushDraftBeforeSessionExpiry();
+      }
+    });
+
+    const unsubscribeCrossTab = subscribeCrossTabEvents((event) => {
+      if (!active) return;
+      if (event.type === 'auth_changed' && event.userId !== currentUserId) {
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        adapter.dispose();
+        isDraftHydratedRef.current = false;
+        void refreshAuth();
+        return;
+      }
+      if (event.type === 'review_saved' && event.userId === currentUserId) {
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        adapter.cancelPendingDraftSync();
+        externalTabUpdatedRef.current = true;
+        void adapter
+          .listReviews()
+          .then((reviews) => {
+            if (active) setSavedReviews(reviews);
+          })
+          .catch(() => {});
+      }
+    });
+
     const hydrateStorage = async () => {
       try {
-        await purgeLocalReviewDatabases(user.id);
+        await purgeLocalReviewDatabases(currentUserId);
         if (!active) return;
         const [reviews, draft] = await Promise.all([
           adapter.listReviews(),
@@ -1496,6 +1552,9 @@ function MeSHcraftStudioShell() {
 
     return () => {
       active = false;
+      isDraftHydratedRef.current = false;
+      unsubscribeAuthInvalidation();
+      unsubscribeCrossTab();
       adapter.dispose();
       if (cloudAdapterRef.current === adapter) {
         cloudAdapterRef.current = null;
@@ -1508,7 +1567,7 @@ function MeSHcraftStudioShell() {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    if (!isDraftHydratedRef.current) return;
+    if (!isDraftHydratedRef.current || externalTabUpdatedRef.current) return;
     if (!hasMeaningfulDraftContent(picoInputs, resultData)) {
       if (immediateCloud) {
         void cloudAdapterRef.current?.flushPendingSync();
@@ -1521,6 +1580,14 @@ function MeSHcraftStudioShell() {
       void cloudAdapterRef.current?.flushPendingSync();
     }
   }, [picoInputs, resultData, buildSnapshotPayload, persistActiveDraftSafely]);
+
+  useEffect(() => {
+    buildLatestDraftForExpiryRef.current = () => {
+      if (!isDraftHydratedRef.current) return null;
+      if (!hasMeaningfulDraftContent(picoInputs, resultData)) return null;
+      return buildSnapshotPayload('__draft_tmp__');
+    };
+  }, [picoInputs, resultData, buildSnapshotPayload]);
 
   // Synchronisation immédiate à la fin d'une vague de screening (transition true -> false)
   useEffect(() => {
@@ -1535,6 +1602,7 @@ function MeSHcraftStudioShell() {
   useEffect(() => {
     if (!isDraftHydratedRef.current || isScreeningActive) return;
     if (!hasMeaningfulDraftContent(picoInputs, resultData)) return;
+    externalTabUpdatedRef.current = false;
 
     const timer = setTimeout(() => {
       autoSaveTimerRef.current = null;
@@ -1611,19 +1679,32 @@ function MeSHcraftStudioShell() {
   const handleExportSavedReviewJson = useCallback(
     async (snapshot: SavedReviewSnapshot): Promise<void> => {
       const adapter = cloudAdapterRef.current;
-      const fullSnapshot = adapter ? (await adapter.getReview(snapshot.id)) ?? snapshot : snapshot;
+      const fullSnapshot = adapter ? await adapter.getReview(snapshot.id) : null;
+      if (!fullSnapshot) {
+        setErrorBanner(t.reviewsDrawer.exportReviewErrorFeedback);
+        throw new Error(t.reviewsDrawer.exportReviewErrorFeedback);
+      }
       downloadReviewSnapshotJson(fullSnapshot);
     },
-    [downloadReviewSnapshotJson]
+    [downloadReviewSnapshotJson, t.reviewsDrawer.exportReviewErrorFeedback]
   );
 
   const handleResumeSavedReview = useCallback(
     async (snapshot: SavedReviewSnapshot): Promise<void> => {
       const adapter = cloudAdapterRef.current;
-      const fullSnapshot = adapter ? (await adapter.getReview(snapshot.id)) ?? snapshot : snapshot;
+      const epoch = ++resumeReviewEpochRef.current;
+      const fullSnapshot = adapter ? await adapter.getReview(snapshot.id) : null;
+      if (epoch !== resumeReviewEpochRef.current) {
+        return;
+      }
+      if (!fullSnapshot) {
+        setErrorBanner(t.reviewsDrawer.loadReviewErrorFeedback);
+        throw new Error(t.reviewsDrawer.loadReviewErrorFeedback);
+      }
+      externalTabUpdatedRef.current = false;
       applyRestoredSnapshot(fullSnapshot, true);
     },
-    [applyRestoredSnapshot]
+    [applyRestoredSnapshot, t.reviewsDrawer.loadReviewErrorFeedback]
   );
 
   const handleSaveCurrentReview = async (customTitle?: string): Promise<void> => {
@@ -1666,22 +1747,33 @@ function MeSHcraftStudioShell() {
     }
   };
 
-  const handleImportReviewJson = async (rawJson: string): Promise<{ ok: boolean; error?: string }> => {
+  const handleImportReviewJson = async (
+    rawJson: string
+  ): Promise<{ ok: boolean; error?: string; renamedOnCollision?: boolean }> => {
     const adapter = cloudAdapterRef.current;
     if (!adapter) {
-      return { ok: false, error: 'Session non initialisée.' };
+      return { ok: false, error: t.reviewsDrawer.loadReviewErrorFeedback };
     }
-    hasUserEditedRef.current = true;
     const parsed = parseAndValidateReviewJson(rawJson);
     if (!parsed.ok) {
       return { ok: false, error: parsed.error };
     }
+    hasUserEditedRef.current = true;
+    externalTabUpdatedRef.current = false;
     try {
-      const saved = await adapter.saveReview(parsed.snapshot);
+      const existingIds = [
+        ...savedReviews.map((r) => r.id),
+        ...(activeReviewId ? [activeReviewId] : [])
+      ];
+      const resolvedId = resolveImportedReviewId(parsed.snapshot.id, existingIds);
+      const snapshotToSave: SavedReviewSnapshot = resolvedId.wasRenamed
+        ? { ...parsed.snapshot, id: resolvedId.id }
+        : parsed.snapshot;
+      const saved = await adapter.saveReview(snapshotToSave);
       const updatedList = await adapter.listReviews();
       setSavedReviews(updatedList);
       applyRestoredSnapshot(saved, true);
-      return { ok: true };
+      return { ok: true, renamedOnCollision: resolvedId.wasRenamed };
     } catch (err: unknown) {
       if (isQuotaExceededError(err)) {
         const message =

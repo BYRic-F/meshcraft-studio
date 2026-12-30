@@ -28,9 +28,14 @@ import {
   CloudAuthInvalidatedError,
   CloudPayloadTooLargeError,
   LEGACY_UNSCOPED_DB_NAME,
+  clearLocalDraftSyncMeta,
   createCloudReviewStorageAdapter,
   getScopedDbName,
+  persistLocalDraftSnapshot,
   purgeLocalReviewDatabases,
+  readLocalDraftSyncMeta,
+  shouldPreferLocalDraftOverCloud,
+  writeLocalDraftSyncMeta,
   type CloudSyncState
 } from '../../src/services/cloudReviewStorageAdapter';
 import { ACTIVE_DRAFT_ID, type SavedReviewSnapshot } from '../../src/services/reviewStorageService';
@@ -190,7 +195,7 @@ function createStrictMockD1(): { readonly db: D1Database; readonly state: Strict
     }
 
     // List rob evaluations
-    if (sql.includes('FROM review_rob_evaluations WHERE user_id = ?1 AND review_id = ?2')) {
+    if (sql.startsWith('SELECT') && sql.includes('FROM review_rob_evaluations WHERE user_id = ?1 AND review_id = ?2')) {
       const userId = String(args[0]);
       const reviewId = String(args[1]);
       const rows = Array.from(state.robs.values())
@@ -999,11 +1004,16 @@ describe('Lot 2 — Persistance Cloud D1 en delta, Isolation & Purge IndexedDB s
       );
 
       // 4. deleteReview annule tout debounce/brouillon en attente et ne ressuscite pas la revue
-      const draftWithoutId = { ...makeSnapshot('tmp', 1) };
-      await adapter.saveActiveDraft(draftWithoutId);
-      await adapter.clearActiveDraft();
-      await new Promise((r) => setTimeout(r, 120));
-      expect(state.reviews.has(`user-res::${ACTIVE_DRAFT_ID}`)).toBe(false);
+      vi.useFakeTimers();
+      try {
+        const draftWithoutId = { ...makeSnapshot('tmp', 1) };
+        await adapter.saveActiveDraft(draftWithoutId);
+        await adapter.clearActiveDraft();
+        await vi.advanceTimersByTimeAsync(120);
+        expect(state.reviews.has(`user-res::${ACTIVE_DRAFT_ID}`)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
 
       await adapter.deleteReview('rev-retry');
       expect(state.reviews.has('user-res::rev-retry')).toBe(false);
@@ -1165,6 +1175,202 @@ describe('Lot 2 — Persistance Cloud D1 en delta, Isolation & Purge IndexedDB s
       const lateResult = await inFlightGet;
       expect(lateResult).toBeNull();
       expect(storesByDb.has(getScopedDbName('user-revoke'))).toBe(false);
+    });
+
+    it('P0-3 : conserve meshcraft_reviews_db_${userId} et le brouillon local sur 401 session_invalid (contrairement à account_revoked)', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-expire', 'exp@chu.fr');
+      clearLocalDraftSyncMeta('user-expire');
+
+      const deletedDbs: string[] = [];
+      const storesByDb = new Map<string, Map<string, unknown>>([
+        [getScopedDbName('user-expire'), new Map()]
+      ]);
+
+      const mockIndexedDb = {
+        databases: async () =>
+          Array.from(storesByDb.keys()).map((name) => ({ name, version: 1 })),
+        open: (name: string) => {
+          const req: Record<string, unknown> = {};
+          queueMicrotask(() => {
+            if (!storesByDb.has(name)) {
+              storesByDb.set(name, new Map());
+            }
+            const storeMap = storesByDb.get(name)!;
+            const fakeDb = {
+              objectStoreNames: { contains: () => true },
+              createObjectStore: () => ({}),
+              close: () => {},
+              transaction: () => {
+                const tx: Record<string, unknown> = {};
+                return {
+                  get oncomplete() { return tx.oncomplete; },
+                  set oncomplete(fn: unknown) { tx.oncomplete = fn; },
+                  get onerror() { return tx.onerror; },
+                  set onerror(fn: unknown) { tx.onerror = fn; },
+                  get onabort() { return tx.onabort; },
+                  set onabort(fn: unknown) { tx.onabort = fn; },
+                  objectStore: () => ({
+                    put: (val: { id: string }) => {
+                      storeMap.set(val.id, val);
+                      queueMicrotask(() => {
+                        if (typeof tx.oncomplete === 'function') (tx.oncomplete as () => void)();
+                      });
+                    },
+                    get: (id: string) => {
+                      const r: Record<string, unknown> = { result: storeMap.get(id) };
+                      queueMicrotask(() => {
+                        if (typeof r.onsuccess === 'function') (r.onsuccess as () => void)();
+                      });
+                      return r;
+                    },
+                    getAll: () => {
+                      const r: Record<string, unknown> = { result: Array.from(storeMap.values()) };
+                      queueMicrotask(() => {
+                        if (typeof r.onsuccess === 'function') (r.onsuccess as () => void)();
+                      });
+                      return r;
+                    },
+                    delete: (id: string) => {
+                      storeMap.delete(id);
+                      queueMicrotask(() => {
+                        if (typeof tx.oncomplete === 'function') (tx.oncomplete as () => void)();
+                      });
+                    }
+                  })
+                };
+              }
+            };
+            req.result = fakeDb;
+            if (typeof req.onsuccess === 'function') (req.onsuccess as () => void)();
+          });
+          return req;
+        },
+        deleteDatabase: (name: string) => {
+          deletedDbs.push(name);
+          storesByDb.delete(name);
+          const req: Record<string, unknown> = {};
+          queueMicrotask(() => {
+            if (typeof req.onsuccess === 'function') (req.onsuccess as () => void)();
+          });
+          return req;
+        }
+      };
+
+      vi.stubGlobal('indexedDB', mockIndexedDb);
+
+      const authErrors: string[] = [];
+      stubCloudFetch(db, token, (method, path) => {
+        if (method === 'PUT' && path === '/api/reviews/rev-exp') {
+          return new Response(JSON.stringify({ error: 'session_invalid' }), {
+            status: 401,
+            headers: {
+              'Content-Type': 'application/json',
+              [AUTH_ERROR_HEADER]: 'session_invalid'
+            }
+          });
+        }
+        return null;
+      });
+
+      const adapter = createCloudReviewStorageAdapter({
+        userId: 'user-expire',
+        onAuthError: (code) => authErrors.push(code)
+      });
+
+      await expect(adapter.saveReview(makeSnapshot('rev-exp', 2))).rejects.toBeInstanceOf(
+        CloudAuthInvalidatedError
+      );
+
+      expect(authErrors).toEqual(['session_invalid']);
+      // Base scopée strictement PRÉSERVÉE (non supprimée)
+      expect(deletedDbs).not.toContain(getScopedDbName('user-expire'));
+      expect(storesByDb.has(getScopedDbName('user-expire'))).toBe(true);
+
+      // Flush local d'urgence avant démontage React -> écrit dans IDB + marque `dirty: true`
+      const unsavedDraft = makeSnapshot('tmp', 2, { title: 'Travail non synchronisé' });
+      await persistLocalDraftSnapshot('user-expire', unsavedDraft);
+      expect(readLocalDraftSyncMeta('user-expire')?.dirty).toBe(true);
+      expect(storesByDb.get(getScopedDbName('user-expire'))?.has(ACTIVE_DRAFT_ID)).toBe(true);
+    });
+
+    it('P0-5 : ensemence le tracker depuis D1 après F5 avant saveReview pour supprimer les articles/RoB zombies', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-f5', 'f5@chu.fr');
+      const calls = stubCloudFetch(db, token);
+
+      // Session 1 : sauvegarde rev-X avec 3 articles et 2 évaluations RoB
+      const adapter1 = createCloudReviewStorageAdapter({ userId: 'user-f5' });
+      const initialSnap = makeSnapshot('rev-X', 3, {
+        robEvaluations: {
+          'pmid:50000001': makeRob('pmid:50000001'),
+          'pmid:50000002': makeRob('pmid:50000002')
+        }
+      });
+      await adapter1.saveReview(initialSnap);
+      expect(state.articles.size).toBe(3);
+      expect(state.robs.size).toBe(2);
+      adapter1.dispose();
+
+      // Session 2 (post-F5) : nouvel adaptateur vierge qui liste les revues (connaît rev-X mais tracker non seedé)
+      calls.length = 0;
+      const adapter2 = createCloudReviewStorageAdapter({ userId: 'user-f5' });
+      await adapter2.listReviews();
+
+      // Utilisateur modifie l'équation (0 article, 0 RoB) et clique "Mettre à jour" sur rev-X
+      const emptiedSnap = makeSnapshot('rev-X', 0, {
+        title: 'Revue X révisée',
+        robEvaluations: {}
+      });
+      await adapter2.saveReview(emptiedSnap);
+
+      // Zéro article ni RoB zombie résiduel en D1 !
+      expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/reviews/rev-X/rob')).toBe(true);
+      expect(state.articles.size).toBe(0);
+      expect(state.robs.size).toBe(0);
+      adapter2.dispose();
+    });
+
+    it('P1-2 : neutralise le décalage d horloge client/serveur dans loadActiveDraft via le marqueur dirty', async () => {
+      const { db, state } = createStrictMockD1();
+      const token = await seedApprovedUser(state, 'user-clock', 'clock@chu.fr');
+      clearLocalDraftSyncMeta('user-clock');
+      stubCloudFetch(db, token);
+
+      // 1. Décision pure `shouldPreferLocalDraftOverCloud`
+      expect(
+        shouldPreferLocalDraftOverCloud({
+          meta: { dirty: false, lastKnownCloudUpdatedAt: 1000 },
+          cloudUpdatedAt: 500
+        })
+      ).toBe(false);
+      expect(
+        shouldPreferLocalDraftOverCloud({
+          meta: { dirty: true, lastKnownCloudUpdatedAt: 1000 },
+          cloudUpdatedAt: 1000
+        })
+      ).toBe(true);
+      expect(
+        shouldPreferLocalDraftOverCloud({
+          meta: { dirty: true, lastKnownCloudUpdatedAt: 1000 },
+          cloudUpdatedAt: 2000
+        })
+      ).toBe(false);
+
+      // 2. Scénario réel : brouillon cloud à T=1000, brouillon local propre (dirty=false) avec horloge PC en avance (+1h)
+      const adapter1 = createCloudReviewStorageAdapter({ userId: 'user-clock' });
+      await adapter1.saveActiveDraftImmediate(makeSnapshot('tmp', 1, { title: 'Version Cloud Vérité' }));
+      adapter1.dispose();
+
+      const cloudRow = state.reviews.get(`user-clock::${ACTIVE_DRAFT_ID}`)!;
+      writeLocalDraftSyncMeta('user-clock', {
+        dirty: false,
+        lastKnownCloudUpdatedAt: cloudRow.updated_at
+      });
+      const adapter2 = createCloudReviewStorageAdapter({ userId: 'user-clock' });
+      const loaded = await adapter2.loadActiveDraft();
+      expect(loaded?.title).toBe('Version Cloud Vérité');
+      adapter2.dispose();
     });
   });
 });

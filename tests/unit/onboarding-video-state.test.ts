@@ -2,12 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  ONBOARDING_COMPLETED_KEY,
+  ONBOARDING_RESUME_STEP_KEY,
   ONBOARDING_RESUME_TTL_MS,
+  ONBOARDING_VIDEO_SEEN_KEY,
   VIDEO_TUTORIAL_CHAPTERS,
   buildYouTubeNoCookieEmbedUrl,
   clearOnboardingResumeStep,
   markOnboardingCompleted,
   markOnboardingVideoSeen,
+  purgeLegacyUnscopedOnboardingKeys,
   readOnboardingCompleted,
   readOnboardingResumeStep,
   readOnboardingVideoSeen,
@@ -109,6 +113,46 @@ describe('Onboarding 3 étapes & Tutoriel vidéo YouTube sans cookie', () => {
       writeOnboardingResumeStep(3, 'user-2');
       clearOnboardingResumeStep('user-2');
       expect(readOnboardingResumeStep('user-2')).toBeNull();
+    });
+
+    it('P1-6 : cloisonne strictement par userId, ignore raw="3" sans TTL, efface completed sur writeOnboardingResumeStep(3) et purge les clés legacy', () => {
+      // Clés legacy non scopées présentes sur le navigateur (ex. compte précédent)
+      localStorage.setItem(ONBOARDING_VIDEO_SEEN_KEY, '1');
+      localStorage.setItem(ONBOARDING_COMPLETED_KEY, '1');
+      localStorage.setItem(ONBOARDING_RESUME_STEP_KEY, '3');
+
+      // Nouveau compte user-fresh : ne doit JAMAIS hériter des clés non scopées
+      expect(readOnboardingVideoSeen('user-fresh')).toBe(false);
+      expect(readOnboardingCompleted('user-fresh')).toBe(false);
+      expect(readOnboardingResumeStep('user-fresh')).toBeNull();
+
+      // Rejet strict de raw === '3' sans TTL même sur clé scopée
+      localStorage.setItem(`${ONBOARDING_RESUME_STEP_KEY}:user-fresh`, '3');
+      expect(readOnboardingResumeStep('user-fresh')).toBeNull();
+
+      // Un utilisateur ayant déjà complété l'onboarding qui repasse par 3/3 (liaison OAuth)
+      // voit son drapeau `completed` réinitialisé par writeOnboardingResumeStep(3, userId)
+      markOnboardingCompleted('user-returning');
+      expect(readOnboardingCompleted('user-returning')).toBe(true);
+      const now = 1_700_000_000_000;
+      writeOnboardingResumeStep(3, 'user-returning', now);
+      expect(readOnboardingCompleted('user-returning')).toBe(false);
+      expect(readOnboardingResumeStep('user-returning', now + 5_000)).toBe(3);
+
+      const decision = resolveInitialOnboardingState({
+        allRequiredSecretsValidated: true,
+        videoSeen: readOnboardingVideoSeen('user-returning'),
+        resumeStep: readOnboardingResumeStep('user-returning', now + 5_000),
+        completed: readOnboardingCompleted('user-returning')
+      });
+      expect(decision).toEqual({ shouldOpen: true, initialStep: 3 });
+
+      // Purge explicite des clés legacy non scopées au logout (sans affecter les clés scopées)
+      purgeLegacyUnscopedOnboardingKeys();
+      expect(localStorage.getItem(ONBOARDING_VIDEO_SEEN_KEY)).toBeNull();
+      expect(localStorage.getItem(ONBOARDING_COMPLETED_KEY)).toBeNull();
+      expect(localStorage.getItem(ONBOARDING_RESUME_STEP_KEY)).toBeNull();
+      expect(readOnboardingResumeStep('user-returning', now + 5_000)).toBe(3);
     });
   });
 
