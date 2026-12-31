@@ -981,7 +981,7 @@ function formatMarkdownOverallRiskLabelForRow(
   return resolveMatrixOverallRob(row, locale).markdownLabel;
 }
 
-function resolveMarkdownRobColumnHeader(
+export function resolveMarkdownRobColumnHeader(
   rows: readonly ReadingMatrixRow[],
   locale: MatrixExportLocale = 'fr'
 ): string {
@@ -1025,7 +1025,7 @@ function formatRobDomainCell(
   return formatRobLabel(domain, locale);
 }
 
-function formatRobDomainsCompact(
+export function formatRobDomainsCompact(
   row: ReadingMatrixRow,
   locale: MatrixExportLocale = 'fr'
 ): string {

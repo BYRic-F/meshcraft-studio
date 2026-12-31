@@ -21,12 +21,12 @@ import {
   ProsperoWordLimit,
   buildDeterministicProsperoData,
   countWords,
-  exportProsperoMarkdown,
   generateProsperoEnglishDraft,
   isWithinProsperoWordLimit,
   resolveEffectiveProsperoComparatorMode
 } from '../services/prosperoService';
 import { downloadProsperoSearchStrategyPdf } from '../services/prosperoPdfExport';
+import { downloadProsperoGuideDocx } from '../services/docxExportService';
 import { isOpenAiSecretConfigured } from '../services/secretsService';
 import { mapErrorToUserMessage } from '../services/localAiService';
 import { useAuth } from '../contexts/AuthContext';
@@ -62,6 +62,7 @@ export default function ProsperoPrepPanel({
   const [isOpen, setIsOpen] = useState(false);
   const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [panelError, setPanelError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -172,15 +173,14 @@ export default function ProsperoPrepPanel({
     }
   };
 
-  const handleExportMarkdown = () => {
-    const md = exportProsperoMarkdown(deterministic, prosperoDraft);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `PROSPERO_Guide_${new Date().toISOString().slice(0, 10)}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportDocx = async () => {
+    if (isExportingDocx) return;
+    setIsExportingDocx(true);
+    try {
+      await downloadProsperoGuideDocx(deterministic, prosperoDraft);
+    } finally {
+      setIsExportingDocx(false);
+    }
   };
 
   const renderWordBadge = (text: string, limit: ProsperoWordLimit) => {
@@ -409,11 +409,12 @@ export default function ProsperoPrepPanel({
 
             <button
               type="button"
-              onClick={handleExportMarkdown}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+              disabled={isExportingDocx}
+              onClick={() => void handleExportDocx()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
             >
               <Download className="w-3.5 h-3.5 text-slate-500" />
-              <span>{t.prospero.exportMdBtn}</span>
+              <span>{isExportingDocx ? t.prospero.exportingDocxBtn : t.prospero.exportDocxBtn}</span>
             </button>
           </div>
 

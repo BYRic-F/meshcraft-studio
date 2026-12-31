@@ -44,7 +44,7 @@ import {
   type SourceFilterValue,
   type StatusFilterValue,
   type Step4Tab,
-  buildStep4MethodsReportText,
+  buildStep4MethodsReportDocument,
   computeExclusionReasonSummary,
   computeIncludedDesignCounts,
   computeMaybeSubFilterCounts,
@@ -417,14 +417,6 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
   const matrixPageSlice = paginateItems(readingMatrixRows, step4Page, PAGE_SIZE);
   const exclusionSummary = computeExclusionReasonSummary(metrics.exclusionBreakdown);
 
-  const readingMatrixMarkdown = useMemo(
-    () =>
-      wizardMode === 'step4' && step4Tab === 'matrix'
-        ? exportReadingMatrixMarkdown(readingMatrixRows, locale)
-        : '',
-    [wizardMode, step4Tab, readingMatrixRows, locale]
-  );
-
   // Périmètre strictement `included` pour le Chapitre Méthodes PRISMA 2020 et sa matrice annexée
   // (évite toute désynchronisation quand `step4IncludeMaybe` est activé dans les onglets RoB/Matrice).
   const reportMatrixRows = useMemo(
@@ -451,12 +443,12 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     [wizardMode, step4Tab, reportMatrixRows, locale]
   );
 
-  const methodsReportText = useMemo(() => {
-    if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
+  const methodsReportDoc = useMemo(() => {
+    if (wizardMode !== 'step4' || step4Tab !== 'report') return null;
     const includedRecordKeys = articles
       .filter((a) => a.status === 'included')
       .map((a) => getArticleKey(a));
-    return buildStep4MethodsReportText({
+    return buildStep4MethodsReportDocument({
       pubmedQuery,
       derived,
       metrics,
@@ -488,6 +480,8 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
     mappedBlocks,
     robEvaluations
   ]);
+
+  const methodsReportText = methodsReportDoc?.rawText ?? '';
 
   const fullReportText = useMemo(() => {
     if (wizardMode !== 'step4' || step4Tab !== 'report') return '';
@@ -715,14 +709,11 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
           paginatedMatrixRows={matrixPageSlice.items}
           safeMatrixPage={matrixPageSlice.safePage}
           matrixTotalPages={matrixPageSlice.totalPages}
-          readingMatrixMarkdown={readingMatrixMarkdown}
           step4IncludeMaybe={step4IncludeMaybe}
           includedOnlyCount={includedOnlyCount}
           includedAndMaybeCount={includedAndMaybeCount}
-          copiedFlag={copiedFlag}
           onSelectScope={handleSelectStep4Scope}
           onPageChange={setStep4Page}
-          handleCopyText={actions.handleCopyText}
           onBackToStep3={onBackToStep3}
         />
       )}
@@ -730,6 +721,7 @@ const PrismaFlowchart = React.memo(function PrismaFlowchart({
       {/* SOUS-VUE 4 : CHAPITRE MÉTHODES & RAPPORT THÈSE */}
       {step4Tab === 'report' && (
         <Step4ReportTab
+          methodsReportDoc={methodsReportDoc}
           methodsReportText={methodsReportText}
           fullReportText={fullReportText}
           readingMatrixRows={reportMatrixRows}

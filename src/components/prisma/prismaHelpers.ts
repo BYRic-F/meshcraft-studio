@@ -39,7 +39,10 @@ import {
 } from '../../services/robDecisionEngine';
 import type { RobVisualItem } from '../../services/step4VisualExports';
 import { getNormalizedInnExpansionsByClass } from '../../types/structuredQuery';
-import { generatePrismaReportText } from '../../services/prismaReport';
+import {
+  buildPrismaReportDocument,
+  type PrismaReportDocument
+} from '../../services/prismaReport';
 
 export type ScreeningMetrics = ReturnType<typeof computeScreeningMetrics>;
 
@@ -720,7 +723,7 @@ export function computeExclusionReasonSummary(
   };
 }
 
-export function buildStep4MethodsReportText(params: {
+export interface BuildStep4MethodsReportParams {
   readonly pubmedQuery: string;
   readonly derived: PrismaDerivedMetrics;
   readonly metrics: ScreeningMetrics;
@@ -734,7 +737,11 @@ export function buildStep4MethodsReportText(params: {
   readonly mappedBlocks?: readonly MappedBlock[];
   readonly robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>;
   readonly includedRecordKeys?: readonly string[];
-}): string {
+}
+
+export function buildStep4MethodsReportDocument(
+  params: BuildStep4MethodsReportParams
+): PrismaReportDocument {
   const {
     pubmedQuery,
     derived,
@@ -751,7 +758,7 @@ export function buildStep4MethodsReportText(params: {
     includedRecordKeys
   } = params;
 
-  return generatePrismaReportText(
+  return buildPrismaReportDocument(
     pubmedQuery,
     {
       identifiedTotal: derived.identifiedTotal,
@@ -786,6 +793,10 @@ export function buildStep4MethodsReportText(params: {
       includedRecordKeys
     }
   );
+}
+
+export function buildStep4MethodsReportText(params: BuildStep4MethodsReportParams): string {
+  return buildStep4MethodsReportDocument(params).rawText;
 }
 
 function recomputeEvaluationWithEngine(

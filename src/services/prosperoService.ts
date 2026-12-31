@@ -980,13 +980,31 @@ export function resolveEffectiveProsperoComparatorMode(
   };
 }
 
+export interface ProsperoDocumentItem {
+  readonly label?: string;
+  readonly value: string;
+}
+
+export interface ProsperoDocumentSection {
+  readonly heading: string;
+  readonly items: readonly ProsperoDocumentItem[];
+}
+
+export interface ProsperoDocumentStructure {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly generatedDate: string;
+  readonly sections: readonly ProsperoDocumentSection[];
+}
+
 /**
- * Exporte le guide complet d'enregistrement PROSPERO 2025/2026 au format Markdown (Sections 1 à 12).
+ * Construit la représentation structurée canonique du guide PROSPERO 2025/2026 (Sections 1 à 12),
+ * partagée entre l'export Word (.docx) et l'export Markdown rétrocompatible (zéro duplication).
  */
-export function exportProsperoMarkdown(
+export function buildProsperoDocumentSections(
   deterministic: DeterministicProsperoData,
   aiDraft?: ProsperoDraftRecord | null
-): string {
+): ProsperoDocumentStructure {
   const f = aiDraft?.fields;
   const effectiveComparator = resolveEffectiveProsperoComparatorMode(deterministic, aiDraft);
   const conditionTags =
@@ -1001,97 +1019,169 @@ export function exportProsperoMarkdown(
     f && f.comparatorTags.length > 0
       ? f.comparatorTags
       : deterministic.section2.defaultComparatorTags;
+  const generatedDate = new Date().toISOString().slice(0, 10);
 
-  const lines: string[] = [
-    '# PROSPERO 2025/2026 Registration Guide - MeSHcraft Studio',
-    '',
-    `Generated: ${new Date().toISOString().slice(0, 10)}${aiDraft ? ` | AI model: ${aiDraft.modelUsed}` : ' | Deterministic draft (AI English text not yet generated)'}`,
-    '',
-    '## Section 1 - Review title and basic details',
-    `- **Review title**: ${f?.reviewTitle || '[Generate AI English draft or complete manually (5-30 words)]'}`,
-    `- **Review type**: ${deterministic.section1.reviewType}`,
-    `- **Condition or domain being studied (tags)**: ${conditionTags.length > 0 ? conditionTags.join(', ') : '[None]'}`,
-    `- **Condition clarification**: ${f?.conditionClarification || '[Optional]'}`,
-    `- **Rationale**: ${f?.rationaleTemplate || '[To be completed by the review team]'}`,
-    `- **Review objectives**: ${f?.reviewObjectives || '[To be completed by the review team]'}`,
-    `- **Keywords (topic tags)**: ${f && f.topicTags.length > 0 ? f.topicTags.join(', ') : '[Generate AI English draft (>= 3 terms)]'}`,
-    `- **Country**: ${deterministic.section1.country}`,
-    '',
-    '## Section 2 - Eligibility criteria',
-    `- **Population (Inclusion)**: ${f?.populationInclusion || '[To be completed]'}`,
-    `- **Population (Exclusion)**: ${f?.populationExclusion || '[None / To be completed]'}`,
-    `- **Intervention / Exposure (tags)**: ${interventionTags.length > 0 ? interventionTags.join(', ') : '[None]'}`,
-    `- **Intervention / Exposure (Inclusion)**: ${f?.interventionInclusion || '[To be completed]'}`,
-    `- **Intervention / Exposure (Exclusion)**: ${f?.interventionExclusion || '[None / To be completed]'}`,
-    `- **Comparator mode**: ${effectiveComparator.comparatorMode}`,
-    ...(effectiveComparator.hasComparator
-      ? [
-          `- **Comparator (tags)**: ${comparatorTags.length > 0 ? comparatorTags.join(', ') : '[None]'}`,
-          `- **Comparator (Inclusion)**: ${f?.comparatorInclusion || '[To be completed]'}`,
-          `- **Comparator (Exclusion)**: ${f?.comparatorExclusion || '[None / To be completed]'}`
-        ]
-      : []),
-    `- **Study designs**: ${deterministic.section2.studyDesignCheckboxes.join(', ')}`,
-    `- **Study designs included**: ${f?.studyDesignIncluded || '[To be completed]'}`,
-    `- **Study designs excluded**: ${f?.studyDesignExcluded || '[To be completed]'}`,
-    `- **Context**: ${f?.context || '[To be completed]'}`,
-    '',
-    '## Section 3 - Similar reviews',
-    `- **Portal**: ${deterministic.section3.prosperoPortalUrl}`,
-    `- **Antecedent check terms (P + I)**: ${deterministic.section3.antecedentQueryTerms || '[None]'}`,
-    `- **Recommendation**: ${deterministic.section3.similarRecordsRecommendation}`,
-    '',
-    '## Section 4 - Timeline of the review',
-    '- [To be entered by the review team: start date and anticipated completion date]',
-    '',
-    '## Section 5 - Availability of full protocol',
-    '- [Team decision - 4 PROSPERO options: No protocol written / Published protocol (DOI) / Upload protocol PDF / Protocol written but not available (5-50 word justification)]',
-    '',
-    '## Section 6 - Searching and screening',
-    `- **Published studies**: ${deterministic.section6.unpublishedStudies.join(' ; ')} (${deterministic.section6.unpublishedOptionalNote})`,
-    `- **Main sources**: ${deterministic.section6.mainSources.join(', ') || '[None]'}`,
-    ...(deterministic.section6.searchStrategyCaveats.length > 0
-      ? [`- **Database translation notes**: ${deterministic.section6.searchStrategyCaveats.join(' | ')}`]
-      : []),
-    `- **Language restrictions**: ${deterministic.section6.languageRestrictions}`,
-    `- **Date restrictions**: ${deterministic.section6.dateRestrictions}`,
-    `- **Link to search strategy**: ${deterministic.section6.linkToSearchStrategy}`,
-    `- **Selection process**: ${deterministic.section6.selectionProcess}`,
-    `- **Selection process note**: ${deterministic.section6.selectionProcessNote}`,
-    '',
-    '## Section 7 - Data collection process (Risk of Bias)',
-    `- **Risk of bias assessed**: ${deterministic.section7.assessed ? 'Yes' : 'No'}`,
-    `- **Tools**: ${deterministic.section7.tools.join(', ')}`,
-    `- **Assessors**: ${deterministic.section7.assessors}`,
-    `- **Reporting bias (optional)**: ${deterministic.section7.reportingBiasNote}`,
-    `- **Certainty assessment / GRADE (optional)**: ${deterministic.section7.certaintyAssessmentNote}`,
-    '',
-    '## Section 8 - Outcomes to be analysed',
-    `- **Main outcomes**: ${f?.mainOutcomes || '[Generate AI English draft or specify outcomes]'}`,
-    `- **Additional outcomes**: ${f?.additionalOutcomes || '[Optional]'}`,
-    '',
-    '## Section 9 - Planned data synthesis',
-    `- **Recommended PROSPERO option**: ${deterministic.section9.recommendedSynthesisOption} (recommended for any systematic review; selecting "No formal data synthesis" triggers a scoping review warning)`,
-    `- **Synthesis template (Cochrane + SWiM)**: ${deterministic.section9.plannedSynthesisNote}`,
-    '',
-    '## Section 10 - Current review stage & Publication',
-    `- **Pilot work**: ${deterministic.section10.stages.pilotWork}`,
-    `- **Formal searching**: ${deterministic.section10.stages.formalSearching}`,
-    `- **Screening**: ${deterministic.section10.stages.screening}`,
-    `- **Data extraction**: ${deterministic.section10.stages.dataExtraction}`,
-    `- **Risk of bias assessment**: ${deterministic.section10.stages.riskOfBias}`,
-    `- **Data synthesis**: ${deterministic.section10.stages.dataSynthesis}`,
-    `- **Status**: ${deterministic.section10.status}`,
-    `- **Publication intent**: ${deterministic.section10.publicationIntent} (${deterministic.section10.suggestedLanguages.join(', ')})`,
-    '',
-    '## Section 11 - Review affiliation, funding and peer review',
-    '- [To be entered by the review team: ORCID, Guarantor, affiliation, funding sources, peer review]',
-    '',
-    '## Section 12 - Additional information & MeSH Headings',
-    `- **Original language note**: ${deterministic.section12.originalLanguageNote}`,
-    `- **Validated MeSH Headings (excluding NOT)**: ${deterministic.section12.meshHeadings.length > 0 ? deterministic.section12.meshHeadings.join(' ; ') : '[None]'}`,
-    ''
+  const sections: ProsperoDocumentSection[] = [
+    {
+      heading: 'Section 1 - Review title and basic details',
+      items: [
+        { label: 'Review title', value: f?.reviewTitle || '[Generate AI English draft or complete manually (5-30 words)]' },
+        { label: 'Review type', value: deterministic.section1.reviewType },
+        { label: 'Condition or domain being studied (tags)', value: conditionTags.length > 0 ? conditionTags.join(', ') : '[None]' },
+        { label: 'Condition clarification', value: f?.conditionClarification || '[Optional]' },
+        { label: 'Rationale', value: f?.rationaleTemplate || '[To be completed by the review team]' },
+        { label: 'Review objectives', value: f?.reviewObjectives || '[To be completed by the review team]' },
+        { label: 'Keywords (topic tags)', value: f && f.topicTags.length > 0 ? f.topicTags.join(', ') : '[Generate AI English draft (>= 3 terms)]' },
+        { label: 'Country', value: deterministic.section1.country }
+      ]
+    },
+    {
+      heading: 'Section 2 - Eligibility criteria',
+      items: [
+        { label: 'Population (Inclusion)', value: f?.populationInclusion || '[To be completed]' },
+        { label: 'Population (Exclusion)', value: f?.populationExclusion || '[None / To be completed]' },
+        { label: 'Intervention / Exposure (tags)', value: interventionTags.length > 0 ? interventionTags.join(', ') : '[None]' },
+        { label: 'Intervention / Exposure (Inclusion)', value: f?.interventionInclusion || '[To be completed]' },
+        { label: 'Intervention / Exposure (Exclusion)', value: f?.interventionExclusion || '[None / To be completed]' },
+        { label: 'Comparator mode', value: effectiveComparator.comparatorMode },
+        ...(effectiveComparator.hasComparator
+          ? [
+              { label: 'Comparator (tags)', value: comparatorTags.length > 0 ? comparatorTags.join(', ') : '[None]' },
+              { label: 'Comparator (Inclusion)', value: f?.comparatorInclusion || '[To be completed]' },
+              { label: 'Comparator (Exclusion)', value: f?.comparatorExclusion || '[None / To be completed]' }
+            ]
+          : []),
+        { label: 'Study designs', value: deterministic.section2.studyDesignCheckboxes.join(', ') },
+        { label: 'Study designs included', value: f?.studyDesignIncluded || '[To be completed]' },
+        { label: 'Study designs excluded', value: f?.studyDesignExcluded || '[To be completed]' },
+        { label: 'Context', value: f?.context || '[To be completed]' }
+      ]
+    },
+    {
+      heading: 'Section 3 - Similar reviews',
+      items: [
+        { label: 'Portal', value: deterministic.section3.prosperoPortalUrl },
+        { label: 'Antecedent check terms (P + I)', value: deterministic.section3.antecedentQueryTerms || '[None]' },
+        { label: 'Recommendation', value: deterministic.section3.similarRecordsRecommendation }
+      ]
+    },
+    {
+      heading: 'Section 4 - Timeline of the review',
+      items: [
+        { value: '[To be entered by the review team: start date and anticipated completion date]' }
+      ]
+    },
+    {
+      heading: 'Section 5 - Availability of full protocol',
+      items: [
+        { value: '[Team decision - 4 PROSPERO options: No protocol written / Published protocol (DOI) / Upload protocol PDF / Protocol written but not available (5-50 word justification)]' }
+      ]
+    },
+    {
+      heading: 'Section 6 - Searching and screening',
+      items: [
+        { label: 'Published studies', value: `${deterministic.section6.unpublishedStudies.join(' ; ')} (${deterministic.section6.unpublishedOptionalNote})` },
+        { label: 'Main sources', value: deterministic.section6.mainSources.join(', ') || '[None]' },
+        ...(deterministic.section6.searchStrategyCaveats.length > 0
+          ? [{ label: 'Database translation notes', value: deterministic.section6.searchStrategyCaveats.join(' | ') }]
+          : []),
+        { label: 'Language restrictions', value: deterministic.section6.languageRestrictions },
+        { label: 'Date restrictions', value: deterministic.section6.dateRestrictions },
+        { label: 'Link to search strategy', value: deterministic.section6.linkToSearchStrategy },
+        { label: 'Selection process', value: deterministic.section6.selectionProcess },
+        { label: 'Selection process note', value: deterministic.section6.selectionProcessNote }
+      ]
+    },
+    {
+      heading: 'Section 7 - Data collection process (Risk of Bias)',
+      items: [
+        { label: 'Risk of bias assessed', value: deterministic.section7.assessed ? 'Yes' : 'No' },
+        { label: 'Tools', value: deterministic.section7.tools.join(', ') },
+        { label: 'Assessors', value: deterministic.section7.assessors },
+        { label: 'Reporting bias (optional)', value: deterministic.section7.reportingBiasNote },
+        { label: 'Certainty assessment / GRADE (optional)', value: deterministic.section7.certaintyAssessmentNote }
+      ]
+    },
+    {
+      heading: 'Section 8 - Outcomes to be analysed',
+      items: [
+        { label: 'Main outcomes', value: f?.mainOutcomes || '[Generate AI English draft or specify outcomes]' },
+        { label: 'Additional outcomes', value: f?.additionalOutcomes || '[Optional]' }
+      ]
+    },
+    {
+      heading: 'Section 9 - Planned data synthesis',
+      items: [
+        {
+          label: 'Recommended PROSPERO option',
+          value: `${deterministic.section9.recommendedSynthesisOption} (recommended for any systematic review; selecting "No formal data synthesis" triggers a scoping review warning)`
+        },
+        { label: 'Synthesis template (Cochrane + SWiM)', value: deterministic.section9.plannedSynthesisNote }
+      ]
+    },
+    {
+      heading: 'Section 10 - Current review stage & Publication',
+      items: [
+        { label: 'Pilot work', value: deterministic.section10.stages.pilotWork },
+        { label: 'Formal searching', value: deterministic.section10.stages.formalSearching },
+        { label: 'Screening', value: deterministic.section10.stages.screening },
+        { label: 'Data extraction', value: deterministic.section10.stages.dataExtraction },
+        { label: 'Risk of bias assessment', value: deterministic.section10.stages.riskOfBias },
+        { label: 'Data synthesis', value: deterministic.section10.stages.dataSynthesis },
+        { label: 'Status', value: deterministic.section10.status },
+        {
+          label: 'Publication intent',
+          value: `${deterministic.section10.publicationIntent} (${deterministic.section10.suggestedLanguages.join(', ')})`
+        }
+      ]
+    },
+    {
+      heading: 'Section 11 - Review affiliation, funding and peer review',
+      items: [
+        { value: '[To be entered by the review team: ORCID, Guarantor, affiliation, funding sources, peer review]' }
+      ]
+    },
+    {
+      heading: 'Section 12 - Additional information & MeSH Headings',
+      items: [
+        { label: 'Original language note', value: deterministic.section12.originalLanguageNote },
+        {
+          label: 'Validated MeSH Headings (excluding NOT)',
+          value: deterministic.section12.meshHeadings.length > 0 ? deterministic.section12.meshHeadings.join(' ; ') : '[None]'
+        }
+      ]
+    }
   ];
+
+  return {
+    title: 'PROSPERO 2025/2026 Registration Guide - MeSHcraft Studio',
+    subtitle: `Generated: ${generatedDate}${aiDraft ? ` | AI model: ${aiDraft.modelUsed}` : ' | Deterministic draft (AI English text not yet generated)'}`,
+    generatedDate,
+    sections
+  };
+}
+
+/**
+ * Exporte le guide complet d'enregistrement PROSPERO 2025/2026 au format Markdown (Sections 1 à 12).
+ */
+export function exportProsperoMarkdown(
+  deterministic: DeterministicProsperoData,
+  aiDraft?: ProsperoDraftRecord | null
+): string {
+  const doc = buildProsperoDocumentSections(deterministic, aiDraft);
+  const lines: string[] = [`# ${doc.title}`, '', doc.subtitle, ''];
+
+  for (const section of doc.sections) {
+    lines.push(`## ${section.heading}`);
+    for (const item of section.items) {
+      if (item.label) {
+        lines.push(`- **${item.label}**: ${item.value}`);
+      } else {
+        lines.push(`- ${item.value}`);
+      }
+    }
+    lines.push('');
+  }
 
   return lines.join('\n');
 }

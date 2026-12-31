@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
+    "docx": "^9.23.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.53.0",
     "pdfjs-dist": "^6.5.438",

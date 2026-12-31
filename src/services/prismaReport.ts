@@ -441,7 +441,39 @@ export function buildPharmaExpansionMethodologyNote(
   return `\n\nExpansion pharmacologique par DCI (traçabilité PRISMA-S) :${frPart}${intlPart}${customPart}`;
 }
 
-export function generateThesisMethodologyText(
+export type MethodologyContentBlock =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'code'; readonly label: string; readonly code: string };
+
+export interface ThesisMethodologySection {
+  readonly code: 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+  readonly heading: string;
+  readonly blocks: readonly MethodologyContentBlock[];
+}
+
+export interface ThesisMethodologyDocument {
+  readonly locale: PrismaReportLocale;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly dateLine: string;
+  readonly prosperoLine?: string;
+  readonly sections: readonly ThesisMethodologySection[];
+  readonly rawText: string;
+}
+
+export interface PrismaReportDocument {
+  readonly locale: PrismaReportLocale;
+  readonly headerTitle: string;
+  readonly prosperoLine?: string;
+  readonly primaryQueryLabel: string;
+  readonly pubmedQuery: string;
+  readonly flowHeading: string;
+  readonly flowLines: readonly string[];
+  readonly methodology: ThesisMethodologyDocument;
+  readonly rawText: string;
+}
+
+export function buildThesisMethodologyDocument(
   pico: { p: string; i: string; c: string; o: string; not?: string },
   pubmedQuery: string,
   embaseQuery: string,
@@ -456,7 +488,7 @@ export function generateThesisMethodologyText(
   mappedBlocks?: readonly MappedBlock[],
   robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>,
   includedRecordKeys?: readonly string[]
-): string {
+): ThesisMethodologyDocument {
   const isEn = locale === 'en';
   const numLocale = isEn ? 'en-US' : 'fr-FR';
   const dateStr = new Date().toLocaleDateString(numLocale, { year: 'numeric', month: 'long', day: 'numeric' });
@@ -1144,9 +1176,57 @@ export function generateThesisMethodologyText(
 
   const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
   const aiDisclosureSection = buildAiTransparencyDisclosureSection(locale);
+  const aiDisclosureBody = aiDisclosureSection.split('\n').slice(2).join('\n');
+
+  const cleanCochraneQuery = cochraneQuery && cochraneQuery.trim().length > 0 ? cochraneQuery.trim() : '';
 
   if (isEn) {
-    return `========================================================================
+    const sectionABody = `• Population (P)                  : ${populationDisplay}
+• Intervention / Exposure (I/E)   : ${effectiveI || 'Not specified'}
+• Comparator (C)                  : ${comparatorDisplay}
+• Outcome (O)                     : ${outcomeDisplay}
+• Exclusion (NOT)                 : ${exclusionDisplay}${prosperoSectionALine}
+
+Research question:
+"${researchQuestionText}"${effectiveNot ? `\nFormal clinical exclusion criteria: ${effectiveNot}` : ''}`;
+
+    const sectionBBody = `1. Inclusion criteria:
+${(inclusionCriteria && inclusionCriteria.length > 0)
+  ? inclusionCriteria.map(c => `   - ${c}`).join('\n')
+  : `   - ${studyDesignInclusionLine}
+   - Target population (P): ${effectiveP || 'Per clinical protocol definition'}
+   - Target intervention / exposure (I/E): ${effectiveI || 'Per clinical protocol definition'}
+${hasComparator ? `   - Comparator (C): ${effectiveC}\n` : ''}${hasOutcome ? `   - Outcome (O): ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
+
+2. Exclusion criteria:
+${(exclusionCriteria && exclusionCriteria.length > 0)
+  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n')
+  : defaultExclusionBullets}${sectionBCoherenceNote}`;
+
+    const sectionCProse = `${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}`;
+    const sectionCBlocks: MethodologyContentBlock[] = [
+      { kind: 'text', text: sectionCProse },
+      { kind: 'code', label: 'PubMed search strategy:', code: pubmedQuery },
+      { kind: 'code', label: 'Embase search strategy:', code: embaseSection },
+      ...(cleanCochraneQuery
+        ? [{ kind: 'code' as const, label: 'Cochrane CENTRAL search strategy:', code: cleanCochraneQuery }]
+        : [])
+    ];
+
+    const sectionDBody = `Study selection followed PRISMA 2020 guidelines:
+1. Identification:
+${identificationDetailLines.join('\n')}
+2. Deduplication:
+${dedupLine}
+3. Title and abstract screening:
+${screenedLine}
+   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} records excluded on title/abstract${screeningReasonsBlock ? `\n   - Exclusion reasons (Title/Abstract):\n${screeningReasonsBlock}` : ''}
+${sectionDEligibilityAndInclusionEn}`;
+
+    const sectionEBody = `Methodological quality appraisal combines an indicative title/abstract pre-screening aid (5 domains D1–D5) with definitive full-text adjudication using reference checklists:
+${robSectionLines.join('\n')}`;
+
+    const rawText = `========================================================================
 CHAPTER: MATERIALS AND METHODS — SYSTEMATIC LITERATURE REVIEW
 Methodological protocol: PRISMA 2020 & Cochrane Handbook Standards
 Date generated: ${dateStr}${prosperoHeaderLine}
@@ -1165,23 +1245,12 @@ Research question:
 ${effectiveNot ? `Formal clinical exclusion criteria: ${effectiveNot}\n` : ''}
 B. ELIGIBILITY CRITERIA
 ------------------------------------------------------------------------
-1. Inclusion criteria:
-${(inclusionCriteria && inclusionCriteria.length > 0)
-  ? inclusionCriteria.map(c => `   - ${c}`).join('\n')
-  : `   - ${studyDesignInclusionLine}
-   - Target population (P): ${effectiveP || 'Per clinical protocol definition'}
-   - Target intervention / exposure (I/E): ${effectiveI || 'Per clinical protocol definition'}
-${hasComparator ? `   - Comparator (C): ${effectiveC}\n` : ''}${hasOutcome ? `   - Outcome (O): ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
-
-2. Exclusion criteria:
-${(exclusionCriteria && exclusionCriteria.length > 0)
-  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n')
-  : defaultExclusionBullets}${sectionBCoherenceNote}
+${sectionBBody}
 
 
 C. LITERATURE SEARCH STRATEGY
 ------------------------------------------------------------------------
-${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}
+${sectionCProse}
 
 PubMed search strategy:
 ${pubmedQuery}
@@ -1192,28 +1261,81 @@ ${embaseSection}${cochraneSection}
 
 D. STUDY SELECTION PROCESS & PRISMA 2020 FLOW
 ------------------------------------------------------------------------
-Study selection followed PRISMA 2020 guidelines:
-1. Identification:
-${identificationDetailLines.join('\n')}
-2. Deduplication:
-${dedupLine}
-3. Title and abstract screening:
-${screenedLine}
-   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} records excluded on title/abstract${screeningReasonsBlock ? `\n   - Exclusion reasons (Title/Abstract):\n${screeningReasonsBlock}` : ''}
-${sectionDEligibilityAndInclusionEn}
+${sectionDBody}
 
 
 E. RISK OF BIAS ASSESSMENT
 ------------------------------------------------------------------------
-Methodological quality appraisal combines an indicative title/abstract pre-screening aid (5 domains D1–D5) with definitive full-text adjudication using reference checklists:
-${robSectionLines.join('\n')}
+${sectionEBody}
 
 
 ${aiDisclosureSection}
 ========================================================================`;
+
+    return {
+      locale,
+      title: 'CHAPTER: MATERIALS AND METHODS — SYSTEMATIC LITERATURE REVIEW',
+      subtitle: 'Methodological protocol: PRISMA 2020 & Cochrane Handbook Standards',
+      dateLine: `Date generated: ${dateStr}`,
+      ...(cleanProsperoId ? { prosperoLine: `PROSPERO registration: ${cleanProsperoId}` } : {}),
+      sections: [
+        { code: 'A', heading: 'A. CLINICAL FRAMING AND RESEARCH QUESTION (PICO / PECO MODEL)', blocks: [{ kind: 'text', text: sectionABody }] },
+        { code: 'B', heading: 'B. ELIGIBILITY CRITERIA', blocks: [{ kind: 'text', text: sectionBBody }] },
+        { code: 'C', heading: 'C. LITERATURE SEARCH STRATEGY', blocks: sectionCBlocks },
+        { code: 'D', heading: 'D. STUDY SELECTION PROCESS & PRISMA 2020 FLOW', blocks: [{ kind: 'text', text: sectionDBody }] },
+        { code: 'E', heading: 'E. RISK OF BIAS ASSESSMENT', blocks: [{ kind: 'text', text: sectionEBody }] },
+        { code: 'F', heading: 'F. ARTIFICIAL INTELLIGENCE DISCLOSURE (ICMJE / PRISMA-trAIce)', blocks: [{ kind: 'text', text: aiDisclosureBody }] }
+      ],
+      rawText
+    };
   }
 
-  return `========================================================================
+  const sectionABodyFr = `• Population (P)                  : ${populationDisplay}
+• Intervention / Exposition (I/E) : ${effectiveI || 'Non spécifiée'}
+• Comparateur (C)                 : ${comparatorDisplay}
+• Outcome (O)                     : ${outcomeDisplay}
+• Exclusion (NOT)                 : ${exclusionDisplay}${prosperoSectionALine}
+
+Question de recherche formulée :
+"${researchQuestionText}"${effectiveNot ? `\nCritères formels d'exclusion clinique : ${effectiveNot}` : ''}`;
+
+  const sectionBBodyFr = `1. Critères d'inclusion :
+${(inclusionCriteria && inclusionCriteria.length > 0) 
+  ? inclusionCriteria.map(c => `   - ${c}`).join('\n') 
+  : `   - ${studyDesignInclusionLine}
+   - Population cible (P) : ${effectiveP || 'Selon définition clinique du protocole'}
+   - Intervention / Exposition ciblée (I/E) : ${effectiveI || 'Selon définition clinique du protocole'}
+${hasComparator ? `   - Comparateur (C) : ${effectiveC}\n` : ''}${hasOutcome ? `   - Critère de jugement (O) : ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
+
+2. Critères d'exclusion :
+${(exclusionCriteria && exclusionCriteria.length > 0) 
+  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n') 
+  : defaultExclusionBullets}${sectionBCoherenceNote}`;
+
+  const sectionCProseFr = `${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}`;
+  const sectionCBlocksFr: MethodologyContentBlock[] = [
+    { kind: 'text', text: sectionCProseFr },
+    { kind: 'code', label: 'Équation de recherche PubMed :', code: pubmedQuery },
+    { kind: 'code', label: 'Équation de recherche Embase :', code: embaseSection },
+    ...(cleanCochraneQuery
+      ? [{ kind: 'code' as const, label: 'Équation de recherche Cochrane CENTRAL :', code: cleanCochraneQuery }]
+      : [])
+  ];
+
+  const sectionDBodyFr = `La sélection des études a suivi les recommandations PRISMA 2020 :
+1. Identification :
+${identificationDetailLines.join('\n')}
+2. Dédoublonnage :
+${dedupLine}
+3. Sélection sur titre et résumé (Screening) :
+${screenedLine}
+   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
+${sectionDEligibilityAndInclusionFr}`;
+
+  const sectionEBodyFr = `L'évaluation de la qualité méthodologique combine un pré-repérage indicatif sur titre/résumé en 5 domaines (D1–D5) et une adjudication définitive sur texte intégral selon les grilles de référence internationales :
+${robSectionLines.join('\n')}`;
+
+  const rawTextFr = `========================================================================
 CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE
 Protocole méthodologique : Standards PRISMA 2020 & Guide Cochrane
 Date de réalisation : ${dateStr}${prosperoHeaderLine}
@@ -1232,23 +1354,12 @@ Question de recherche formulée :
 ${effectiveNot ? `Critères formels d'exclusion clinique : ${effectiveNot}\n` : ''}
 B. CRITÈRES D'ÉLIGIBILITÉ
 ------------------------------------------------------------------------
-1. Critères d'inclusion :
-${(inclusionCriteria && inclusionCriteria.length > 0) 
-  ? inclusionCriteria.map(c => `   - ${c}`).join('\n') 
-  : `   - ${studyDesignInclusionLine}
-   - Population cible (P) : ${effectiveP || 'Selon définition clinique du protocole'}
-   - Intervention / Exposition ciblée (I/E) : ${effectiveI || 'Selon définition clinique du protocole'}
-${hasComparator ? `   - Comparateur (C) : ${effectiveC}\n` : ''}${hasOutcome ? `   - Critère de jugement (O) : ${effectiveO}\n` : ''}   - ${languageEligibilityLine}`}
-
-2. Critères d'exclusion :
-${(exclusionCriteria && exclusionCriteria.length > 0) 
-  ? exclusionCriteria.map(c => `   - ${c.trim()}`).join('\n') 
-  : defaultExclusionBullets}${sectionBCoherenceNote}
+${sectionBBodyFr}
 
 
 C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE
 ------------------------------------------------------------------------
-${databasesParagraph}${pharmaExpansionNote}${translationCaveatsBlock}
+${sectionCProseFr}
 
 Équation de recherche PubMed :
 ${pubmedQuery}
@@ -1259,25 +1370,67 @@ ${embaseSection}${cochraneSection}
 
 D. PROCESSUS DE SÉLECTION & DIAGRAMME DE FLUX PRISMA 2020
 ------------------------------------------------------------------------
-La sélection des études a suivi les recommandations PRISMA 2020 :
-1. Identification :
-${identificationDetailLines.join('\n')}
-2. Dédoublonnage :
-${dedupLine}
-3. Sélection sur titre et résumé (Screening) :
-${screenedLine}
-   - ${prisma.screening.recordsExcluded.toLocaleString(numLocale)} références exclues sur titre/résumé${screeningReasonsBlock ? `\n   - Motifs d'exclusion (Titre/Résumé) :\n${screeningReasonsBlock}` : ''}
-${sectionDEligibilityAndInclusionFr}
+${sectionDBodyFr}
 
 
 E. ÉVALUATION DU RISQUE DE BIAIS
 ------------------------------------------------------------------------
-L'évaluation de la qualité méthodologique combine un pré-repérage indicatif sur titre/résumé en 5 domaines (D1–D5) et une adjudication définitive sur texte intégral selon les grilles de référence internationales :
-${robSectionLines.join('\n')}
+${sectionEBodyFr}
 
 
 ${aiDisclosureSection}
 ========================================================================`;
+
+  return {
+    locale,
+    title: 'CHAPITRE : MATÉRIEL ET MÉTHODES — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE',
+    subtitle: 'Protocole méthodologique : Standards PRISMA 2020 & Guide Cochrane',
+    dateLine: `Date de réalisation : ${dateStr}`,
+    ...(cleanProsperoId ? { prosperoLine: `Enregistrement PROSPERO : ${cleanProsperoId}` } : {}),
+    sections: [
+      { code: 'A', heading: 'A. CADRAGE ET QUESTION DE RECHERCHE CLINIQUE (MODÈLE PICO / PECO)', blocks: [{ kind: 'text', text: sectionABodyFr }] },
+      { code: 'B', heading: 'B. CRITÈRES D\'ÉLIGIBILITÉ', blocks: [{ kind: 'text', text: sectionBBodyFr }] },
+      { code: 'C', heading: 'C. STRATÉGIE DE RECHERCHE DOCUMENTAIRE', blocks: sectionCBlocksFr },
+      { code: 'D', heading: 'D. PROCESSUS DE SÉLECTION & DIAGRAMME DE FLUX PRISMA 2020', blocks: [{ kind: 'text', text: sectionDBodyFr }] },
+      { code: 'E', heading: 'E. ÉVALUATION DU RISQUE DE BIAIS', blocks: [{ kind: 'text', text: sectionEBodyFr }] },
+      { code: 'F', heading: 'F. DÉCLARATION D\'USAGE DE L\'INTELLIGENCE ARTIFICIELLE (ICMJE / PRISMA-trAIce)', blocks: [{ kind: 'text', text: aiDisclosureBody }] }
+    ],
+    rawText: rawTextFr
+  };
+}
+
+export function generateThesisMethodologyText(
+  pico: { p: string; i: string; c: string; o: string; not?: string },
+  pubmedQuery: string,
+  embaseQuery: string,
+  prisma: PrismaFlowData,
+  inclusionCriteria?: string[],
+  exclusionCriteria?: string[],
+  cochraneQuery?: string,
+  locale: PrismaReportLocale = 'fr',
+  includedDesignCounts?: Partial<Record<StudyDesignType, number>>,
+  prosperoId?: string,
+  settings?: PipelineSettings,
+  mappedBlocks?: readonly MappedBlock[],
+  robEvaluations?: Readonly<Record<string, Rob2ArticleEvaluation>>,
+  includedRecordKeys?: readonly string[]
+): string {
+  return buildThesisMethodologyDocument(
+    pico,
+    pubmedQuery,
+    embaseQuery,
+    prisma,
+    inclusionCriteria,
+    exclusionCriteria,
+    cochraneQuery,
+    locale,
+    includedDesignCounts,
+    prosperoId,
+    settings,
+    mappedBlocks,
+    robEvaluations,
+    includedRecordKeys
+  ).rawText;
 }
 
 /**
@@ -1367,11 +1520,11 @@ export interface PrismaReportContextInput {
   readonly includedRecordKeys?: readonly string[];
 }
 
-export function generatePrismaReportText(
+export function buildPrismaReportDocument(
   pubmedQuery: string,
   stats: PrismaReportStatsInput,
   context?: PrismaReportContextInput
-): string {
+): PrismaReportDocument {
   const locale: PrismaReportLocale = context?.locale ?? 'fr';
   const pendingFullText = stats.pendingFullText ?? 0;
   const exclusionBreakdown = reconcileExclusionBreakdown(
@@ -1494,7 +1647,7 @@ export function generatePrismaReportText(
       : `\nEnregistrement PROSPERO : ${cleanProsperoId}`
     : '';
 
-  const thesisSection = generateThesisMethodologyText(
+  const methodology = buildThesisMethodologyDocument(
     picoInput,
     pubmedQuery,
     context?.embaseQuery || '',
@@ -1510,6 +1663,7 @@ export function generatePrismaReportText(
     context?.robEvaluations,
     context?.includedRecordKeys
   );
+  const thesisSection = methodology.rawText;
 
   const includedKeySet =
     context?.includedRecordKeys !== undefined
@@ -1569,7 +1723,13 @@ export function generatePrismaReportText(
 7. Références présélectionnées sur titre/résumé avant lecture intégrale (et regroupement éventuel des rapports multiples d'un même essai) : ${stats.includedFinal}`;
 
   if (isEn) {
-    return `========================================================================
+    const flowTextEn = `1. Total records identified: ${stats.identifiedTotal}
+${sourceSummaryLines}
+${duplicatesLine}
+${screenedSummaryLine}
+4. Records excluded on title/abstract: ${stats.excludedScreening}${screeningReasonsBlock}
+${flowEligibilityAndInclusionEn}`;
+    const rawText = `========================================================================
 PRISMA 2020 METHODOLOGICAL REPORT — SYSTEMATIC LITERATURE REVIEW${topProsperoHeaderLine}
 ========================================================================
 
@@ -1577,17 +1737,30 @@ PRIMARY SEARCH STRATEGY (PUBMED):
 ${pubmedQuery}
 
 DETAILED SELECTION FLOW:
-1. Total records identified: ${stats.identifiedTotal}
+${flowTextEn}
+
+${thesisSection}`;
+
+    return {
+      locale,
+      headerTitle: 'PRISMA 2020 METHODOLOGICAL REPORT — SYSTEMATIC LITERATURE REVIEW',
+      ...(cleanProsperoId ? { prosperoLine: `PROSPERO registration: ${cleanProsperoId}` } : {}),
+      primaryQueryLabel: 'PRIMARY SEARCH STRATEGY (PUBMED):',
+      pubmedQuery,
+      flowHeading: 'DETAILED SELECTION FLOW:',
+      flowLines: flowTextEn.split('\n'),
+      methodology,
+      rawText
+    };
+  }
+
+  const flowTextFr = `1. Références identifiées au total : ${stats.identifiedTotal}
 ${sourceSummaryLines}
 ${duplicatesLine}
 ${screenedSummaryLine}
-4. Records excluded on title/abstract: ${stats.excludedScreening}${screeningReasonsBlock}
-${flowEligibilityAndInclusionEn}
-
-${thesisSection}`;
-  }
-
-  return `========================================================================
+4. Références exclues sur titre/résumé : ${stats.excludedScreening}${screeningReasonsBlock}
+${flowEligibilityAndInclusionFr}`;
+  const rawTextFr = `========================================================================
 RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE${topProsperoHeaderLine}
 ========================================================================
 
@@ -1595,12 +1768,27 @@ RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE${
 ${pubmedQuery}
 
 FLUX DE SÉLECTION DÉTAILLÉ :
-1. Références identifiées au total : ${stats.identifiedTotal}
-${sourceSummaryLines}
-${duplicatesLine}
-${screenedSummaryLine}
-4. Références exclues sur titre/résumé : ${stats.excludedScreening}${screeningReasonsBlock}
-${flowEligibilityAndInclusionFr}
+${flowTextFr}
 
 ${thesisSection}`;
+
+  return {
+    locale,
+    headerTitle: 'RAPPORT MÉTHODOLOGIQUE PRISMA 2020 — REVUE SYSTÉMATIQUE DE LA LITTÉRATURE',
+    ...(cleanProsperoId ? { prosperoLine: `Enregistrement PROSPERO : ${cleanProsperoId}` } : {}),
+    primaryQueryLabel: 'ÉQUATION DE RECHERCHE PRINCIPALE (PUBMED) :',
+    pubmedQuery,
+    flowHeading: 'FLUX DE SÉLECTION DÉTAILLÉ :',
+    flowLines: flowTextFr.split('\n'),
+    methodology,
+    rawText: rawTextFr
+  };
+}
+
+export function generatePrismaReportText(
+  pubmedQuery: string,
+  stats: PrismaReportStatsInput,
+  context?: PrismaReportContextInput
+): string {
+  return buildPrismaReportDocument(pubmedQuery, stats, context).rawText;
 }

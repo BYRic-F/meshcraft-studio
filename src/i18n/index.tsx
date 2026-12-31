@@ -518,7 +518,8 @@ export interface TranslationDictionary {
     readonly matrixColSummary: string;
     readonly matrixColRob: string;
     readonly exportXlsxBtn: string;
-    readonly exportMdBtn: string;
+    readonly exportDocxBtn: string;
+    readonly exportingDocxBtn: string;
     readonly runRobBatchBtn: string;
     readonly reportTitle: string;
     readonly reportMatrixSectionTitle: string;
@@ -690,7 +691,8 @@ export interface TranslationDictionary {
     readonly generateAiBtn: string;
     readonly regenerateAiBtn: string;
     readonly generatingAiBtn: string;
-    readonly exportMdBtn: string;
+    readonly exportDocxBtn: string;
+    readonly exportingDocxBtn: string;
     readonly missingApiKeyWarning: string;
     readonly staleDraftNotice: string;
     readonly copyBtn: string;
@@ -1411,17 +1413,18 @@ export const frDictionary: TranslationDictionary = {
     matrixColSummary: 'Synthèse titre/résumé',
     matrixColRob: 'Risque de biais',
     exportXlsxBtn: 'Exporter en Excel (.xlsx)',
-    exportMdBtn: 'Copier en tableau Markdown',
+    exportDocxBtn: 'Exporter en Word (.docx)',
+    exportingDocxBtn: 'Génération Word…',
     runRobBatchBtn: 'Pré-évaluer les biais par lots (IA)',
     reportTitle: 'Chapitre Méthodes et bilan PRISMA 2020',
     reportMatrixSectionTitle: 'Aperçu de la matrice de synthèse jointe à l\'export',
-    reportMatrixExportNote: 'Le tableau Markdown complet est automatiquement intégré lors de la copie ou du téléchargement (.md).',
-    reportMatrixMoreRows: '+ {n} autre(s) étude(s) incluse(s) dans l\'export complet (.md)',
+    reportMatrixExportNote: 'Le tableau complet des études incluses est automatiquement intégré en annexe (format paysage) lors du téléchargement Word (.docx) et de la copie.',
+    reportMatrixMoreRows: '+ {n} autre(s) étude(s) incluse(s) dans l\'export Word complet (.docx)',
     reportMatrixOpenTabBtn: 'Voir la matrice complète',
     reportMatrixEmptyNote: 'Aucune étude retenue dans le périmètre actuel (aucun tableau joint).',
     reportMatrixMarkdownHeading: '## MATRICE DE SYNTHÈSE DES ÉTUDES RETENUES',
     copyReportBtn: 'Copier le chapitre',
-    downloadReportBtn: 'Télécharger (.md)',
+    downloadReportBtn: 'Télécharger en Word (.docx)',
     backToStep3: 'Retour à la sélection des articles'
   },
   settingsModal: {
@@ -1583,7 +1586,8 @@ export const frDictionary: TranslationDictionary = {
     generateAiBtn: 'Générer le dossier anglais (IA)',
     regenerateAiBtn: 'Régénérer le dossier anglais (IA)',
     generatingAiBtn: 'Traduction & structuration EN…',
-    exportMdBtn: 'Exporter le guide (.md)',
+    exportDocxBtn: 'Exporter le guide Word (.docx)',
+    exportingDocxBtn: 'Génération Word…',
     missingApiKeyWarning: 'Clé API OpenAI non configurée : le PDF des équations et les sections déterministes restent 100 % accessibles ; saisissez votre clé dans Paramètres & API pour générer la traduction anglaise IA.',
     staleDraftNotice: 'Le PICO ou les équations ont été modifiés depuis la dernière génération du brouillon anglais : pensez à régénérer le dossier EN.',
     copyBtn: 'Copier',
@@ -2304,17 +2308,18 @@ export const enDictionary: TranslationDictionary = {
     matrixColSummary: 'Title/abstract synthesis',
     matrixColRob: 'Risk of bias',
     exportXlsxBtn: 'Export Excel (.xlsx)',
-    exportMdBtn: 'Copy Markdown table',
+    exportDocxBtn: 'Export to Word (.docx)',
+    exportingDocxBtn: 'Generating Word…',
     runRobBatchBtn: 'Pre-assess bias in batches (AI)',
     reportTitle: 'Methods section and PRISMA 2020 summary',
     reportMatrixSectionTitle: 'Preview of the synthesis matrix attached to export',
-    reportMatrixExportNote: 'The complete Markdown table is automatically appended when copying or downloading (.md).',
-    reportMatrixMoreRows: '+ {n} more study(ies) included in the full export (.md)',
+    reportMatrixExportNote: 'The complete table of included studies is automatically appended (landscape format) when downloading Word (.docx) or copying.',
+    reportMatrixMoreRows: '+ {n} more study(ies) included in the full Word export (.docx)',
     reportMatrixOpenTabBtn: 'Open full matrix',
     reportMatrixEmptyNote: 'No studies retained in the current scope (no table attached).',
     reportMatrixMarkdownHeading: '## INCLUDED STUDIES SYNTHESIS MATRIX',
     copyReportBtn: 'Copy section',
-    downloadReportBtn: 'Download (.md)',
+    downloadReportBtn: 'Download Word (.docx)',
     backToStep3: 'Back to study selection'
   },
   settingsModal: {
@@ -2476,7 +2481,8 @@ export const enDictionary: TranslationDictionary = {
     generateAiBtn: 'Generate English draft (AI)',
     regenerateAiBtn: 'Regenerate English draft (AI)',
     generatingAiBtn: 'Translating & structuring EN…',
-    exportMdBtn: 'Export guide (.md)',
+    exportDocxBtn: 'Export Word guide (.docx)',
+    exportingDocxBtn: 'Generating Word…',
     missingApiKeyWarning: 'OpenAI API key not configured: the Search Strategy PDF and deterministic sections remain 100% available; add your key in API Settings to generate the AI English draft.',
     staleDraftNotice: 'PICO inputs or equations changed since this English draft was generated: consider regenerating it.',
     copyBtn: 'Copy',

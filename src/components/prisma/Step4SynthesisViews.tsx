@@ -16,6 +16,11 @@ import {
 } from '../../services/rayyanAndMatrixService';
 import { downloadReadingMatrixXlsx } from '../../services/matrixExcelExport';
 import {
+  downloadMethodsReportDocx,
+  downloadReadingMatrixDocx
+} from '../../services/docxExportService';
+import type { PrismaReportDocument } from '../../services/prismaReport';
+import {
   buildPrisma2020FlowSvg,
   downloadSvgAsPng,
   downloadSvgFile
@@ -455,14 +460,11 @@ export interface Step4MatrixTabProps {
   readonly paginatedMatrixRows: readonly ReadingMatrixRow[];
   readonly safeMatrixPage: number;
   readonly matrixTotalPages: number;
-  readonly readingMatrixMarkdown: string;
   readonly step4IncludeMaybe: boolean;
   readonly includedOnlyCount: number;
   readonly includedAndMaybeCount: number;
-  readonly copiedFlag: string | null;
   readonly onSelectScope: (includeMaybe: boolean) => void;
   readonly onPageChange: React.Dispatch<React.SetStateAction<number>>;
-  readonly handleCopyText: (text: string, key: string) => void;
   readonly onBackToStep3?: () => void;
 }
 
@@ -471,18 +473,16 @@ export function Step4MatrixTab({
   paginatedMatrixRows,
   safeMatrixPage,
   matrixTotalPages,
-  readingMatrixMarkdown,
   step4IncludeMaybe,
   includedOnlyCount,
   includedAndMaybeCount,
-  copiedFlag,
   onSelectScope,
   onPageChange,
-  handleCopyText,
   onBackToStep3
 }: Step4MatrixTabProps) {
   const { locale, t } = useTranslation();
   const [isExportingXlsx, setIsExportingXlsx] = useState(false);
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
 
   const handleExportXlsx = async () => {
     if (readingMatrixRows.length === 0 || isExportingXlsx) return;
@@ -491,6 +491,18 @@ export function Step4MatrixTab({
       await downloadReadingMatrixXlsx(readingMatrixRows, locale);
     } finally {
       setIsExportingXlsx(false);
+    }
+  };
+
+  const handleExportDocx = async () => {
+    if (readingMatrixRows.length === 0 || isExportingDocx) return;
+    setIsExportingDocx(true);
+    try {
+      await downloadReadingMatrixDocx(readingMatrixRows, locale, {
+        includeMaybe: step4IncludeMaybe
+      });
+    } finally {
+      setIsExportingDocx(false);
     }
   };
 
@@ -527,12 +539,12 @@ export function Step4MatrixTab({
 
             <button
               type="button"
-              disabled={readingMatrixRows.length === 0}
-              onClick={() => handleCopyText(readingMatrixMarkdown, 'matrix-md')}
+              disabled={readingMatrixRows.length === 0 || isExportingDocx}
+              onClick={() => { void handleExportDocx(); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
             >
-              {copiedFlag === 'matrix-md' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{t.step4.exportMdBtn}</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>{isExportingDocx ? t.step4.exportingDocxBtn : t.step4.exportDocxBtn}</span>
             </button>
           </div>
         </div>
@@ -664,6 +676,7 @@ export function Step4MatrixTab({
 }
 
 export interface Step4ReportTabProps {
+  readonly methodsReportDoc: PrismaReportDocument | null;
   readonly methodsReportText: string;
   readonly fullReportText: string;
   readonly readingMatrixRows: readonly ReadingMatrixRow[];
@@ -673,6 +686,7 @@ export interface Step4ReportTabProps {
 }
 
 export function Step4ReportTab({
+  methodsReportDoc,
   methodsReportText,
   fullReportText,
   readingMatrixRows,
@@ -680,7 +694,18 @@ export function Step4ReportTab({
   handleCopyText,
   onOpenMatrixTab
 }: Step4ReportTabProps) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
+
+  const handleDownloadReportDocx = async () => {
+    if (!methodsReportDoc || isExportingDocx) return;
+    setIsExportingDocx(true);
+    try {
+      await downloadMethodsReportDocx(methodsReportDoc, readingMatrixRows, locale);
+    } finally {
+      setIsExportingDocx(false);
+    }
+  };
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-4">
@@ -699,19 +724,12 @@ export function Step4ReportTab({
           </button>
           <button
             type="button"
-            onClick={() => {
-              const blob = new Blob([fullReportText], { type: 'text/markdown;charset=utf-8' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = 'chapitre_methodes_prisma2020.md';
-              a.click();
-              URL.revokeObjectURL(url);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+            disabled={!methodsReportDoc || isExportingDocx}
+            onClick={() => { void handleDownloadReportDocx(); }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{t.step4.downloadReportBtn}</span>
+            <span>{isExportingDocx ? t.step4.exportingDocxBtn : t.step4.downloadReportBtn}</span>
           </button>
         </div>
       </div>
