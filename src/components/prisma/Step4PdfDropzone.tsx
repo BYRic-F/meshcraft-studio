@@ -111,7 +111,7 @@ export function Step4PdfDropzone({
             <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
             <span>{t.step4.pdfDropzoneTitle}</span>
           </div>
-          <p className="text-[11px] text-slate-600">{t.step4.pdfDropzonePrivacyNote}</p>
+          <p className="text-[11px] text-slate-600 leading-relaxed">{t.step4.pdfDropzonePrivacyNote}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

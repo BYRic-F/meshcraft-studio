@@ -6,6 +6,7 @@
 
 import type { CorpusDeduplicationStats } from './studyRecordTypes';
 import type { Rob2ArticleEvaluation, StudyDesignType } from './localAiService';
+import { getRoleModelConfig } from './modelRegistry';
 import { isMappedBlockActive, type MappedBlock, type PipelineSettings } from './multiAgentWorkflow';
 import { formatPharmaFreshnessMonth } from './pharmaExpansionService';
 import { isExplicitNoComparatorText, isPecoExposureReview } from './prosperoService';
@@ -1142,6 +1143,7 @@ export function generateThesisMethodologyText(
    - ${prisma.included.studiesIncluded.toLocaleString(numLocale)} ${preselectedLabelFr} sur titre/résumé avant lecture intégrale et regroupement éventuel des rapports multiples d'un même essai`;
 
   const pharmaExpansionNote = buildPharmaExpansionMethodologyNote(mappedBlocks, locale);
+  const aiDisclosureSection = buildAiTransparencyDisclosureSection(locale);
 
   if (isEn) {
     return `========================================================================
@@ -1205,6 +1207,9 @@ E. RISK OF BIAS ASSESSMENT
 ------------------------------------------------------------------------
 Methodological quality appraisal combines an indicative title/abstract pre-screening aid (5 domains D1–D5) with definitive full-text adjudication using reference checklists:
 ${robSectionLines.join('\n')}
+
+
+${aiDisclosureSection}
 ========================================================================`;
   }
 
@@ -1269,7 +1274,55 @@ E. ÉVALUATION DU RISQUE DE BIAIS
 ------------------------------------------------------------------------
 L'évaluation de la qualité méthodologique combine un pré-repérage indicatif sur titre/résumé en 5 domaines (D1–D5) et une adjudication définitive sur texte intégral selon les grilles de référence internationales :
 ${robSectionLines.join('\n')}
+
+
+${aiDisclosureSection}
 ========================================================================`;
+}
+
+/**
+ * Génère la section F de déclaration d'usage de l'IA (ICMJE / PRISMA-trAIce)
+ * en lisant dynamiquement les modèles configurés dans `src/config/models.json`.
+ */
+export function buildAiTransparencyDisclosureSection(
+  locale: PrismaReportLocale = 'fr'
+): string {
+  const picoModel = getRoleModelConfig('extract_pico').primary;
+  const normalizeModel = getRoleModelConfig('normalize_pico').primary;
+  const picoModelsLabel =
+    picoModel === normalizeModel ? picoModel : `${picoModel} / ${normalizeModel}`;
+  const auditModel = getRoleModelConfig('audit_press').primary;
+  const patchModel = getRoleModelConfig('patch_ast').primary;
+  const auditPatchModelsLabel =
+    auditModel === patchModel ? auditModel : `${auditModel} / ${patchModel}`;
+  const screenModel = getRoleModelConfig('screen_batch').primary;
+  const robBatchModel = getRoleModelConfig('rob_batch').primary;
+  const robFullTextModel = getRoleModelConfig('rob_fulltext').primary;
+  const extractDataModel = getRoleModelConfig('extract_study_data').primary;
+
+  if (locale === 'en') {
+    return `F. ARTIFICIAL INTELLIGENCE DISCLOSURE (ICMJE / PRISMA-trAIce)
+------------------------------------------------------------------------
+• Platform and provider: MeSHcraft Studio, interfacing with the OpenAI API (models locked via the central application registry):
+  - PICO/PECO structuring and normalization: ${picoModelsLabel}
+  - Qualitative PRESS audit and AST refinement proposals: ${auditPatchModelsLabel}
+  - Title/abstract assisted pre-screening: ${screenModel}
+  - Indicative abstract-level risk of bias pre-appraisal: ${robBatchModel}
+  - Full-text risk of bias appraisal (signaling questions): ${robFullTextModel}
+  - Structured synthesis matrix data extraction: ${extractDataModel}
+• Methodological safeguards and human responsibility: MeSH descriptor resolution (HeTOP / NCBI Entrez), multi-database Boolean compilation, and risk-of-bias decision trees (RoB 2 / ROBINS-I) are executed deterministically outside the LLM. Artificial intelligence is used strictly as a preparatory aid; search strategy validation, final study selection, risk-of-bias adjudication, and scientific interpretation remain under the sole responsibility of the human review team.`;
+  }
+
+  return `F. DÉCLARATION D'USAGE DE L'INTELLIGENCE ARTIFICIELLE (ICMJE / PRISMA-trAIce)
+------------------------------------------------------------------------
+• Plateforme et fournisseur : MeSHcraft Studio, utilisant l'API OpenAI (modèles verrouillés via le registre applicatif central) :
+  - Structuration et normalisation PICO/PECO : ${picoModelsLabel}
+  - Audit qualitatif PRESS et propositions d'affinage AST : ${auditPatchModelsLabel}
+  - Pré-dépouillement titre/résumé (screening assisté) : ${screenModel}
+  - Pré-repérage indicatif du risque de biais sur résumé : ${robBatchModel}
+  - Évaluation du risque de biais sur texte intégral (questions de signalisation) : ${robFullTextModel}
+  - Extraction structurée des données de la matrice de synthèse : ${extractDataModel}
+• Encadrement méthodologique et responsabilité humaine : la résolution des descripteurs MeSH (HeTOP / NCBI Entrez), la compilation booléenne multi-bases et les arbres de décision du risque de biais (RoB 2 / ROBINS-I) sont exécutés de manière déterministe hors LLM. L'intelligence artificielle intervient exclusivement en assistance préparatoire ; la validation des équations, la sélection finale des études, l'adjudication du risque de biais et l'interprétation scientifique relèvent intégralement de la responsabilité de l'équipe de revue humaine.`;
 }
 
 export interface PrismaReportStatsInput {
