@@ -13,16 +13,11 @@ import {
 } from 'lucide-react';
 import {
   getAiConfig,
-  saveAiConfig,
   clearAllCredentials,
   testAiConnectionLive,
   LocalModelStatus,
-  AiConfig,
-  OPENAI_ALLOWED_MODELS,
-  DEFAULT_FAST_MODEL,
-  DEFAULT_REASONING_MODEL
+  OPENAI_ALLOWED_MODELS
 } from '../services/localAiService';
-import { validateOpenAiModel } from '../services/openAiClient';
 import { testNcbiConnection } from '../services/pubmedApi';
 import {
   resetHetopCircuitBreaker,
@@ -90,8 +85,7 @@ function SecretFeedbackBanner({ feedback }: { readonly feedback: FeedbackState }
 
 export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiSettingsModalProps) {
   const { t, locale } = useTranslation();
-  const { updatePreferences, secretsStatus, refreshSecretsStatus } = useAuth();
-  const [config, setConfig] = useState<AiConfig>(() => getAiConfig());
+  const { secretsStatus, refreshSecretsStatus } = useAuth();
 
   const [openaiKeyInput, setOpenaiKeyInput] = useState<string>('');
   const [openaiFeedback, setOpenaiFeedback] = useState<FeedbackState | null>(null);
@@ -126,7 +120,6 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
   if (isOpen !== prevIsOpen) {
     setPrevIsOpen(isOpen);
     if (isOpen) {
-      setConfig(getAiConfig());
       setOpenaiKeyInput('');
       setOpenaiFeedback(null);
       setNcbiKeyInput('');
@@ -139,12 +132,12 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     }
   }
 
-  const handleTestConnection = async (overrideKey?: string, confToTest?: AiConfig) => {
+  const handleTestConnection = async (overrideKey?: string) => {
     setIsChecking(true);
     const effectiveKey = overrideKey !== undefined ? overrideKey : openaiKeyInput.trim();
-    const activeConf: AiConfig = {
-      ...(confToTest || config),
-      provider: 'openai',
+    const activeConf = {
+      ...getAiConfig(),
+      provider: 'openai' as const,
       apiKey: effectiveKey
     };
     try {
@@ -190,12 +183,13 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       setOpenaiKeyInput('');
       setOpenaiFeedback({ ok: true, message: t.settingsModal.secretDeletedSuccess });
       await refreshSecretsStatus();
+      const currentCfg = getAiConfig();
       const offlineStatus: LocalModelStatus = {
         online: false,
         provider: 'OpenAI',
         models: [],
-        activeModel: config.reasoningModel,
-        batchModel: config.fastModel,
+        activeModel: currentCfg.reasoningModel,
+        batchModel: currentCfg.fastModel,
         message: t.settingsModal.secretDeletedSuccess
       };
       setStatus(offlineStatus);
@@ -361,16 +355,22 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
     };
   }, [isOpen, refreshSecretsStatus, t.settingsModal.secretStatusUnconfigured]);
 
+  const hasPendingKeyDraft = Boolean(
+    openaiKeyInput.trim() || ncbiKeyInput.trim() || (hetopUser.trim() && hetopPass.trim())
+  );
+
   const handleSave = async () => {
-    if (isSavingAll) return;
+    if (isSavingAll || !hasPendingKeyDraft) return;
     setIsSavingAll(true);
     try {
+      let savedOpenai = false;
       let savedNcbi = false;
       let savedHetop = false;
       if (openaiKeyInput.trim()) {
         await saveSecret('openai', { apiKey: openaiKeyInput.trim() });
         setOpenaiKeyInput('');
         setOpenaiFeedback({ ok: true, message: t.settingsModal.secretSavedSuccess });
+        savedOpenai = true;
       }
       if (ncbiKeyInput.trim()) {
         await saveSecret('ncbi', { apiKey: ncbiKeyInput.trim() });
@@ -387,22 +387,12 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
         savedHetop = true;
       }
 
-      const updated = saveAiConfig({
-        provider: 'openai',
-        fastModel: config.fastModel,
-        reasoningModel: config.reasoningModel
-      });
-      setConfig(updated);
-      await updatePreferences({
-        fastModel: updated.fastModel,
-        reasoningModel: updated.reasoningModel
-      });
       await refreshSecretsStatus();
 
       setClearedSuccess(false);
       setSavedSuccess(true);
       await Promise.all([
-        handleTestConnection('', updated),
+        ...(savedOpenai ? [handleTestConnection('')] : []),
         ...(savedNcbi ? [handleTestNcbi(true)] : []),
         ...(savedHetop ? [handleTestHetop(true)] : [])
       ]);
@@ -426,7 +416,6 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
       ]);
     } finally {
       const emptyConfig = clearAllCredentials();
-      setConfig(emptyConfig);
       setOpenaiKeyInput('');
       setOpenaiFeedback(null);
       setNcbiKeyInput('');
@@ -666,42 +655,6 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
                 )}
               </div>
               {openaiFeedback && <SecretFeedbackBanner feedback={openaiFeedback} />}
-            </div>
-
-            <div className="space-y-3 pt-2 border-t border-slate-200">
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  {t.settingsModal.fastModelLabel}
-                </label>
-                <select
-                  value={validateOpenAiModel(config.fastModel, DEFAULT_FAST_MODEL)}
-                  onChange={(e) => setConfig({ ...config, fastModel: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                >
-                  {OPENAI_ALLOWED_MODELS.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-700">
-                  {t.settingsModal.reasoningModelLabel}
-                </label>
-                <select
-                  value={validateOpenAiModel(config.reasoningModel, DEFAULT_REASONING_MODEL)}
-                  onChange={(e) => setConfig({ ...config, reasoningModel: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:outline-none focus:border-indigo-600"
-                >
-                  {OPENAI_ALLOWED_MODELS.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
           </div>
 
@@ -1001,7 +954,7 @@ export default function AiSettingsModal({ isOpen, onClose, onStatusChange }: AiS
             </button>
             <button
               type="button"
-              disabled={isSavingAll}
+              disabled={isSavingAll || !hasPendingKeyDraft}
               onClick={() => void handleSave()}
               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:cursor-not-allowed"
             >

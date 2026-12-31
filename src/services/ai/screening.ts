@@ -9,7 +9,6 @@ import {
   buildRoleModelCascade,
   getRoleModelConfig
 } from '../modelRegistry';
-import { getAiConfig } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
@@ -448,11 +447,9 @@ export async function aiScreenBatchArticles(
   }
   if (!articles || articles.length === 0) return [];
 
-  const config = getAiConfig();
   const screenRoleConfig = getRoleModelConfig('screen_batch');
   const { primary: safeBatchPrimary, fallbacks: safeBatchFallbacks } = buildRoleModelCascade(
-    'screen_batch',
-    config.fastModel
+    'screen_batch'
   );
 
   const picoFp = computePicoFingerprint(pico, screeningContext);

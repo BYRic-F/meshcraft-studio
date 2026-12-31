@@ -10,7 +10,6 @@ import {
   buildRoleModelCascade,
   getRoleModelConfig
 } from '../modelRegistry';
-import { getAiConfig } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
@@ -408,15 +407,13 @@ export async function aiEvaluateBatchRoB2(
   const resultMap = new Map<string, Rob2ArticleEvaluation>();
   if (!articles || articles.length === 0) return resultMap;
 
-  const aiConfig = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
   const robRoleConfig = getRoleModelConfig('rob_batch');
   const { primary: safeBatchPrimary, fallbacks: safeBatchFallbacks } = buildRoleModelCascade(
-    'rob_batch',
-    aiConfig.fastModel
+    'rob_batch'
   );
   const evaluatedBy = `OpenAI · ${safeBatchPrimary}`;
 

@@ -37,6 +37,11 @@ import {
   getDefaultFastModel,
   getDefaultReasoningModel
 } from '../../src/services/modelRegistry';
+import {
+  getAiConfig,
+  resolveActiveModelForTask,
+  saveAiConfig
+} from '../../src/services/aiConfigService';
 
 interface IdentityRow {
   readonly id: string;
@@ -1024,8 +1029,8 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
     });
   });
 
-  describe('4. Préférences utilisateur (PUT /api/preferences) — Validation contre src/config/models.json', () => {
-    it('valide locale, fastModel (batchSafe uniquement) et reasoningModel contre le registre central', async () => {
+  describe('4. Préférences utilisateur (PUT /api/preferences & GET /api/auth/me) — Modèles verrouillés sur src/config/models.json', () => {
+    it('met uniquement à jour locale, ignore toute surcharge fastModel/reasoningModel et force NULL en D1', async () => {
       const { db, state } = createMockD1();
       const env = makeEnv(db);
 
@@ -1039,7 +1044,7 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       const validFast = getBatchSafeModels()[0] ?? getDefaultFastModel();
       const validReasoning = getDefaultReasoningModel();
 
-      // Mise à jour valide
+      // Mise à jour de locale avec tentative de surcharge de modèles -> modèles ignorés et forcés à null
       const okRes = await runThroughMiddleware(
         new Request('https://meshcraft.pages.dev/api/preferences', {
           method: 'PUT',
@@ -1059,16 +1064,20 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
       );
       expect(okRes.status).toBe(200);
       const okJson = (await okRes.json()) as {
-        preferences: { locale: string; fastModel: string; reasoningModel: string };
+        preferences: { locale: string; fastModel: string | null; reasoningModel: string | null };
       };
       expect(okJson.preferences).toEqual({
         locale: 'en',
-        fastModel: validFast,
-        reasoningModel: validReasoning
+        fastModel: null,
+        reasoningModel: null
       });
+      const storedUser = state.users.find((u) => u.id === 'u-pref');
+      expect(storedUser?.locale).toBe('en');
+      expect(storedUser?.fast_model).toBeNull();
+      expect(storedUser?.reasoning_model).toBeNull();
 
-      // Rejet d'un modèle non batchSafe pour fastModel (ex. modèle reasoning)
-      const badFastRes = await runThroughMiddleware(
+      // Une tentative d'écriture de modèles arbitraires/inconnus est ignorée (pas de persistance)
+      const ignoredModelsRes = await runThroughMiddleware(
         new Request('https://meshcraft.pages.dev/api/preferences', {
           method: 'PUT',
           headers: {
@@ -1076,28 +1085,25 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
             Cookie: `__Host-mc_session=${token}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ fastModel: validReasoning })
+          body: JSON.stringify({
+            fastModel: validReasoning,
+            reasoningModel: 'model-inexistant-999'
+          })
         }),
         env,
         (ctx) => preferencesPut(ctx as never)
       );
-      expect(badFastRes.status).toBe(400);
-
-      // Rejet d'un modèle inconnu pour reasoningModel
-      const badReasoningRes = await runThroughMiddleware(
-        new Request('https://meshcraft.pages.dev/api/preferences', {
-          method: 'PUT',
-          headers: {
-            Origin: 'https://meshcraft.pages.dev',
-            Cookie: `__Host-mc_session=${token}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ reasoningModel: 'model-inexistant-999' })
-        }),
-        env,
-        (ctx) => preferencesPut(ctx as never)
-      );
-      expect(badReasoningRes.status).toBe(400);
+      expect(ignoredModelsRes.status).toBe(200);
+      const ignoredJson = (await ignoredModelsRes.json()) as {
+        preferences: { locale: string; fastModel: string | null; reasoningModel: string | null };
+      };
+      expect(ignoredJson.preferences).toEqual({
+        locale: 'en',
+        fastModel: null,
+        reasoningModel: null
+      });
+      expect(state.users.find((u) => u.id === 'u-pref')?.fast_model).toBeNull();
+      expect(state.users.find((u) => u.id === 'u-pref')?.reasoning_model).toBeNull();
 
       // Rejet d'une langue invalide
       const badLocaleRes = await runThroughMiddleware(
@@ -1114,6 +1120,82 @@ describe('Lot 1 — Middleware Auth, OAuth2 PKCE, Administration 2 admins & Pré
         (ctx) => preferencesPut(ctx as never)
       );
       expect(badLocaleRes.status).toBe(400);
+    });
+
+    it('neutralise une ancienne valeur D1 fast_model/reasoning_model sur GET /api/auth/me, PUT /api/preferences et côté client', async () => {
+      const { db, state } = createMockD1();
+      const env = makeEnv(db);
+
+      const token = await seedUserWithSession(state, {
+        id: 'u-legacy-models',
+        email: 'legacy@chu.fr',
+        role: 'user',
+        status: 'approved'
+      });
+
+      // Simule un ancien compte D1 ayant encore des préférences de modèles stockées avant verrouillage
+      const altBatchModel = getBatchSafeModels().find((m) => m !== getDefaultFastModel()) ?? 'gpt-6-luna';
+      state.users = state.users.map((u) =>
+        u.id === 'u-legacy-models'
+          ? {
+              ...u,
+              fast_model: altBatchModel,
+              reasoning_model: 'gpt-6.2-sol'
+            }
+          : u
+      );
+
+      // GET /api/auth/me expose fastModel: null et reasoningModel: null malgré les colonnes D1 legacy
+      const meRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/auth/me', {
+          method: 'GET',
+          headers: {
+            Cookie: `__Host-mc_session=${token}`
+          }
+        }),
+        env,
+        (ctx) => meGet(ctx as never)
+      );
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as {
+        preferences: { locale: string; fastModel: string | null; reasoningModel: string | null };
+      };
+      expect(meJson.preferences).toEqual({
+        locale: 'fr',
+        fastModel: null,
+        reasoningModel: null
+      });
+
+      // Même si le client tentait d'appliquer ces anciennes valeurs, models.json reste la seule source de vérité
+      const clientSaved = saveAiConfig({
+        fastModel: altBatchModel,
+        reasoningModel: 'gpt-6.2-sol'
+      });
+      expect(clientSaved.fastModel).toBe(getDefaultFastModel());
+      expect(clientSaved.reasoningModel).toBe(getDefaultReasoningModel());
+      expect(getAiConfig().fastModel).toBe(getDefaultFastModel());
+      expect(getAiConfig().reasoningModel).toBe(getDefaultReasoningModel());
+      expect(resolveActiveModelForTask(clientSaved, 'fast')).toBe(getDefaultFastModel());
+      expect(resolveActiveModelForTask(clientSaved, 'reasoning')).toBe(getDefaultReasoningModel());
+
+      // Un PUT /api/preferences (ex. changement de langue) nettoie également les colonnes legacy en D1
+      const putRes = await runThroughMiddleware(
+        new Request('https://meshcraft.pages.dev/api/preferences', {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://meshcraft.pages.dev',
+            Cookie: `__Host-mc_session=${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ locale: 'en' })
+        }),
+        env,
+        (ctx) => preferencesPut(ctx as never)
+      );
+      expect(putRes.status).toBe(200);
+      const cleanedUser = state.users.find((u) => u.id === 'u-legacy-models');
+      expect(cleanedUser?.fast_model).toBeNull();
+      expect(cleanedUser?.reasoning_model).toBeNull();
     });
   });
 

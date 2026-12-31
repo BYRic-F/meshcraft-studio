@@ -407,7 +407,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
       }
     });
 
-    it('doit envoyer response_format json_schema strict sur OpenAI et rejeter un JSON invalide sans repli silencieux', async () => {
+    it('doit envoyer response_format json_schema strict sur OpenAI avec le modèle verrouillé models.json et rejeter un JSON invalide sans repli silencieux', async () => {
       const altBatchModel = getBatchSafeModels().find((m) => m !== DEFAULT_FAST_MODEL) ?? DEFAULT_FAST_MODEL;
       vi.stubGlobal('sessionStorage', createMemoryStorage());
       saveAiConfig({
@@ -436,7 +436,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
           model?: string;
           response_format?: { type?: string; json_schema?: { strict?: boolean } };
         };
-        expect(payload.model).toBe(altBatchModel);
+        expect(payload.model).toBe(DEFAULT_REASONING_MODEL);
         expect(payload.response_format?.type).toBe('json_schema');
         expect(payload.response_format?.json_schema?.strict).toBe(true);
       } finally {
@@ -1475,7 +1475,7 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
   });
 
   describe('12. Architecture OpenAI-only & Optimisations FinOps', () => {
-    it('doit router automatiquement les tâches entre le modèle Reasoning par défaut et le modèle Fast/Batch par défaut', () => {
+    it('verrouille strictement les modèles sur models.json et ignore toute surcharge utilisateur ou legacy', () => {
       clearAiConfig();
       const altBatchModel = getBatchSafeModels().find((m) => m !== DEFAULT_FAST_MODEL) ?? DEFAULT_FAST_MODEL;
       const baseConf = getAiConfig();
@@ -1489,9 +1489,16 @@ describe('1. Tests Unitaires & Conformité Constitutionnelle (gemini.md)', () =>
         fastModel: altBatchModel,
         reasoningModel: DEFAULT_FAST_MODEL
       };
-      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe(DEFAULT_FAST_MODEL);
-      expect(resolveActiveModelForTask(customConf, 'fast')).toBe(altBatchModel);
-      expect(resolveActiveModelForTask(customConf, 'batch')).toBe(altBatchModel);
+      expect(resolveActiveModelForTask(customConf, 'reasoning')).toBe(DEFAULT_REASONING_MODEL);
+      expect(resolveActiveModelForTask(customConf, 'fast')).toBe(DEFAULT_FAST_MODEL);
+      expect(resolveActiveModelForTask(customConf, 'batch')).toBe(DEFAULT_FAST_MODEL);
+
+      const overridden = saveAiConfig({
+        fastModel: altBatchModel,
+        reasoningModel: DEFAULT_FAST_MODEL
+      });
+      expect(overridden.fastModel).toBe(DEFAULT_FAST_MODEL);
+      expect(overridden.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
 
       const legacyConf = {
         ...baseConf,

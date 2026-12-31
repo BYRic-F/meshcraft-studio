@@ -2,7 +2,6 @@ import {
   buildRoleModelCascade,
   getRoleModelConfig
 } from '../modelRegistry';
-import { getAiConfig } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   type OpenAiStructuredResult,
@@ -127,7 +126,6 @@ const ENGLISH_BIOMEDICAL_TERMINOLOGY_RULES = `Règles terminologiques anglaises 
  * AGENT 1 : Extraction Clinique PICO/PECO & Qualification Morpho-Sémantique via OpenAI Structured Outputs
  */
 export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPicoExtractionResult> {
-  const config = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(
       "Aucune clé API OpenAI n'est configurée. Veuillez renseigner votre clé OpenAI dans les Paramètres pour structurer votre question clinique."
@@ -136,8 +134,7 @@ export async function aiExtractClinicalPico(rawText: string): Promise<ClinicalPi
 
   const extractRoleConfig = getRoleModelConfig('extract_pico');
   const { primary: primaryModel, fallbacks: extractFallbacks } = buildRoleModelCascade(
-    'extract_pico',
-    config.reasoningModel
+    'extract_pico'
   );
   const system = `Tu es un médecin méthodologiste expert du thésaurus NLM MeSH et de PRISMA-S.
 Extrais les axes PICO/PECO d'une question clinique en concepts atomiques fidèles dans la langue d'origine (sans balises [Mesh]/[tiab] ni traductions anglaises entre parenthèses, avec sigles développés en toutes lettres).
@@ -321,15 +318,13 @@ export async function aiNormalizePicoConcepts(
   const activeAxes = (axes || []).filter((a) => a.text && a.text.trim().length > 0);
   if (activeAxes.length === 0) return {};
 
-  const config = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
   const normalizeRoleConfig = getRoleModelConfig('normalize_pico');
   const { primary: primaryModel, fallbacks: normalizeFallbacks } = buildRoleModelCascade(
-    'normalize_pico',
-    config.reasoningModel
+    'normalize_pico'
   );
   const axesBlock = activeAxes
     .map((a) => `- ${a.key.toUpperCase()} : ${JSON.stringify(a.text.trim())}`)

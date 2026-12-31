@@ -4,10 +4,7 @@ import {
   getDefaultReasoningModel,
   getRoleModelConfig
 } from '../modelRegistry';
-import {
-  type AiTaskTier,
-  getAiConfig
-} from '../aiConfigService';
+import type { AiTaskTier } from '../aiConfigService';
 import {
   type OpenAiJsonSchemaSpec,
   OpenAiAuthError,
@@ -263,7 +260,6 @@ export async function queryAiModel(
     throw createAbortError();
   }
 
-  const config = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
@@ -271,11 +267,7 @@ export async function queryAiModel(
   const roleForTier =
     taskTier === 'reasoning' ? 'extract_pico' : taskTier === 'batch' ? 'screen_batch' : 'prospero_draft';
   const roleConfig = getRoleModelConfig(roleForTier);
-  const overrideModel = taskTier === 'reasoning' ? config.reasoningModel : config.fastModel;
-  const { primary: primaryModel, fallbacks: fallbackModels } = buildRoleModelCascade(
-    roleForTier,
-    overrideModel
-  );
+  const { primary: primaryModel, fallbacks: fallbackModels } = buildRoleModelCascade(roleForTier);
   const reasoningEffort = roleConfig.reasoningEffort;
   const timeoutMs = taskTier === 'reasoning' ? 75000 : roleConfig.timeoutMs;
   const maxCompletionTokens = options?.maxOutputTokens ?? (taskTier === 'batch' ? roleConfig.maxCompletionTokens : 4096);

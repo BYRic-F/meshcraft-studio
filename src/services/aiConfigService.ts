@@ -5,8 +5,8 @@
  * - Aucune clé API n'est lue ni écrite dans `localStorage`, `sessionStorage` ou en mémoire globale.
  * - `getAiConfig().apiKey` vaut toujours `''` ; la disponibilité d'une clé OpenAI provient
  *   exclusivement du statut serveur (`secretsService.isOpenAiSecretConfigured()`).
- * - Les modèles (`fastModel`, `reasoningModel`) sont maintenus en mémoire et synchronisés
- *   via `/api/preferences`.
+ * - Les modèles actifs (`fastModel`, `reasoningModel`) sont strictement verrouillés sur
+ *   `src/config/models.json` (aucune surcharge utilisateur possible).
  */
 
 import { clearHetopCredentials, resetHetopCircuitBreaker } from './hetopService';
@@ -17,7 +17,6 @@ import {
   DEFAULT_FAST_MODEL,
   DEFAULT_REASONING_MODEL,
   cleanApiKey,
-  validateOpenAiModel,
   testOpenAiConnection
 } from './openAiClient';
 import {
@@ -57,9 +56,6 @@ const DEFAULT_CONFIG: AiConfig = {
   reasoningModel: DEFAULT_REASONING_MODEL
 };
 
-let inMemoryFastModel: string = DEFAULT_FAST_MODEL;
-let inMemoryReasoningModel: string = DEFAULT_REASONING_MODEL;
-
 export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: string): readonly string[] {
   if (taskTier === 'batch' || taskTier === 'fast') {
     return getBatchSafeModels().filter((m) => m !== primaryModel);
@@ -68,15 +64,16 @@ export function getFallbackModelsForTier(taskTier: AiTaskTier, primaryModel: str
 }
 
 /**
- * Sélectionne automatiquement le modèle OpenAI optimal selon la criticité de la tâche :
- * - 'reasoning' (Audit PRESS, affinage PICO) -> config.reasoningModel
- * - 'fast' / 'batch' (Structuration PICO, normalisation, dépouillement, RoB 2) -> config.fastModel
+ * Retourne le modèle OpenAI canonique défini dans `src/config/models.json` selon le tier :
+ * - 'reasoning' -> DEFAULT_REASONING_MODEL
+ * - 'fast' / 'batch' -> DEFAULT_FAST_MODEL
+ * Toute surcharge utilisateur est ignorée.
  */
-export function resolveActiveModelForTask(config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
+export function resolveActiveModelForTask(_config: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
   if (taskTier === 'reasoning') {
-    return validateOpenAiModel(config.reasoningModel, DEFAULT_REASONING_MODEL);
+    return DEFAULT_REASONING_MODEL;
   }
-  return validateOpenAiModel(config.fastModel, DEFAULT_FAST_MODEL);
+  return DEFAULT_FAST_MODEL;
 }
 
 export function getActiveProviderLabel(config?: AiConfig, taskTier: AiTaskTier = 'reasoning'): string {
@@ -89,29 +86,16 @@ export function getAiConfig(): AiConfig {
   return {
     provider: 'openai',
     apiKey: '',
-    fastModel: validateOpenAiModel(inMemoryFastModel, DEFAULT_FAST_MODEL),
-    reasoningModel: validateOpenAiModel(inMemoryReasoningModel, DEFAULT_REASONING_MODEL)
+    fastModel: DEFAULT_FAST_MODEL,
+    reasoningModel: DEFAULT_REASONING_MODEL
   };
 }
 
 export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
   const legacyRecord = config as Record<string, unknown>;
-  const rawFast =
-    config.fastModel !== undefined
-      ? config.fastModel
-      : typeof legacyRecord.openaiBatchModel === 'string'
-        ? legacyRecord.openaiBatchModel
-        : inMemoryFastModel;
-  const rawReasoning =
-    config.reasoningModel !== undefined
-      ? config.reasoningModel
-      : typeof legacyRecord.openaiModel === 'string'
-        ? legacyRecord.openaiModel
-        : inMemoryReasoningModel;
 
-  inMemoryFastModel = validateOpenAiModel(rawFast, DEFAULT_FAST_MODEL);
-  inMemoryReasoningModel = validateOpenAiModel(rawReasoning, DEFAULT_REASONING_MODEL);
-
+  // Les modèles sont strictement verrouillés sur `src/config/models.json` :
+  // toute tentative de surcharge `fastModel` / `reasoningModel` est ignorée.
   // Ne conserve JAMAIS la valeur de la clé API côté client ; met uniquement à jour
   // le drapeau booléen de configuration en mémoire si fourni (rétrocompatibilité tests).
   const hasExplicitKeyField =
@@ -136,8 +120,6 @@ export function saveAiConfig(config: Partial<AiConfig>): AiConfig {
 }
 
 export function clearAiConfig(): AiConfig {
-  inMemoryFastModel = DEFAULT_FAST_MODEL;
-  inMemoryReasoningModel = DEFAULT_REASONING_MODEL;
   purgeLegacyClientSecrets();
   resetCachedSecretsStatus();
   return { ...DEFAULT_CONFIG };
@@ -163,17 +145,8 @@ export async function testAiConnectionLive(
   overrideConfig?: Partial<AiConfig>
 ): Promise<LiveAiConnectionResult> {
   const baseConfig = getAiConfig();
-  const merged: AiConfig = {
-    provider: 'openai',
-    apiKey: '',
-    fastModel: validateOpenAiModel(overrideConfig?.fastModel ?? baseConfig.fastModel, DEFAULT_FAST_MODEL),
-    reasoningModel: validateOpenAiModel(
-      overrideConfig?.reasoningModel ?? baseConfig.reasoningModel,
-      DEFAULT_REASONING_MODEL
-    )
-  };
-  const activeReasoningModel = resolveActiveModelForTask(merged, 'reasoning');
-  const activeBatchModel = resolveActiveModelForTask(merged, 'batch');
+  const activeReasoningModel = resolveActiveModelForTask(baseConfig, 'reasoning');
+  const activeBatchModel = resolveActiveModelForTask(baseConfig, 'batch');
   const temporaryKey = cleanApiKey(overrideConfig?.apiKey);
   const testResult = await testOpenAiConnection(temporaryKey || undefined, activeReasoningModel);
 

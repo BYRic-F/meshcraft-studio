@@ -562,7 +562,7 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
       expect(validateOpenAiModel('o3', DEFAULT_REASONING_MODEL)).toBe(expectedLegacyReasoning);
       expect(validateOpenAiModel(DEFAULT_REASONING_MODEL, DEFAULT_REASONING_MODEL)).toBe(DEFAULT_REASONING_MODEL);
 
-      // Migration transparente des alias dépréciés via saveAiConfig (zéro lecture sessionStorage)
+      // Verrouillage strict sur models.json via saveAiConfig (zéro lecture sessionStorage, surcharges ignorées)
       const storage = createMemoryStorage();
       storage.setItem(
         'meshcraft_ai_config',
@@ -580,8 +580,8 @@ describe('Lot 12 — Passe 2/3 (v2.1.3) : Screening, RoB 2, Garde-fous LLM & Pub
         reasoningModel: 'gpt-5'
       });
       expect(savedMigrated.apiKey).toBe('');
-      expect(savedMigrated.fastModel).toBe(expectedMini);
-      expect(savedMigrated.reasoningModel).toBe(expectedLegacyReasoning);
+      expect(savedMigrated.fastModel).toBe(DEFAULT_FAST_MODEL);
+      expect(savedMigrated.reasoningModel).toBe(DEFAULT_REASONING_MODEL);
       expect(storage.getItem('meshcraft_ai_config')).toBeNull();
     });
 

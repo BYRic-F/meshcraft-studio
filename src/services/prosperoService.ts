@@ -30,7 +30,6 @@ import {
 import { buildRoleModelCascade, getRoleModelConfig } from './modelRegistry';
 import {
   extractJsonFromLlmResponse,
-  getAiConfig,
   mapErrorToUserMessage
 } from './localAiService';
 
@@ -806,7 +805,6 @@ export async function generateProsperoEnglishDraft(
   params: BuildProsperoDataParams,
   abortSignal?: AbortSignal
 ): Promise<ProsperoDraftRecord> {
-  const aiConfig = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
@@ -877,8 +875,7 @@ Generate the complete English PROSPERO registration draft JSON.`;
 
   const prosperoRoleConfig = getRoleModelConfig('prospero_draft');
   const { primary: primaryFastModel, fallbacks: fastFallbackModels } = buildRoleModelCascade(
-    'prospero_draft',
-    aiConfig.fastModel
+    'prospero_draft'
   );
 
   let rawResult: Awaited<ReturnType<typeof callOpenAiStructured<ProsperoAiFields>>>;

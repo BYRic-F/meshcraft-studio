@@ -1,19 +1,13 @@
 /**
  * Mise à jour des préférences utilisateur (`PUT /api/preferences`).
  * Protégée par `_middleware.ts` (session valide + `status === 'approved'`).
- * Valide strictement `locale`, `fastModel` (`batchSafe === true`) et `reasoningModel`
- * contre le registre central `src/config/models.json`.
+ * Met uniquement à jour `locale` ; les modèles IA sont strictement verrouillés sur
+ * `src/config/models.json` (`fast_model` et `reasoning_model` sont ignorés en écriture
+ * et forcés à `NULL` sans migration D1).
  */
 
-import rawModelsConfig from '../../src/config/models.json';
 import { jsonResponse } from '../_shared/auth';
 import type { Env, LocalePreference, PagesFunctionData } from '../_shared/types';
-
-interface ModelEntry {
-  readonly batchSafe?: boolean;
-}
-
-const MODELS_MAP = rawModelsConfig.models as Readonly<Record<string, ModelEntry>>;
 
 interface PreferencesPatchBody {
   readonly locale?: unknown;
@@ -47,52 +41,6 @@ export const onRequestPut: PagesFunction<Env, string, PagesFunctionData> = async
     nextLocale = body.locale;
   }
 
-  let nextFastModel: string | null = user.fastModel;
-  if (body.fastModel !== undefined) {
-    if (body.fastModel === null || body.fastModel === '') {
-      nextFastModel = null;
-    } else if (typeof body.fastModel === 'string') {
-      const candidate = body.fastModel.trim();
-      const entry = MODELS_MAP[candidate];
-      if (!entry || entry.batchSafe !== true) {
-        return jsonResponse(
-          {
-            error: 'invalid_fast_model',
-            message: 'Le modèle rapide/batch doit être un modèle autorisé compatible batchSafe.'
-          },
-          400
-        );
-      }
-      nextFastModel = candidate;
-    } else {
-      return jsonResponse({ error: 'invalid_fast_model', message: 'Type invalide pour fastModel.' }, 400);
-    }
-  }
-
-  let nextReasoningModel: string | null = user.reasoningModel;
-  if (body.reasoningModel !== undefined) {
-    if (body.reasoningModel === null || body.reasoningModel === '') {
-      nextReasoningModel = null;
-    } else if (typeof body.reasoningModel === 'string') {
-      const candidate = body.reasoningModel.trim();
-      if (!MODELS_MAP[candidate]) {
-        return jsonResponse(
-          {
-            error: 'invalid_reasoning_model',
-            message: 'Le modèle d’analyse sélectionné ne figure pas dans la liste blanche officielle.'
-          },
-          400
-        );
-      }
-      nextReasoningModel = candidate;
-    } else {
-      return jsonResponse(
-        { error: 'invalid_reasoning_model', message: 'Type invalide pour reasoningModel.' },
-        400
-      );
-    }
-  }
-
   const now = Date.now();
   await env.DB.prepare(
     `UPDATE users
@@ -102,15 +50,15 @@ export const onRequestPut: PagesFunction<Env, string, PagesFunctionData> = async
             updated_at = ?4
       WHERE id = ?5`
   )
-    .bind(nextLocale, nextFastModel, nextReasoningModel, now, user.id)
+    .bind(nextLocale, null, null, now, user.id)
     .run();
 
   return jsonResponse({
     ok: true,
     preferences: {
       locale: nextLocale,
-      fastModel: nextFastModel,
-      reasoningModel: nextReasoningModel
+      fastModel: null,
+      reasoningModel: null
     }
   });
 };

@@ -15,9 +15,7 @@ import {
   buildRoleModelCascade,
   getRoleModelConfig
 } from '../modelRegistry';
-import { getAiConfig } from '../aiConfigService';
 import {
-  DEFAULT_REASONING_MODEL,
   type OpenAiJsonSchemaSpec,
   type OpenAiStructuredResult,
   OpenAiParseError,
@@ -455,20 +453,12 @@ ${UNTRUSTED_RECORDS_SECURITY_DIRECTIVE}
 
 Réponds exclusivement en JSON valide conforme au schéma strict.`;
 
-  const config = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
   const patchRoleConfig = getRoleModelConfig('patch_ast');
-  const explicitPatchOverride =
-    config.reasoningModel && config.reasoningModel !== DEFAULT_REASONING_MODEL
-      ? config.reasoningModel
-      : undefined;
-  const { primary: primaryModel, fallbacks: patchFallbacks } = buildRoleModelCascade(
-    'patch_ast',
-    explicitPatchOverride
-  );
+  const { primary: primaryModel, fallbacks: patchFallbacks } = buildRoleModelCascade('patch_ast');
   let structuredResult: OpenAiStructuredResult<{
     rationaleFr?: unknown;
     operations?: unknown;

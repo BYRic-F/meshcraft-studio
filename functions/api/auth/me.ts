@@ -43,8 +43,8 @@ export const onRequestGet: PagesFunction<Env, string, PagesFunctionData> = async
     identities,
     preferences: {
       locale: user.locale,
-      fastModel: user.fastModel,
-      reasoningModel: user.reasoningModel
+      fastModel: null,
+      reasoningModel: null
     },
     ...(pendingUsersCount !== undefined ? { pendingUsersCount } : {})
   });

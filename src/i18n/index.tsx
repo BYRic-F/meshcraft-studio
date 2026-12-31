@@ -543,8 +543,6 @@ export interface TranslationDictionary {
     readonly apiKeyPlaceholderOpenai: string;
     readonly getApiKeyLink: string;
     readonly prepaidNote: string;
-    readonly fastModelLabel: string;
-    readonly reasoningModelLabel: string;
     readonly sectionMedicalBases: string;
     readonly ncbiKeyLabel: string;
     readonly ncbiKeyPlaceholder: string;
@@ -1428,18 +1426,16 @@ export const frDictionary: TranslationDictionary = {
   },
   settingsModal: {
     title: 'Paramètres et API',
-    subtitle: 'Configuration de la clé OpenAI, des modèles et du débit PubMed.',
+    subtitle: 'Configuration de la clé OpenAI et des accès aux bases médicales.',
     checkingStatus: 'Vérification de la connexion en cours…',
     testingStatus: 'Test de connexion en cours…',
     testConnectionBtn: 'Tester',
     testingConnectionBtn: 'Test en cours…',
-    sectionApiAndModels: '1. Clé API OpenAI et modèles',
+    sectionApiAndModels: '1. Clé API OpenAI',
     apiKeyLabelOpenai: 'Clé API OpenAI',
     apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Obtenir une clé',
     prepaidNote: 'Modèle en prépaiement OpenAI : crédit prépayé sans risque de hors-forfait automatique (ex. 5 $ couvrent ~80 à 100 revues complètes ; une session ≈ 0,05 $).',
-    fastModelLabel: 'Modèle rapide & par lots (extraction, normalisation, screening, RoB 2)',
-    reasoningModelLabel: 'Modèle de raisonnement (audit PRESS et affinage)',
     sectionMedicalBases: '2. Accès aux bases médicales (requis)',
     ncbiKeyLabel: 'Clé API NCBI PubMed (requis)',
     ncbiKeyPlaceholder: 'Collez votre clé NCBI…',
@@ -1473,7 +1469,7 @@ export const frDictionary: TranslationDictionary = {
     footerClearedFeedback: 'Toutes les clés et comptes ont été effacés.',
     clearKeysBtn: 'Déconnecter / Effacer mes clés',
     closeBtn: 'Fermer',
-    saveBtn: 'Appliquer & Enregistrer'
+    saveBtn: 'Enregistrer les clés saisies'
   },
   reviewsDrawer: {
     title: 'Mes revues',
@@ -2323,18 +2319,16 @@ export const enDictionary: TranslationDictionary = {
   },
   settingsModal: {
     title: 'Settings and API',
-    subtitle: 'Configure OpenAI API key, models and PubMed request rate.',
+    subtitle: 'Configure your OpenAI API key and medical database credentials.',
     checkingStatus: 'Checking connection…',
     testingStatus: 'Testing connection…',
     testConnectionBtn: 'Test',
     testingConnectionBtn: 'Testing…',
-    sectionApiAndModels: '1. OpenAI API key and models',
+    sectionApiAndModels: '1. OpenAI API key',
     apiKeyLabelOpenai: 'OpenAI API key',
     apiKeyPlaceholderOpenai: 'sk-...',
     getApiKeyLink: 'Get API key',
     prepaidNote: 'OpenAI prepaid billing: prepaid credit with no automatic overage charges (e.g. $5 covers ~80–100 full reviews; one session ≈ $0.05).',
-    fastModelLabel: 'Fast & batch model (extraction, normalization, screening, RoB 2)',
-    reasoningModelLabel: 'Reasoning model (PRESS audit and refinement)',
     sectionMedicalBases: '2. Medical database access (required)',
     ncbiKeyLabel: 'NCBI PubMed API key (required)',
     ncbiKeyPlaceholder: 'Paste your NCBI key…',
@@ -2368,7 +2362,7 @@ export const enDictionary: TranslationDictionary = {
     footerClearedFeedback: 'All API keys and accounts have been cleared.',
     clearKeysBtn: 'Disconnect / Clear keys',
     closeBtn: 'Close',
-    saveBtn: 'Apply & Save'
+    saveBtn: 'Save entered keys'
   },
   reviewsDrawer: {
     title: 'My reviews',

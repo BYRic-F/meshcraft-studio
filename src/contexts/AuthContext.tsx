@@ -19,7 +19,7 @@ import {
   type UserIdentity,
   type UserPreferences
 } from '../services/authService';
-import { clearAllCredentials, saveAiConfig } from '../services/aiConfigService';
+import { clearAllCredentials } from '../services/aiConfigService';
 import { clearAiScreeningCache } from '../services/ai/screening';
 import { purgeLocalReviewDatabases } from '../services/cloudReviewStorageAdapter';
 import { broadcastCrossTabEvent, subscribeCrossTabEvents } from '../services/crossTabSync';
@@ -194,12 +194,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         if (me.user.status === 'approved') {
           void purgeLocalReviewDatabases(me.user.id);
-          if (prefs.fastModel || prefs.reasoningModel) {
-            saveAiConfig({
-              ...(prefs.fastModel ? { fastModel: prefs.fastModel } : {}),
-              ...(prefs.reasoningModel ? { reasoningModel: prefs.reasoningModel } : {})
-            });
-          }
           await refreshSecretsStatus();
         } else {
           resetCachedSecretsStatus();

@@ -19,9 +19,7 @@ import {
   buildRoleModelCascade,
   getRoleModelConfig
 } from '../modelRegistry';
-import { getAiConfig } from '../aiConfigService';
 import {
-  DEFAULT_REASONING_MODEL,
   type OpenAiJsonSchemaSpec,
   type OpenAiStructuredResult,
   OpenAiParseError,
@@ -871,20 +869,12 @@ GRILLE D'AUDIT QUALITATIF (PRESS 2015 / PRISMA-S / Cochrane Handbook) :
 
 Note : Les contrôles techniques déterministes (longueur >= 5 car. des troncatures, équilibre syntaxique) sont déjà garantis. Concentre-toi exclusivement sur l'analyse qualitative clinique et méthodologique.`;
 
-  const config = getAiConfig();
   if (!isOpenAiSecretConfigured()) {
     throw new Error(mapErrorToUserMessage('Clé API OpenAI non configurée.'));
   }
 
   const auditRoleConfig = getRoleModelConfig('audit_press');
-  const explicitAuditOverride =
-    config.reasoningModel && config.reasoningModel !== DEFAULT_REASONING_MODEL
-      ? config.reasoningModel
-      : undefined;
-  const { primary: primaryModel, fallbacks: auditFallbacks } = buildRoleModelCascade(
-    'audit_press',
-    explicitAuditOverride
-  );
+  const { primary: primaryModel, fallbacks: auditFallbacks } = buildRoleModelCascade('audit_press');
   let structuredResult: OpenAiStructuredResult<{
     observations?: unknown[];
     recommendations?: unknown[];
