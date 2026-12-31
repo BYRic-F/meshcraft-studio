@@ -100,9 +100,11 @@ flowchart TD
 ```
 
 - Conformément au *Cochrane Handbook*, toute notice sans résumé ou ambiguë au stade titre/résumé est classée **`À vérifier` (`maybe`)** et jamais exclue d'office.
+- Dans la boîte *Identification* du diagramme PRISMA 2020, les registres d'essais sont libellés **« Dont registres d'essais »** (*Incl. trial registries*) afin d'éviter tout double comptage avec le total des bases.
 - L'évaluation du risque de biais à l'Étape 4 combine **deux modes** :
   - **Mode 1 (Résumé seul · indicatif)** : pré-repérage rapide par lots (en priorisant les `<PublicationType>` officiels NLM et en marquant les revues narratives / protocoles sans résultats comme `Hors grille (N/A)`).
-  - **Mode 2 (Texte intégral)** : extraction automatique **PMC JATS XML Open Access** en 1 clic ou dépôt **PDF local 100 % navigateur** (`pdfjs-dist`), évaluée par un moteur déterministe d'arbres de décision (**RoB 2 ITT · 22 SQ** et **grille adaptée ROBINS-I · 7 domaines / 17 SQ**) avec citations verbatim, page/section, *overrides* manuels tracés, graphiques **SVG / PNG HD** et export **`robvis` (.csv)**. La validation scientifique finale reste sous la responsabilité du chercheur.
+  - **Mode 2 (Texte intégral)** : extraction automatique **PMC JATS XML Open Access** en 1 clic ou dépôt **PDF lu localement dans le navigateur** (`pdfjs-dist` : le fichier PDF n'est jamais stocké sur nos serveurs, seul le texte extrait jusqu'à 60 000 caractères est transmis à l'API OpenAI via votre clé personnelle), évaluée par un moteur déterministe d'arbres de décision (**RoB 2 ITT · 22 SQ** et **grille adaptée ROBINS-I · 7 domaines / 17 SQ**) avec citations verbatim, page/section, *overrides* manuels tracés, graphiques **SVG / PNG HD** et export **`robvis` (.csv)**. La validation scientifique finale reste sous la responsabilité du chercheur.
+- Le chapitre **Matériel & Méthodes** généré intègre une **Section F · Déclaration d'usage de l'IA** dynamique conforme aux recommandations **ICMJE / PRISMA-trAIce**, listant les modèles verrouillés (`src/config/models.json`) effectivement sollicités durant la revue.
 
 ---
 
@@ -111,14 +113,14 @@ flowchart TD
 ### Les 4 étapes du parcours guidé
 
 1. **Question & PICO** : cadrage PICO/PECO, profil de sensibilité (2 options), filtres méthodologiques, qualificatifs MeSH et période.
-2. **MeSH & Équations** : descripteurs validés HeTOP/NLM, expansion pharmacologique ANSM/BDPM (tiroir replié par défaut), toggle réversible des axes, équations PubMed / Embase / CENTRAL, contrôle des PMIDs repères (*gold standard*), audit PRESS et brouillon PROSPERO.
+2. **MeSH & Équations** : descripteurs validés HeTOP/NLM, expansion pharmacologique ANSM/BDPM (tiroir replié par défaut), toggle réversible des axes, équations PubMed / Embase / CENTRAL, contrôle des PMIDs repères (*gold standard*), audit PRESS et brouillon PROSPERO (export **Word `.docx`** et **PDF**).
 3. **Sélection & Rayyan** : chargement paginé PubMed (jusqu'à **5 000 notices**), import multi-bases **`.ris`** (Embase, Cochrane Reviews, CENTRAL) avec dédoublonnage canonique Bramer et badges agrégés par base, tri manuel ou pré-dépouillement IA par lots, export/import bidirectionnel **Rayyan / Zotero** (`.ris` et `.csv`).
-4. **Synthèse & Thèse** : diagramme PRISMA 2020 (SVG / PNG HD), évaluation RoB 2 / ROBINS-I (résumé ou texte intégral PMC/PDF + graphiques + `robvis`), matrice de synthèse consolidée (export **Excel `.xlsx`** formaté + tableau Markdown) et chapitre **Matériel & Méthodes** (`.md`).
+4. **Synthèse & Thèse** : diagramme PRISMA 2020 (SVG / PNG HD), évaluation RoB 2 / ROBINS-I (résumé ou texte intégral PMC/PDF + graphiques + `robvis`), matrice de synthèse consolidée (exports natifs **Excel `.xlsx`** et **Word `.docx`** paysage) et chapitre **Matériel & Méthodes** (export **Word `.docx`** Portrait + annexe Matrice en Paysage avec Section F ICMJE/PRISMA-trAIce, ou copie directe).
 
 ### Outils de la barre supérieure et menu compte
 
 | Contrôle | Fonction |
 | :--- | :--- |
-| **Mes revues** | Ouvre le tiroir de gestion des revues : synchronisation Cloud D1 en delta + cache local `IndexedDB` scopé par utilisateur, sauvegarde/reprise complète sans ré-interroger les API, export et import portable `.json`. |
+| **Mes revues** | Ouvre le tiroir de gestion des revues synchronisées avec votre compte : sauvegarde Cloud D1 en delta + cache local `IndexedDB` scopé par utilisateur, reprise complète sans ré-interroger les API, export et import portable `.json`. |
 | **Synchronisé** | Indique l'état de la synchronisation Cloud D1 (avec bouton de relance en cas de coupure réseau). |
 | **Menu avatar (initiales)** | Regroupe **Paramètres & API** (clés **OpenAI**, **NCBI PubMed** et **HeTOP / CISMeF** chiffrées côté serveur en `AES-256-GCM` + guide PDF de 1re connexion), **Accès** (modération admin avec compteur de demandes en attente), **Langue (FR / EN)**, **Tutoriel vidéo** (démonstration 8 min 11 sans cookie avec 7 chapitres), **Mon compte & connexions** (liaison multi-OAuth Google / Microsoft / ORCID) et **Se déconnecter**. |

@@ -27,7 +27,7 @@ Application web bilingue (**FR / EN**) d'aide à la conception d'équations bool
      - Syntaxe **Embase.com** assainie : descripteurs Emtree `/exp`, `/de`, `/exp/mj` et `/mj`, troncatures `*` non guillemetées (`parkinsonis*:ti,ab,kw`), texte libre sur `:ti,ab,kw`, gestion propre des apostrophes possessives et primes chimiques (`5'-nucleotidase`), bornes `/pd` normalisées (`DD-MM-YYYY`), et option dédiée **« Exclure les résumés de congrès »** (`NOT 'conference abstract'/it`) tracée en Section C PRISMA-S.
      - Parenthésage global non ambigu avant `NOT` et double `NOT`, export **Cochrane CENTRAL** mono-ligne sans retour chariot et **note informative PECO** rappelant le périmètre essais contrôlés (RCT/CCT) de CENTRAL.
      - Protection anti-perte des Étapes 3–4 lors de l'édition manuelle de l'équation (confirmation explicite avant purge au recalcul PubMed).
-   - Interrogation en direct de PubMed via le relais serveur `/api/ncbi/*` (`esearch.fcgi` en `GET` sous 1 800 car. / `POST` au-delà, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`), audit qualitatif stratifié (Tête / Milieu / Queue) découplé à la demande, contrôle des PMIDs repères, moteur de patch incrémental transactionnel avec rejet des *no-ops* silencieux ([`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts)), et panneau **PROSPERO** (rédaction structurée EN incluant le comparateur en Section 1, mode *Overview of reviews* / AMSTAR-2 en `systematic` exclusif, export `.md` 100 % EN et export **PDF** via `jsPDF`).
+   - Interrogation en direct de PubMed via le relais serveur `/api/ncbi/*` (`esearch.fcgi` en `GET` sous 1 800 car. / `POST` au-delà, `esummary.fcgi`, `efetch.fcgi`, `db=mesh`), audit qualitatif stratifié (Tête / Milieu / Queue) découplé à la demande, contrôle des PMIDs repères, moteur de patch incrémental transactionnel avec rejet des *no-ops* silencieux ([`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts)), et panneau **PROSPERO** (rédaction structurée EN incluant le comparateur en Section 1, mode *Overview of reviews* / AMSTAR-2 en `systematic` exclusif, export **Word natif `.docx`** 100 % EN via `docx` en chunk paresseux et export **PDF** via `jsPDF`).
 
 3. **Sélection des études (titre/résumé), imports multi-bases RIS et pont Rayyan / Zotero**
    - Chargement paginé du corpus PubMed via `efetch` XML par lots de 500 jusqu'à **5 000 notices** (articles classiques et chapitres `<PubmedBookArticle>`, DOI et `<PublicationType>` officiels NLM).
@@ -37,18 +37,18 @@ Application web bilingue (**FR / EN**) d'aide à la conception d'équations bool
      - Prise en compte des axes `P`, `C` actif et `O` même désactivés de l'équation, équivalence *abstention / sans traitement* ↔ *placebo / sham*, rejet des comparaisons `I vs I` et des traitements de fond confondus, acceptation des ECR multi-bras (≥ 3 bras), compression structurée sans amputation des résumés (`OBJECTIVE`/`BACKGROUND`/`METHODS`/`RESULTS`/`CONCLUSIONS` + `NCT`/`ISRCTN`/`EUCTR`/`EudraCT`/`CTIS`/`CRD`), interruption immédiate via `AbortController` et coupe-circuit dès la 1re vague sur erreur fatale (`401`/`403`/quota/`404 model_not_found`).
    - Export et ré-import bidirectionnels **Rayyan / Zotero** (`.ris` et `.csv` RFC 4180, lecture des balises `RAYYAN-INCLUSION` et `RAYYAN-EXCLUSION-REASONS`), protégés contre l'injection de formules CSV/Excel (`CWE-1236`) et l'injection de balises RIS par sauts de ligne (`\r`/`\n`).
 
-4. **Diagramme PRISMA 2020, risque de biais (Mode 1 résumé + Mode 2 texte intégral PMC/PDF), matrice chiffrée & export Excel (`.xlsx`)**
-   - Diagramme de flux PRISMA 2020 (exportable en **SVG** et **PNG HD**) et rapport Méthodes (Section C PRISMA-S avec traçabilité ANSM/BDPM et exclusion Embase `NOT 'conference abstract'/it` + Section D distinguant le stade titre/résumé de l'évaluation sur texte intégral, motifs d'exclusion traduits FR ↔ EN avec exactitude arithmétique garantie).
+4. **Diagramme PRISMA 2020, risque de biais (Mode 1 résumé + Mode 2 texte intégral PMC/PDF), matrice chiffrée & exports Word (`.docx`) / Excel (`.xlsx`)**
+   - Diagramme de flux PRISMA 2020 (exportable en **SVG** et **PNG HD**, avec mention explicite `Dont registres d'essais` / `Incl. trial registries` dans la boîte Identification) et rapport Méthodes structuré (Sections A à F incluant Section C PRISMA-S avec traçabilité ANSM/BDPM et exclusion Embase `NOT 'conference abstract'/it`, Section D distinguant le stade titre/résumé de l'évaluation sur texte intégral avec motifs d'exclusion traduits FR ↔ EN, et **Section F · Déclaration d'usage de l'IA** dynamique conforme **ICMJE / PRISMA-trAIce** listant les modèles réellement utilisés).
    - **Double mode d'évaluation du risque de biais** :
      - **Mode 1 — Pré-repérage rapide sur résumé seul** par lots isolés de 20 études (badge « Résumé seul (indicatif) ») avec bissection automatique sur JSON corrompu, garde-fou sans résumé (`< 25` car. → `moderate`), reconnaissance des registres primaires OMS ICTRP (`NCT`, `ISRCTN`, `jRCT`, `UMIN`, `DRKS`, `ChiCTR`, `ACTRN`, `CTRI`, `KCT`, `TCTR`, `PACTR`, `IRCT`, `RBR`, `EudraCT`, `CTIS`, `PROSPERO`) pour le domaine D5, et exclusion hors grille des revues narratives et protocoles sans résultats.
      - **Mode 2 — Évaluation complète sur texte intégral** :
        - **Extraction automatique PMC JATS XML Open Access** en 1 clic via `/api/ncbi/efetch.fcgi` (`PMCID` capturé passivement, détection des articles sous embargo et des tableaux-images) ;
-       - **Ingestion locale multi-PDF 100 % navigateur** via `pdfjs-dist` (chunk paresseux, 0 binaire PDF persisté ni envoyé hors OpenAI, appariement assisté par DOI/PMID/titre et sélection ciblée des sections méthodologiques/résultats) ;
+       - **Ingestion locale multi-PDF dans le navigateur** via `pdfjs-dist` (chunk paresseux, lecture locale du PDF sans jamais le stocker sur nos serveurs ; le texte extrait — jusqu'à 60 000 caractères — est transmis à l'API OpenAI via votre clé personnelle pour l'évaluation du biais et l'extraction de la matrice, avec appariement assisté par DOI/PMID/titre et garde-fous anti-faux appariements) ;
        - **Moteur déterministe d'arbres de décision** ([`src/services/robDecisionEngine.ts`](./src/services/robDecisionEngine.ts)) : **RoB 2 (ITT, 22 SQ)** et **grille adaptée ROBINS-I (7 domaines · 17 SQ clés)**, tiroir interactif de questions de signalisation avec citations verbatim + numéro de page/section, recalcul instantané et *overrides* manuels tracés.
      - **Exports RoB prêts à publier** : graphiques **Traffic Light** et **Summary Bar** en **SVG** et **PNG HD**, plus export **CSV compatible `robvis`** (RoB 2 et ROBINS-I).
-   - **Matrice de synthèse consolidée** (parité stricte ROBINS-I `Critique`/`Sérieux`/`Modéré`/`Faible`/`NI` et RoB 2 `Élevé`/`Modéré`/`Faible` sur tous les onglets et exports) :
+   - **Matrice de synthèse consolidée & exports Word / Excel** (parité stricte ROBINS-I `Critique`/`Sérieux`/`Modéré`/`Faible`/`NI` et RoB 2 `Élevé`/`Modéré`/`Faible` sur tous les onglets et exports) :
      - **Export Excel natif (`.xlsx`) formaté** via `write-excel-file` chargé à la demande (~15 kB gzip, en-tête gras figé, AutoFilter, `wrap`, 13 colonnes de base + 8 colonnes de données cliniques chiffrées extraites si présentes).
-     - **Tableau Markdown** dynamique et **chapitre Matériel & Méthodes** complet prêt à copier ou télécharger (`.md`).
+     - **Export Word natif (`.docx`)** via `docx` chargé à la demande (chunk paresseux isolé, 0 octet ajouté au bundle principal) : **Matrice de synthèse** en mise en page paysage (5 colonnes structurées) et **Chapitre Matériel & Méthodes PRISMA 2020** complet (Sections A–F en Portrait + annexe Matrice des études incluses en Paysage, avec préfixes `RoB 2 ` / `ROBINS-I ` harmonisés) + copie directe dans le presse-papiers.
 
 ---
 
@@ -78,14 +78,15 @@ L'application repose sur **Cloudflare Pages Functions** et **Cloudflare D1 (SQLi
 - **Zéro secret côté navigateur** : aucune clé en clair n'est jamais renvoyée au client ni stockée dans `localStorage`, `sessionStorage` ou `IndexedDB` (purge automatique des anciens stockages locaux via `purgeLegacyClientSecrets`). L'API `/api/secrets/*` expose uniquement `{ configured, isValidated, validatedAt, hint, updatedAt }`, et les champs de saisie affichent un masque purement visuel en `placeholder` (`••••••••••••8409`, `••••••••••••e.fr`, `••••••••••••••••`) avec `value` toujours vide pour éviter tout écrasement accidentel.
 - **Validation persistée (`validated_at`) & accès direct** :
   - Toute sauvegarde (`PUT /api/secrets/:provider`) remet `validated_at = NULL` ; tout test réussi sur un secret stocké (`POST /api/secrets/:provider/test`) enregistre `validated_at = CURRENT_TIMESTAMP` (et le remet à `NULL` en cas d'échec).
-  - Dès que les 3 accès sont validés et l'onboarding terminé, les connexions suivantes ouvrent directement l'outil ; les clés, le guide PDF et les modèles restent accessibles à tout moment via **Paramètres & API** ([`AiSettingsModal.tsx`](./src/components/AiSettingsModal.tsx)).
+  - Dès que les 3 accès sont validés et l'onboarding terminé, les connexions suivantes ouvrent directement l'outil ; les clés et le guide PDF restent accessibles à tout moment via **Paramètres & API** ([`AiSettingsModal.tsx`](./src/components/AiSettingsModal.tsx)).
 
 ### 3. Persistance Cloud D1 en delta & sécurité réseau / CSP
 - **Synchronisation cloud en delta** ([`functions/api/reviews/`](./functions/api/reviews/), [`src/services/cloudReviewStorageAdapter.ts`](./src/services/cloudReviewStorageAdapter.ts), [`src/services/reviewSyncTracker.ts`](./src/services/reviewSyncTracker.ts)) :
   - Stockage découpé (`reviews`, `review_articles`, `review_rob_evaluations`) sous la limite D1 de 2 Mo/ligne, écritures par delta strict (`ON CONFLICT DO UPDATE`, jamais `INSERT OR REPLACE` afin de préserver les clés étrangères `ON DELETE CASCADE`) et isolation par `user_id`.
   - Cache `IndexedDB` local scopé par utilisateur (jamais ouvert sans compte approuvé, purgé à la déconnexion) + export/import portable `.json` garanti sans secrets.
-- **Middleware fail-closed & relais serveur** ([`functions/api/_middleware.ts`](./functions/api/_middleware.ts)) :
+- **Middleware fail-closed, relais serveur & observabilité légère** ([`functions/api/_middleware.ts`](./functions/api/_middleware.ts), [`src/components/RootErrorBoundary.tsx`](./src/components/RootErrorBoundary.tsx)) :
   - Rejet `503` si D1 indisponible, contrôle CSRF strict sur le header `Origin` pour toute méthode mutante (`POST`/`PUT`/`PATCH`/`DELETE`), validation de session et de statut `approved` sur l'ensemble des routes `/api/*`.
+  - **Observabilité légère (zéro PII / zéro dépendance)** : génération d'un en-tête de corrélation `X-Request-Id` sur chaque réponse `/api/*`, journalisation JSON structurée (`console.error`, capturée par Cloudflare Logs) sur toute réponse `>= 500`, `429` ou exception non capturée (message assaini sans secrets ni e-mails, route sans query string, latence), et `RootErrorBoundary` racine offrant un bouton **« Copier le diagnostic »** ([`src/services/clientDiagnosticService.ts`](./src/services/clientDiagnosticService.ts)) sans contenu clinique, sans texte de revue ni clé API.
   - Relais dédiés avec injection des secrets côté serveur et redaction des erreurs : `/api/ai/chat` (OpenAI), `/api/ncbi/[[path]]` (NCBI Entrez allowlisté + anti-SSRF) et `/api/hetop/[[path]]` (HeTOP/CISMeF allowlisté + timeout `8 s`).
   - Côté client HeTOP ([`src/services/hetopService.ts`](./src/services/hetopService.ts)) : timeout `4,5 s` (`6,5 s` en test), cache RAM borné (`5 000` entrées), déduplication en vol et coupe-circuit `60 s` (immédiat sur `401`/`403`/`429`/`5xx`, après 2 échecs consécutifs sur timeout/réseau).
 - **CSP durcie & sûreté des exports** :
@@ -122,7 +123,7 @@ Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.
   - **`gpt-6.2-sol`** par défaut sur l'évaluation complète RoB 2 / ROBINS-I sur texte intégral (`rob_fulltext`, repli `gpt-6.1-terra`).
   - **`gpt-6-luna`** en secours léger de fin de cascade `batch`.
   - **Migration rétrocompatible transparente (`LEGACY_OPENAI_MODEL_ALIASES`)** : remappe silencieusement les anciens modèles dépréciés (`gpt-5-mini*` → `gpt-6.1-terra`, `gpt-5-nano*` → `gpt-6-luna`, `gpt-5` / `gpt-5-pro` / `o3*` → `gpt-6.2-sol`) tout en conservant `gpt-5.4`.
-  - Validation serveur des préférences modèles (`PUT /api/preferences`) directement contre `src/config/models.json`, avec blocage FinOps des modèles non `batchSafe` sur les lots massifs.
+  - **Verrouillage strict sur `src/config/models.json`** : aucune surcharge utilisateur des modèles n'est exposée dans l'interface (`AiSettingsModal`), `PUT /api/preferences` met à jour uniquement `locale` (et neutralise les anciennes colonnes modèles D1), garantissant la reproductibilité méthodologique et le blocage FinOps des modèles non `batchSafe` sur les lots massifs.
 - **Cascades sans escalade coûteuse & coupe-circuits** ([`src/services/openAiClient.ts`](./src/services/openAiClient.ts)) :
   - `fast` / `batch` : `gpt-6.1-terra` → `gpt-6-luna` (zéro escalade vers `gpt-5.4` ou `gpt-6.2-sol`).
   - `reasoning` : `gpt-5.4` → `gpt-6.1-terra` → `gpt-6-luna` → `gpt-6.2-sol`.
@@ -132,12 +133,12 @@ Le fichier [`src/data/bdpm-mesh-inn-index.json`](./src/data/bdpm-mesh-inn-index.
 
 ## Stack technique
 
-- **Interface** : React 19, TypeScript 7 (`strict: true`, zéro `any`), Tailwind CSS v4, Lucide Icons, `jsPDF`, `pdfjs-dist` (lazy), `write-excel-file` (lazy), Vite 8
+- **Interface** : React 19, TypeScript 7 (`strict: true`, zéro `any`), Tailwind CSS v4, Lucide Icons, `jsPDF`, `docx` (lazy), `pdfjs-dist` (lazy), `write-excel-file` (lazy), Vite 8
 - **Backend & Base de données** : Cloudflare Pages Functions (`functions/`, `@cloudflare/workers-types`, `tsconfig.functions.json`) et Cloudflare D1 (SQLite, 5 migrations SQL dans `migrations/`)
 - **Moteur booléen et validation syntaxique** : moteur algébrique déterministe pur TypeScript ([`src/services/rustEngineService.ts`](./src/services/rustEngineService.ts), [`src/services/queryPatchEngine.ts`](./src/services/queryPatchEngine.ts))
-- **Référentiel pharmacologique & CI** : scripts Python 3.12 stdlib (`scripts/pharma/`), instantané JSON paresseux (`src/data/bdpm-mesh-inn-index.json`), workflows GitHub Actions (`pharma-ci.yml`, `update-bdpm-pharma-index.yml`)
+- **Référentiel pharmacologique & CI** : scripts Python 3.12 stdlib (`scripts/pharma/`), instantané JSON paresseux (`src/data/bdpm-mesh-inn-index.json`), workflows GitHub Actions (`ci.yml`, `pharma-ci.yml`, `update-bdpm-pharma-index.yml`)
 - **Persistance** : Cloudflare D1 (comptes, identités OAuth, sessions, coffre chiffré AES-256-GCM, revues en delta) + cache local `IndexedDB` scopé par utilisateur
-- **Qualité et tests** : Vitest 5 (**62 suites / 563 tests unitaires** couvrant syntaxe multi-bases, moteur AST/PRESS, registre modèles, authentification multi-OAuth / liaison / admin / onboarding vidéo, coffre AES-256-GCM / zéro-egress, persistance D1 en delta, expansion pharmacologique BDPM/RxNorm, HeTOP, dédoublonnage Bramer/RIS, screening, PRISMA, PROSPERO, RoB 2 / ROBINS-I texte intégral PMC/PDF, export Excel `.xlsx`, sécurité CSP et résilience réseau), **15 tests Python** (`scripts/pharma/tests/`), `tsc --noEmit && tsc -p tsconfig.functions.json --noEmit` et `oxlint`
+- **Qualité et tests** : Vitest 5 (**69 suites / 631 tests unitaires** couvrant syntaxe multi-bases, moteur AST/PRESS, registre modèles verrouillé, authentification multi-OAuth / liaison / admin / onboarding vidéo, coffre AES-256-GCM / zéro-egress, observabilité & diagnostics assainis, persistance D1 en delta, expansion pharmacologique BDPM/RxNorm, HeTOP, dédoublonnage Bramer/RIS, screening, PRISMA, PROSPERO, RoB 2 / ROBINS-I texte intégral PMC/PDF, exports natifs Excel `.xlsx` & Word `.docx`, sécurité CSP et résilience réseau), **15 tests Python** (`scripts/pharma/tests/`), `tsc --noEmit && tsc -p tsconfig.functions.json --noEmit` et `oxlint`
 
 ---
 
@@ -181,7 +182,7 @@ npm run typecheck
 # Exécuter le linter (oxlint)
 npm run lint
 
-# Exécuter la suite unitaire complète (Vitest — 62 suites / 563 tests)
+# Exécuter la suite unitaire complète (Vitest — 69 suites / 631 tests)
 npm test
 
 # Compiler le bundle de production (dist/)

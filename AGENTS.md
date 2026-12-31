@@ -18,13 +18,13 @@
 
 | Path | Responsibility |
 | :--- | :--- |
-| `src/App.tsx` (~2.0k L) | 4-step wizard state, `resultDataRef`, `step2BusyRef`, `handleUpdatePubMedQuery` / `handleRunManualAiAudit` / `handleRefreshPubMedAndAudit`, draft/D1 sync. |
+| `src/App.tsx` (~2.0k L) | 4-step wizard state, `resultDataRef`, `step2LockEpochRef`, `handleUpdatePubMedQuery` / `handleRunManualAiAudit` / `handleRefreshPubMedAndAudit`, draft/D1 sync. |
 | `src/components/PicoForm.tsx` | Step 1 clinical question, PICO/PECO toggle, filters, date range, AI extraction trigger. |
 | `src/components/EquationOutput.tsx` (~1.1k L) | Step 2 root orchestrator (`QuerySyncPayload`, `EquationOutputProps`), 3-DB editor, unified CTA bar, benchmark PMIDs & PROSPERO accordion (`src/components/equation/*`). |
 | `src/components/equation/` (`equationHelpers`, `useEquationMutations`, `PharmaExpansionDrawer`, `MeshAxesColumn`, `RefinementPreviewPanel`, `PressAuditPanel`) | Modular Step 2 layer (acyclic DAG): pure PRESS/editorial helpers, BDPM/mutation hook, BDPM/ATC drawer, MeSH/qualifier axis cards, AST refinement diff preview, 5-bucket PRESS audit panel. |
 | `src/components/PrismaFlowchart.tsx` (~665 L) | Steps 3–4 root `React.memo` orchestrator (`PrismaFlowchartProps`), session state & unconditional hook lifecycle (`src/components/prisma/*`). |
 | `src/components/prisma/` (`prismaHelpers`, `usePrismaWorkflowActions`, `Step3ScreeningView`, `Step4Rob2Tab`, `Step4PdfDropzone`, `Step4RobSignalingDrawer`, `Step4SynthesisViews`) | Modular Steps 3–4 layer (acyclic DAG): pure PRISMA/RoB/report/badge helpers, corpus/screening/RoB/PMC/PDF async hook, Step 3 screening view, Step 4 RoB 2/ROBINS-I grid, PDF/PMC dropzone, SQ drawer & PRISMA/Matrix/Report tabs. |
-| `src/components/OnboardingModal.tsx`, `VideoTutorialModal.tsx`, `VideoTutorialContent.tsx`, `LinkedAccountsPanel.tsx` | 3-step onboarding wizard (Discovery → API Keys → Linked OAuth), standalone YouTube no-cookie tutorial modal (local SVG facade, 7 chapter jumps), shared OAuth linked-accounts panel. |
+| `src/components/OnboardingModal.tsx`, `VideoTutorialModal.tsx`, `VideoTutorialContent.tsx`, `LinkedAccountsPanel.tsx`, `RootErrorBoundary.tsx` | 3-step onboarding wizard (Discovery → API Keys → Linked OAuth), standalone YouTube no-cookie tutorial modal (7 chapter jumps), shared OAuth panel, and root ErrorBoundary with sanitized diagnostic copy (`src/services/clientDiagnosticService.ts`). |
 | `src/config/models.json` | Single source of truth: allowed OpenAI models, capabilities, legacy aliases, and per-role configs (`extract_pico`, `normalize_pico`, `audit_press`, `patch_ast`, `screen_batch`, `rob_batch`, `rob_fulltext`, `extract_study_data`, `prospero_draft`). |
 | `src/services/modelRegistry.ts` | Static loader for `models.json`, `getRoleModelConfig`, `buildRoleModelCascade`, FinOps `batchSafe` guard. |
 | `src/services/openAiClient.ts` | `/api/ai/chat` client, `strict: true` JSON Schema transport, `reasoning_effort` normalization, retry/backoff, timeout fail-fast cascade. |
@@ -38,15 +38,15 @@
 | `src/services/meshDatabase.ts` | HeTOP + NCBI Entrez MeSH/SCR resolution, Tree Numbers & subheadings. |
 | `src/services/pharmaExpansionService.ts` | Lazy `src/data/bdpm-mesh-inn-index.json` lookup, bilingual `searchPharmaClassesSync`, `resolveVerifiedPharmaHints`. |
 | `src/services/robDecisionEngine.ts`, `pdfTextExtractor.ts`, `pmcXmlExtractor.ts` | Deterministic RoB 2 (22 SQ) & adapted ROBINS-I (7 domains, 17 SQ) decision trees, lazy `pdfjs-dist` browser PDF extractor, and PMC JATS XML OA full-text extractor. |
-| `src/services/matrixExcelExport.ts`, `step4VisualExports.ts` | Lazy `write-excel-file` formatted `.xlsx` matrix exporter, PRISMA 2020 & RoB Traffic Light / Summary Bar SVG/PNG HD exporters. |
+| `src/services/matrixExcelExport.ts`, `docxExportService.ts`, `step4VisualExports.ts` | Lazy `write-excel-file` `.xlsx` matrix exporter, lazy `docx` Word exporter (PROSPERO, Landscape matrix, Portrait+Landscape PRISMA report), PRISMA 2020 & RoB SVG/PNG HD exporters. |
 | `src/services/onboardingState.ts` | Persisted 3-step onboarding state machine (OAuth redirect TTL resume) & YouTube no-cookie chapter URLs. |
-| `src/services/prismaReport.ts` | PRISMA 2020 counts, Markdown/DOCX methods report, `buildPharmaExpansionMethodologyNote`. |
+| `src/services/prismaReport.ts` | PRISMA 2020 counts, structured `buildThesisMethodologyDocument` (Sections A–F incl. ICMJE/PRISMA-trAIce AI disclosure), Markdown/Word methods report, `buildPharmaExpansionMethodologyNote`. |
 | `src/services/prosperoService.ts` | Deterministic PROSPERO 2025/2026 fields, `extractValidatedDescriptorsFromBlocks`, draft & PDF export. |
 | `src/services/reviewStorageService.ts` | IndexedDB persistence, `__active_draft__`, `stripSensitiveKeys`, JSON import/export. |
 | `src/services/cloudReviewStorageAdapter.ts` | Cloudflare D1 review sync adapter (`/api/reviews/*`). |
 | `src/i18n/index.tsx` (~2.6k L) | Typed FR/EN dictionaries (`frDictionary`, `enDictionary`, `useTranslation`). |
 | `functions/api/ai/chat.ts` | Zero-egress OpenAI proxy (90s upstream timeout, `models.json` allowlist, secret redaction). |
-| `functions/api/_middleware.ts` | Session cookie auth (`status === 'approved'`) & CSRF `Origin` check. |
+| `functions/api/_middleware.ts` | Fail-closed session cookie auth (`status === 'approved'`), CSRF `Origin` check, `X-Request-Id` header, and structured JSON `console.error` logging on `5xx`/`429`/unhandled errors. |
 | `public/_headers` | Strict CSP (`connect-src 'self'`, `frame-src https://www.youtube-nocookie.com`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`. |
 | `scripts/pharma/build_bdpm_mesh_index.py` | CI builder for `src/data/bdpm-mesh-inn-index.json` (never hand-edit the JSON snapshot). |
 
@@ -88,7 +88,7 @@ npm run build       # tsc --noEmit && vite build
 - Preserve inactive block descriptors, synonyms, and BDPM selections in state for reversible re-enable.
 
 ### LLM Registry, Strict Schemas & Latency
-- Keep all model IDs, tiers, `reasoningEffort`, `maxCompletionTokens`, and `timeoutMs` in `src/config/models.json`.
+- Keep all model IDs, tiers, `reasoningEffort`, `maxCompletionTokens`, and `timeoutMs` strictly locked to `src/config/models.json` (no user model overrides; `PUT /api/preferences` updates `locale` only).
 - `audit_press` defaults to `gpt-6.1-terra` (`reasoningEffort: "medium"`, `timeoutMs: 60000`); `patch_ast` defaults to `gpt-6.1-terra` (`reasoningEffort: "low"`, `timeoutMs: 45000`); `screen_batch` / `rob_batch` strictly require `batchSafe: true`.
 - Never hardcode active model IDs in unit tests; import helpers/constants from `modelRegistry.ts` or `localAiService.ts`.
 - Every OpenAI `json_schema` must enforce `strict: true`: `additionalProperties: false` and all keys in `required` at every nested object level.
@@ -113,7 +113,7 @@ npm run build       # tsc --noEmit && vite build
 - Restrict `INPUT_TERM_NOISE_WORDS` to grammatical framing words only (never clinical outcomes or care settings).
 
 ### Step 2 Concurrency, Security & i18n
-- Guard `handleUpdatePubMedQuery`, `handleRunManualAiAudit`, and `handleRefreshPubMedAndAudit` with synchronous `step2BusyRef` (`bypassBusyLock: true` for internal chained calls only) + `pipelineEpochRef`.
+- Guard all 7 Step 1–2 async handlers (`handleGenerate`, `handlePreviewAuditRefinement`, `handleCommitAuditRefinement`, `handleToggleAxisActive`, `handleUpdatePubMedQuery`, `handleRunManualAiAudit`, `handleRefreshPubMedAndAudit`) with synchronous numeric `step2LockEpochRef` (`bypassBusyLock: true` for internal chained calls only) + `pipelineEpochRef`.
 - Never relax `public/_headers` CSP for third-party trackers/beacons.
 - Never persist or export API keys (`stripSensitiveKeys`); keep user secrets server-side in D1 `user_secrets`.
 - Add every new UI label to both `frDictionary` and `enDictionary` in `src/i18n/index.tsx`, and remove dead i18n keys immediately.
