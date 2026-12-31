@@ -1042,7 +1042,12 @@ function formatRobDomainsCompact(
     val === 'low' || val === 'moderate' || val === 'high' || val === 'na'
       ? formatRobLabel(val, locale)
       : '—';
-  return `D1:${fmtShort(row.robD1)} / D2:${fmtShort(row.robD2)} / D3:${fmtShort(row.robD3)} / D4:${fmtShort(row.robD4)} / D5:${fmtShort(row.robD5)}`;
+  const isFullTextRob2 =
+    row.robSourceType === 'fulltext_pdf' ||
+    row.robSourceType === 'fulltext_pmc' ||
+    row.robSourceType === 'manual';
+  const prefix = isFullTextRob2 ? 'RoB 2 ' : '';
+  return `${prefix}D1:${fmtShort(row.robD1)} / D2:${fmtShort(row.robD2)} / D3:${fmtShort(row.robD3)} / D4:${fmtShort(row.robD4)} / D5:${fmtShort(row.robD5)}`;
 }
 
 /**

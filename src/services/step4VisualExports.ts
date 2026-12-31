@@ -148,7 +148,9 @@ export function buildPrisma2020FlowSvg(
   }
   if ((metrics.registersIdentified ?? 0) > 0) {
     dbLines.push(
-      `${isEn ? 'Trial registers' : 'Registres d\'essais'}: n = ${formatNum(metrics.registersIdentified ?? 0, lang)}`
+      isEn
+        ? `Incl. trial registries: n = ${formatNum(metrics.registersIdentified ?? 0, lang)}`
+        : `Dont registres d'essais : n = ${formatNum(metrics.registersIdentified ?? 0, lang)}`
     );
   }
 
